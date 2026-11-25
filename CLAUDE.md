@@ -378,7 +378,8 @@ returned (it short-circuits on empty env var).
 
 ### 5.7 — Vercel cron drops ~30–40% of hourly fires (ongoing, 2026-05-26+)
 
-`cron_good_morning` fires hourly per `vercel.json` (`30 * * * *`) but
+`cron_good_morning` fires hourly per `vercel.json` (`0 * * * *`; `30 * * * *`
+until 2026-11-25) but
 shows 12–18 of expected 24 fires in any given 24h window. Vercel
 cron is documented as best-effort. Built the start/finish bracketing
 to distinguish "Vercel never invoked" (low `started` count) from
@@ -472,7 +473,7 @@ fixed the actual broken layer.
 | Cron | Schedule (UTC) | Purpose | Idempotency stamp |
 |---|---|---|---|
 | `cron_daily_summary` | `0 * * * *` (hourly :00) | Per-tz-hour cohort: AI evening summary (Branch 1) + zero-log nudge (Branch 2) | `daily_logs.summary_sent`, `last_nudge_sent_at` |
-| `cron_good_morning` | `30 * * * *` (hourly :30) | Per-tz-hour 08:00 cohort: morning greeting + F-17 activation funnel (demo/d4/d7) | `last_morning_sent_at`, `activation_step` |
+| `cron_good_morning` | `0 * * * *` (hourly :00, with `cron_daily_summary`, so Neon wakes once an hour, not twice) | Per-tz-hour 08:00 cohort: morning greeting + F-17 activation funnel (demo/d4/d7) | `last_morning_sent_at`, `activation_step` |
 | `cron_midnight_reset` | `0 0 * * *` | Daily cleanup: stale photos/quotas, freeze refills, tz unstuck, F-17 auto-quiet sweep | various |
 | `cron_weekly_weight_checkin` | `0 6 * * 1` (Mon 06:00) | Weight prompt + weekly recap PNG | `weekly_checkin_sent_at` |
 | `cron_health_monitor` | `0 6 * * *` (06:00 UTC = 09:00 Kyiv) | Daily report to `ADMIN_NOTIFY_CHAT_ID` — health of all the above | (none — always posts) |

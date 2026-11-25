@@ -19,7 +19,7 @@
     },
     {
       "path": "/api/cron_good_morning",
-      "schedule": "30 * * * *"
+      "schedule": "0 * * * *"
     },
     {
       "path": "/api/cron_health_monitor",

@@ -291,7 +291,7 @@ def init_db(conn=None, force: bool = False) -> None:
             "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS blocked_at TEXT"
         )
         # F-16: `last_morning_sent_at` mirrors `last_nudge_sent_at` for the
-        # daily 8:30-local good-morning cron. Per-user-local-day dedup.
+        # daily 8:00-local good-morning cron. Per-user-local-day dedup.
         cur.execute(
             "ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS last_morning_sent_at TEXT"
         )
@@ -1727,8 +1727,9 @@ def get_users_due_morning_greeting(conn, morning_hour: int = 8) -> list[dict]:
     NULL`) excluded. Onboarding-incomplete users ARE included — they
     get a "come back and finish" variant from the caller.
 
-    Designed for an hourly cron firing at :30 UTC; each user matches
-    exactly one UTC fire per day (their local 8:30).
+    Designed for an hourly cron firing at :00 UTC; each user matches
+    exactly one UTC fire per day (their local 8:00, or 8:30 in a
+    half-hour timezone).
     """
     with conn.cursor() as cur:
         cur.execute(

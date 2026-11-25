@@ -1,10 +1,12 @@
-"""Vercel Cron endpoint — runs hourly at :30 UTC.
+"""Vercel Cron endpoint — runs hourly at :00 UTC, the same minute as
+`cron_daily_summary`, so the two share one Neon wake-up instead of two
+(moved from :30 on 2026-11-25 to keep the free-plan compute budget).
 
 For each invocation, processes users whose local clock is in the 08:00
 hour right now. With users spread across timezones, every UTC hour
 catches its own cohort; users in `Europe/Kyiv` (the default tz) match
-the 05:30 UTC fire (summer) / 06:30 UTC fire (winter), arriving at
-~08:30 local.
+the 05:00 UTC fire (summer) / 06:00 UTC fire (winter), arriving at
+~08:00 local.
 
 Per cohort user:
   * onboarding_step == 'done'  → upbeat `morning.greeting_done`
