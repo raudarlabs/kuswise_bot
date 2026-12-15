@@ -342,7 +342,7 @@ def handle_language_callback(conn, cb: dict, profile: dict) -> None:
     # client's UI language would otherwise serve.
     try:
         set_my_commands(
-            commands=build_commands(locale=lang),
+            commands=build_commands(locale=lang, user_id=user_id),
             scope={"type": "chat", "chat_id": chat_id},
         )
     except Exception as e:
