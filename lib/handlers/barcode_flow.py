@@ -513,11 +513,11 @@ def handle_barcode_photo(
     ``digits_hint`` is the code the cheap classifier already read from the
     thumbnail; it is used only when its check digit is valid, otherwise the
     full-size photo is read once more at high detail. Counts one
-    ``meal_analysis`` like the typed-EAN path.
+    ``barcode`` (code from the hint) or ``meal_photo`` (one more vision read).
     """
     from lib import image_router
-    from lib.handlers.common import MAX_PHOTO_BYTES
     from lib.handlers.recognition import remember_photo
+    from lib.quotas import photo_too_large
 
     chat_id = message["chat"]["id"]
     user_id = message["from"]["id"]
@@ -525,14 +525,15 @@ def handle_barcode_photo(
     largest = photos[-1] if photos else {}
     if not largest.get("file_id"):
         return
-    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
-        return
-
     ean = image_router.clean_barcode(digits_hint)
+    if ean is None and photo_too_large(largest, require_size=True):
+        send_message(chat_id, _t("errors.photo_too_large", profile))
+        return
+    # A valid code from the classifier needs no model call: the lookup counts
+    # as "barcode". Reading the full photo is a vision call: "meal_photo".
+    if not _enforce_quota(conn, chat_id, user_id, "barcode" if ean else "meal_photo"):
+        return
     if ean is None:
-        if int(largest.get("file_size") or 0) > MAX_PHOTO_BYTES:
-            send_message(chat_id, _t("errors.photo_too_large", profile))
-            return
         send_chat_action(chat_id, "typing")
         send_message(chat_id, _t("recognition_k.barcode_reading", profile))
         try:

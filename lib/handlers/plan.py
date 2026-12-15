@@ -695,6 +695,19 @@ def _k_budget_allowed(conn, user_id: int, prefs: dict) -> tuple[bool, bool]:
     return True, True
 
 
+def _k_premium_markup(conn, user_id: int, profile: dict) -> dict | None:
+    """Stream D's /premium buttons under the upsell, when billing is on."""
+    from lib import flags
+    if not flags.is_enabled("billing", user_id):
+        return None
+    try:
+        from lib.handlers.payments import premium_screen
+        return premium_screen(conn, user_id, profile)[1]
+    except Exception as exc:
+        error("plan_premium_markup_failed", exc=exc, user_id=user_id)
+        return None
+
+
 def _k_generate_plan(conn, chat_id: int, user_id: int, profile: dict, **kw) -> dict:
     """The model call behind /plan. Flag off: the old plan, unchanged. Flag
     on: ingredients priced from the table, plus the user's daily budget if
@@ -708,7 +721,8 @@ def _k_generate_plan(conn, chat_id: int, user_id: int, profile: dict, **kw) -> d
         allowed, trial = _k_budget_allowed(conn, user_id, prefs)
         if not allowed:
             budget = 0
-            send_message(chat_id, _t("recognition_k.plan_budget_premium", profile))
+            send_message(chat_id, _t("recognition_k.plan_budget_premium", profile),
+                         reply_markup=_k_premium_markup(conn, user_id, profile))
     plan = mealplan_mod.generate_priced_plan(budget_uah_day=budget, **kw)
     if budget and trial:
         try:
@@ -769,7 +783,8 @@ def _k_budget_callback(conn, cb: dict, profile: dict) -> None:
     prefs = mealplan_mod.get_plan_prefs(conn, user_id)
     if budget and not _k_budget_allowed(conn, user_id, prefs)[0]:
         answer_callback_query(cb_id)
-        send_message(chat_id, _t("recognition_k.plan_budget_premium", profile))
+        send_message(chat_id, _t("recognition_k.plan_budget_premium", profile),
+                     reply_markup=_k_premium_markup(conn, user_id, profile))
         return
     mealplan_mod.set_budget(conn, user_id, budget)
     answer_callback_query(cb_id, _t("recognition_k.plan_budget_set", profile, label=_k_budget_label(budget, locale)))

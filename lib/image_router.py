@@ -36,16 +36,18 @@ How the kind is decided, and why (cost and latency)
    a second of latency. Folding the kind into E's meal-analysis prompt would
    save the call, but then a screenshot or a menu would first pay for a full
    high-detail meal analysis, and K would have to change E's prompt.
-3. **Bounds.** At most ``ROUTE_DAILY_LIMIT`` classifications per user per
-   day (counter ``image_route`` in ``usage_quota``); over it, or on any
-   error, the photo simply goes to the meal analysis. Below
+3. **Bounds.** The classification is a paid action in ``lib.quotas``
+   (``image_route``: 60 a day, 100 for Premium); over the limit, at the
+   global spend cap, or on any error the photo simply goes to the meal
+   analysis. Below
    ``MIN_CONFIDENCE`` the photo is treated as food too: a mis-routed meal
    is the costly mistake, a meal analysis of a screenshot just says "no
    food here".
 
 The heavy reads (barcode digits, delivery items) are separate high-detail
-calls made only after the kind is known; they count against the user's
-normal photo quota (``meal_analysis``) like a meal photo.
+calls made only after the kind is known; they count as a meal photo
+(``meal_photo``), a barcode read from the classifier's digits as
+``barcode`` (no extra model call).
 
 Hook context (``update_ctx``), as E is asked to pass it::
 
@@ -74,7 +76,6 @@ KINDS = ("food", "barcode", "delivery", "menu", "pantry", "other")
 SKIP_KEY = "_k_routed"
 MIN_CONFIDENCE = 0.6
 ROUTE_QUOTA_ACTION = "image_route"
-ROUTE_DAILY_LIMIT = 60
 THUMB_MIN_SIDE = 320
 
 # Delivery-parse output bounds (the screenshot is untrusted input).
@@ -291,16 +292,16 @@ def read_delivery(image_bytes: bytes, language: str = "Ukrainian") -> dict:
 # ---------- the hook ----------
 
 def _over_route_limit(conn, user_id: int) -> bool:
+    """Count one classification (``lib.quotas``, action ``image_route``).
+    Over the limit, at the spend cap or with the quota table down: no model
+    call, the photo goes to the meal flow (which applies its own limits)."""
     try:
-        from lib.database import consume_quota
-        return consume_quota(conn, user_id, ROUTE_QUOTA_ACTION) > ROUTE_DAILY_LIMIT
+        from lib import quotas
+        result = quotas.consume(conn, user_id, ROUTE_QUOTA_ACTION)
     except Exception as exc:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
         _log("image_route_quota_failed", exc, user_id=user_id)
-        return True  # fail closed: no extra model call, photo goes to the meal flow
+        return True
+    return not result.allowed or result.reason == "error"
 
 
 def _log(event: str, exc: Exception, **kw: Any) -> None:

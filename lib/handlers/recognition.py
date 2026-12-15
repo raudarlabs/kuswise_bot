@@ -30,7 +30,6 @@ from lib.database import (
 )
 from lib.datehelpers import today_str_user
 from lib.handlers.common import (
-    MAX_PHOTO_BYTES,
     _enforce_quota,
     _meal_type_by_local_hour,
     _t,
@@ -109,7 +108,8 @@ def _largest(message: dict) -> dict:
 
 
 def _too_large(photo: dict) -> bool:
-    return int(photo.get("file_size") or 0) > MAX_PHOTO_BYTES
+    from lib.quotas import photo_too_large
+    return photo_too_large(photo, require_size=True)
 
 
 # ---------- "analyse as food" fallback ----------
@@ -189,7 +189,7 @@ def handle_delivery_photo(conn, message: dict, profile: dict, image_bytes: bytes
         send_message(chat_id, _t("errors.photo_too_large", profile))
         return
     # N18: delivery screenshots count against the normal photo limit.
-    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
+    if not _enforce_quota(conn, chat_id, user_id, "meal_photo"):
         return
     send_chat_action(chat_id, "typing")
     send_message(chat_id, _t("recognition_k.delivery_reading", profile))

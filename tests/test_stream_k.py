@@ -347,7 +347,7 @@ def router(monkeypatch, flag_on):
         return dict(result)
 
     monkeypatch.setattr(image_router, "classify_image", fake_classify)
-    monkeypatch.setattr("lib.database.consume_quota", lambda conn, uid, action: 1)
+    monkeypatch.setattr("lib.quotas.consume", lambda conn, uid, action: _quota(True))
     monkeypatch.setattr(barcode_flow, "handle_barcode_photo",
                         lambda conn, m, p, digits_hint=None, image_bytes=None:
                         calls["handled"].append(("barcode", digits_hint)))
@@ -360,6 +360,11 @@ def router(monkeypatch, flag_on):
     hooks.register("photo.route", image_router.route_photo)
     calls["result"] = result
     return calls
+
+
+def _quota(allowed, reason="ok"):
+    from lib.quotas import QuotaResult
+    return QuotaResult(allowed, reason, "legacy", limit=60, used=1)
 
 
 def _ctx(message=None):
@@ -403,16 +408,20 @@ def test_router_off_skip_limit_and_errors(router, monkeypatch):
     # a message K re-sent to the meal flow is not routed again
     skip = dict(_photo_message(), **{image_router.SKIP_KEY: True})
     assert image_router.route_photo(_ctx(skip)) is False
-    # over the daily classification limit: no model call
-    monkeypatch.setattr("lib.database.consume_quota",
-                        lambda conn, uid, action: image_router.ROUTE_DAILY_LIMIT + 1)
+    # over the daily classification limit or at the spend cap: no model call
+    seen = []
+    monkeypatch.setattr("lib.quotas.consume",
+                        lambda conn, uid, action: seen.append(action) or _quota(False, "over"))
     assert image_router.route_photo(_ctx()) is False
+    assert seen == ["image_route"]
     # quota table down: fail closed (no model call), photo goes on
-    monkeypatch.setattr("lib.database.consume_quota", lambda *a: 1 / 0)
+    monkeypatch.setattr("lib.quotas.consume", lambda conn, uid, action: _quota(True, "error"))
+    assert image_router.route_photo(_ctx()) is False
+    monkeypatch.setattr("lib.quotas.consume", lambda *a: 1 / 0)
     assert image_router.route_photo(_ctx()) is False
     assert router["classify"] == []
     # classifier error: photo goes on to the meal analysis
-    monkeypatch.setattr("lib.database.consume_quota", lambda conn, uid, action: 1)
+    monkeypatch.setattr("lib.quotas.consume", lambda conn, uid, action: _quota(True))
     monkeypatch.setattr(image_router, "classify_image", lambda *a, **k: 1 / 0)
     assert hooks.first_true("photo.route", _ctx()) is False
 
@@ -449,7 +458,7 @@ ORDER = {"service": "glovo", "items": [
 
 def test_delivery_photo_preview(monkeypatch, sent):
     saved = {}
-    monkeypatch.setattr(recognition, "_enforce_quota", lambda c, ch, u, a: a == "meal_analysis")
+    monkeypatch.setattr(recognition, "_enforce_quota", lambda c, ch, u, a: a == "meal_photo")
     monkeypatch.setattr(recognition, "get_file_bytes", lambda fid: b"big")
     monkeypatch.setattr(recognition.image_router, "read_delivery", lambda b, language: ORDER)
     monkeypatch.setattr(recognition, "_meal_type_by_local_hour", lambda p: "lunch")
@@ -608,8 +617,9 @@ PRODUCT = {"ean": "5449000000996", "name": "Coca-Cola <Zero>", "brand": "Coca-Co
 
 @pytest.fixture
 def barcode_env(monkeypatch, sent):
-    env = {"pending": [], "lookups": [], "reads": 0}
-    monkeypatch.setattr(barcode_flow, "_enforce_quota", lambda *a: True)
+    env = {"pending": [], "lookups": [], "reads": 0, "quota": []}
+    monkeypatch.setattr(barcode_flow, "_enforce_quota",
+                        lambda c, ch, u, action: env["quota"].append(action) or True)
     monkeypatch.setattr(barcode_flow, "_meal_type_by_local_hour", lambda p: "snack")
     monkeypatch.setattr(barcode_flow, "get_file_bytes", lambda fid: b"big")
     monkeypatch.setattr(barcode_flow, "save_pending_analysis",
@@ -629,7 +639,7 @@ def barcode_env(monkeypatch, sent):
 
 def test_barcode_photo_with_valid_hint_skips_second_read(barcode_env, sent):
     barcode_flow.handle_barcode_photo(_Conn(), _photo_message(), PROFILE, digits_hint="5449000000996")
-    assert barcode_env["reads"] == 0
+    assert barcode_env["reads"] == 0 and barcode_env["quota"] == ["barcode"]
     assert barcode_env["lookups"] == ["5449000000996"]
     mt, pseudo = barcode_env["pending"][0]
     assert mt == "snack" and pseudo["_pending_kind"] == "barcode"
@@ -643,6 +653,7 @@ def test_barcode_photo_bad_hint_reads_full_photo(barcode_env, sent):
     barcode_env["read"] = "5449000000996"
     barcode_flow.handle_barcode_photo(_Conn(), _photo_message(), PROFILE, digits_hint="5449000000997")
     assert barcode_env["reads"] == 1 and barcode_env["lookups"] == ["5449000000996"]
+    assert barcode_env["quota"] == ["meal_photo"]
 
 
 def test_barcode_photo_unreadable_or_unknown_offers_fallbacks(barcode_env, sent):
@@ -877,3 +888,30 @@ def test_budget_callbacks(plan_env, monkeypatch):
 def test_plan_callback_data_fits():
     for option in mealplan.BUDGET_OPTIONS:
         assert len(f"plan:bset:{2**63}:{option}".encode()) <= 64
+
+
+def test_router_actions_are_priced_in_every_tier():
+    from lib import quotas
+    from lib.config import COST_RATES
+    for tier in ("legacy", "free", "premium"):
+        assert quotas.TIER_LIMITS[tier]["image_route"] > 0
+    assert COST_RATES["image_route"] > 0
+    for action in ("meal_photo", "barcode", "pantry_photo", "menu_ocr", "plan_generate"):
+        assert quotas.limit_in_tier("legacy", action) is not None
+
+
+def test_budget_upsell_carries_premium_buttons_when_billing_on(plan_env, monkeypatch):
+    monkeypatch.setenv("FEATURES", "image_router=testers,billing=testers")
+    monkeypatch.setattr("lib.handlers.payments.premium_screen",
+                        lambda conn, uid, profile: ("t", {"inline_keyboard": [[{"text": "M", "callback_data": "pay:b:m"}]]}))
+    plan_env["prefs"]["trial_used"] = True
+    plan_handlers.handle_plan_callback(_Conn(), _cb("plan:bset:77:150"), PROFILE)
+    assert plan_env["messages"][-1][1]["inline_keyboard"][0][0]["callback_data"] == "pay:b:m"
+
+
+def test_photo_without_size_is_refused_before_quota(barcode_env, sent):
+    msg = _photo_message()
+    msg["photo"][-1].pop("file_size")
+    barcode_flow.handle_barcode_photo(_Conn(), msg, PROFILE)
+    assert barcode_env["quota"] == [] and barcode_env["reads"] == 0
+    assert sent["messages"][-1]["text"] == i18n.t("errors.photo_too_large", locale="uk")
