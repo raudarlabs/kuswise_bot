@@ -60,7 +60,7 @@ We may disclose data in response to a lawful request from a Ukrainian authority.
 
 | Data | Period |
 |---|---|
-| Profile, diary, weight, water, recipes, memory | while you use the bot; after {inactive_months} months of inactivity we warn you and delete 30 days later |
+| Profile, diary, weight, water, recipes, memory | while you use the bot; after {inactive_months} months of inactivity we warn you and delete 30 days later. We never delete an account while Premium is active. The diary is never deleted for age: the free plan shows the last 14 days in the bot, older entries are kept and open with Premium |
 | Health data | until you withdraw consent, use `/delete`, or the inactive account is deleted |
 | Full AI response for each meal | {ai_raw_days} days, after which only the result is kept |
 | `/ask` conversation context | 1 hour |
