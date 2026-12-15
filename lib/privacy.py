@@ -134,6 +134,7 @@ ROOT_TABLE = ("users", "user_id")
 NON_USER_TABLES: dict[str, str] = {
     "schema_meta": "schema version only",
     "cron_runs": "user ids inside result_json / error are scrubbed by delete_user_data",
+    "processed_updates": "Telegram update_id only (stream A dedupe), pruned after 2 days",
 }
 
 
