@@ -299,6 +299,7 @@ from lib.handlers.meal_flow import (  # noqa: E402,F401
 )
 from lib.handlers import privacy as privacy_handlers  # noqa: E402  # stream G
 from lib.handlers import diary as diary_handlers  # noqa: E402  # stream E
+from lib.handlers import recognition as recognition_handlers  # noqa: E402  # stream K: photo router, dish variants
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
@@ -987,6 +988,8 @@ def _dispatch_callback(conn, cb: dict) -> None:
         handle_menu_callback(conn, cb, profile)
     elif data.startswith("plan:"):
         handle_plan_callback(conn, cb, profile)
+    elif data.startswith(recognition_handlers.PREFIXES):  # stream K: img:, dish:
+        recognition_handlers.handle_callback(conn, cb, profile)
     elif data.startswith("suggest:"):
         handle_suggest_callback(conn, cb, profile)
     elif data.startswith("meal_del:") or data.startswith("meal_edit:"):
