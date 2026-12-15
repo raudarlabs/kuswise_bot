@@ -33,6 +33,8 @@ from scripts.setup_bot_commands import main as register_commands
 #   pre_checkout_query — without it every Stars checkout fails;
 #   subscription       — BotSubscriptionUpdated (canceled/active/failed);
 #   message            — successful_payment / refunded_payment arrive as messages.
+# my_chat_member: stream A stamps / clears blocked_at when the user blocks or
+# unblocks the bot.
 # edited_message is deliberately absent (as before): turning it on would
 # re-run edits through the meal flow — stream A's call. Stream J adds
 # "guest_message" here for guest mode.
@@ -41,6 +43,7 @@ ALLOWED_UPDATES = [
     "callback_query",
     "pre_checkout_query",
     "subscription",
+    "my_chat_member",
 ]
 
 

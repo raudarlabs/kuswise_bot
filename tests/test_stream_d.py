@@ -731,8 +731,9 @@ def test_set_webhook_allows_payment_updates():
     src = open(spec.origin, encoding="utf-8").read()
     m = re.search(r"ALLOWED_UPDATES = (\[.*?\])", src, re.S)
     allowed = eval(m.group(1))  # literal list
-    for kind in ("message", "callback_query", "pre_checkout_query", "subscription"):
+    for kind in ("message", "callback_query", "pre_checkout_query", "subscription", "my_chat_member"):
         assert kind in allowed
+    assert "guest_message" not in allowed  # stream J adds it
     assert '"allowed_updates": ALLOWED_UPDATES' in src
 
 
