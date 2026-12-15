@@ -17,7 +17,7 @@ from typing import Iterable, Optional
 ALLERGEN_IDS: tuple[str, ...] = (
     "peanut", "tree_nut", "dairy", "egg", "soy", "gluten", "fish",
     "shellfish", "sesame", "mustard", "sulphites", "celery", "lupin", "mollusks",
-    # Added 2026-04-28 for Food-bot migration (user 100000022). These are
+    # Added 2026-04-28 for the Food-bot migration. These are
     # finer-grained than the EFSA-14 — kept distinct (not collapsed into
     # `gluten`/`dairy`/etc.) so the AI flags the specific item the user
     # actually reacts to, not the broader category.
