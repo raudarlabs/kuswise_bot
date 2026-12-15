@@ -44,6 +44,7 @@ from lib.database import (
     get_latest_recommendation,
 )
 from lib.log import setup_sentry, http_handler, error
+from lib import flags
 from lib import quotas  # stream C: share_recap limit (FIX_PLAN 2.5)
 from lib.initdata import verify_init_data  # FIX_PLAN 2.8: one implementation
 from lib.i18n import t as _i18n_t
@@ -131,6 +132,12 @@ setup_sentry("dashboard")
 
 
 HISTORY_MAX_DAYS = 90              # how far back the day spinner is allowed
+# Stream J (flags growth + billing): the free plan *shows* the last 14 days
+# (older days stay in the spinner, locked, as the reason to upgrade);
+# Premium shows the whole history (owner decision 2026-12-16). Nothing is
+# deleted either way. Same 14 days as the assistant's window (stream H).
+FREE_HISTORY_DAYS = 14
+PREMIUM_HISTORY_DAYS = 3650
 PRELOAD_DAYS = 30                  # aggregates sent with the initial render
 
 # Static headers (CSP is built per-response so we can use a per-request nonce
@@ -230,17 +237,52 @@ def _today_str() -> str:
     return datetime.now(LOCAL_TZ).strftime("%Y-%m-%d")
 
 
-def _is_valid_date_in_range(date_str: str) -> bool:
+def _is_valid_date_in_range(date_str: str, max_days: int = HISTORY_MAX_DAYS) -> bool:
     try:
         d = _date.fromisoformat(date_str)
     except Exception:
         return False
     today = _date.fromisoformat(_today_str())
-    if d > today:
+    # +1 day: "today" here is Kyiv time; a user east of Kyiv is already in
+    # tomorrow (meals are dated by the user's own time zone, stream B).
+    if d > today + timedelta(days=1):
         return False
-    if (today - d).days > HISTORY_MAX_DAYS:
+    if (today - d).days > max_days:
         return False
     return True
+
+
+def _history_policy(conn, user_id: int) -> tuple[int, int]:
+    """(how far back the spinner goes, days visible before the lock; 0 =
+    no lock). Legacy behaviour unless both ``growth`` and ``billing`` are on."""
+    if not (flags.is_enabled("growth", user_id) and flags.is_enabled("billing", user_id)):
+        return HISTORY_MAX_DAYS, 0
+    from lib import billing
+    if billing.is_premium(conn, user_id):
+        return PREMIUM_HISTORY_DAYS, 0
+    return HISTORY_MAX_DAYS, FREE_HISTORY_DAYS
+
+
+def _day_is_locked(date_str: str, lock_days: int, today_str: str | None = None) -> bool:
+    if not lock_days:
+        return False
+    try:
+        d = _date.fromisoformat(date_str)
+        today = _date.fromisoformat(today_str or _today_str())
+    except ValueError:
+        return False
+    return (today - d).days >= lock_days
+
+
+def _start_param(init_data: str) -> str:
+    """``start_param`` of a ``t.me/<bot>?startapp=<x>`` launch. Read from
+    the raw initData only after it passed the signature check, so it is
+    signed by Telegram."""
+    try:
+        raw = dict(urllib.parse.parse_qsl(init_data or "")).get("start_param") or ""
+    except Exception:
+        return ""
+    return "".join(c for c in raw if c.isalnum() or c in "_-")[:64]
 
 
 def _normalize_log(log_dict: dict) -> dict:
@@ -383,9 +425,60 @@ class handler(BaseHTTPRequestHandler):
 
     @http_handler("dashboard")
     def do_GET(self):
+        try:
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        except Exception:
+            params = {}
+        # Stream J (N27): the share card image Telegram fetches for
+        # shareMessage / shareToStory. Signed, short-lived token.
+        if params.get("img"):
+            self._send_share_image((params.get("img") or [""])[0])
+            return
         nonce = _new_nonce()
         locale = _locale_from_request(self.path)
-        self._send_html(200, _render_bootstrap(nonce=nonce, locale=locale), nonce=nonce)
+        # Main Mini App (BotFather) has one URL for everyone, without
+        # ?lang= — then the page picks the language from Telegram's
+        # language_code (PLATFORM_CHECKS §9).
+        auto_lang = not (params.get("lang") or [""])[0]
+        tab = "".join(c for c in (params.get("tab") or [""])[0] if c.isalnum())[:16]
+        self._send_html(200, _render_bootstrap(nonce=nonce, locale=locale,
+                                               auto_lang=auto_lang, tab=tab), nonce=nonce)
+
+    def _send_share_image(self, token: str) -> None:
+        from lib import referrals, share
+        from lib.datehelpers import today_str_user
+        info = share.verify_token(token)
+        if not info or not flags.is_enabled("growth", info["user_id"]):
+            self.send_response(404)
+            self.send_header("Content-Security-Policy", _csp_no_script())
+            self.end_headers()
+            return
+        conn = get_conn()
+        try:
+            init_db(conn)
+            profile = get_profile(conn, info["user_id"]) or {}
+            stats = share.week_stats(conn, info["user_id"], today_str_user(profile))
+            link = referrals.invite_link(referrals.code_for(conn, info["user_id"]))
+            body = share.render_card(stats, info["locale"], info["kind"], invite_url=link)
+        except Exception:
+            print("share image error:", traceback.format_exc(), flush=True)
+            self.send_response(500)
+            self.end_headers()
+            return
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=600")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+        self.send_header("Content-Security-Policy", _csp_no_script())
+        self.end_headers()
+        self.wfile.write(body)
 
     @http_handler("dashboard")
     def do_POST(self):
@@ -416,7 +509,7 @@ class handler(BaseHTTPRequestHandler):
 
         user = _verify_init_data(init_data)
         if user is None:
-            if action == "day_data":
+            if action == "day_data" or action.startswith("g_"):
                 self._send_json(401, {"error": "unauthorized"})
             else:
                 self._send_html(401, _unauthorized_html(locale=url_locale))
@@ -439,9 +532,18 @@ class handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             from lib.i18n import locale_of as _locale_of
-            locale = _locale_of(_profile_for_locale) if _profile_for_locale else url_locale
+            locale = (_locale_of(_profile_for_locale) if _profile_for_locale
+                      else _locale_from_init_user(user, url_locale))
         except Exception:
-            locale = url_locale
+            print("dashboard locale error:", traceback.format_exc(), flush=True)
+            locale = _locale_from_init_user(user, url_locale)
+
+        # Stream J: growth actions (Premium, invoice, share, emoji status).
+        if action.startswith("g_"):
+            code, payload = _growth_action(action, user, form, locale, init_data,
+                                           host=self.headers.get("Host") or "")
+            self._send_json(code, payload)
+            return
 
         # F-12.5 (dashboard share): generate the weekly recap PNG and send it
         # to the user's chat via the bot. Mini App stays on screen so the JS
@@ -493,7 +595,7 @@ class handler(BaseHTTPRequestHandler):
         # wait between Telegram tapping "Dashboard" and seeing anything.
         if action == "initial_data":
             try:
-                data = _load_initial_data(user, locale=locale)
+                data = _load_initial_data(user, locale=locale, start=_start_param(init_data))
             except Exception:
                 print("initial_data error:", traceback.format_exc(), flush=True)
                 self._send_json(500, {"error": "internal"})
@@ -503,26 +605,26 @@ class handler(BaseHTTPRequestHandler):
 
         # JSON endpoint for historical day fetches
         if action == "day_data":
-            if not _is_valid_date_in_range(date_param):
-                self._send_json(400, {"error": "invalid_date"})
-                return
             conn = get_conn()
             try:
                 init_db(conn)
-                blob = _load_day_blob(conn, user_id, date_param)
+                max_days, lock_days = _history_policy(conn, user_id)
+                if not _is_valid_date_in_range(date_param, max_days):
+                    code, blob = 400, {"error": "invalid_date"}
+                elif _day_is_locked(date_param, lock_days):
+                    # Stream J: older days are kept, only shown with Premium.
+                    code, blob = 403, {"error": "premium_required", "lock_days": lock_days}
+                else:
+                    code, blob = 200, _load_day_blob(conn, user_id, date_param)
             except Exception:
                 print("day_data error:", traceback.format_exc(), flush=True)
+                code, blob = 500, {"error": "internal"}
+            finally:
                 try:
                     conn.close()
                 except Exception:
                     pass
-                self._send_json(500, {"error": "internal"})
-                return
-            try:
-                conn.close()
-            except Exception:
-                pass
-            self._send_json(200, blob)
+            self._send_json(code, blob)
             return
 
         # No mutating actions from the dashboard right now (water logging
@@ -541,7 +643,8 @@ class handler(BaseHTTPRequestHandler):
 
         nonce = _new_nonce()
         try:
-            body = _render_dashboard(user, nonce=nonce, locale=locale)
+            body = _render_dashboard(user, nonce=nonce, locale=locale,
+                                     start=_start_param(init_data) or _form_tab(form))
         except Exception:
             print("dashboard render error:", traceback.format_exc(), flush=True)
             body = "<pre>Dashboard error (see logs)</pre>"
@@ -586,13 +689,26 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
 <body>
 <div id="loading">
   <div class="spinner"></div>
-  <p>__LABEL_LOADING__</p>
+  <p id="loadingText">__LABEL_LOADING__</p>
 </div>
 <div id="error" style="display:none"></div>
 <script nonce="__NONCE__">
 (function(){
-  var L = __JS_LABELS__;
+  var LALL = __JS_LABELS__;
   var LANG = '__LANG__';
+  var TAB = '__TAB__';
+  // Stream J: a launch without ?lang= (Main Mini App, one URL for all)
+  // takes the language from Telegram's own language_code.
+  if (__AUTO_LANG__) {
+    try {
+      var u = window.Telegram.WebApp.initDataUnsafe.user || {};
+      var lc = String(u.language_code || '').toLowerCase().split('-')[0];
+      LANG = (lc === 'uk' || lc === 'ua' || lc === 'ru' || lc === 'be') ? 'uk' : 'en';
+    } catch (e) {}
+  }
+  var L = LALL[LANG] || LALL.en;
+  document.documentElement.lang = LANG;
+  document.getElementById('loadingText').textContent = L.loading;
   function applyTheme() {
     var tg = window.Telegram && window.Telegram.WebApp;
     var tp = (tg && tg.themeParams) || {};
@@ -679,6 +795,13 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
     langInp.name = 'lang';
     langInp.value = LANG;
     form.appendChild(langInp);
+    if (TAB) {
+      var tabInp = document.createElement('input');
+      tabInp.type = 'hidden';
+      tabInp.name = 'tab';
+      tabInp.value = TAB;
+      form.appendChild(tabInp);
+    }
     document.body.appendChild(form);
     form.submit();
   }
@@ -698,29 +821,46 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
 </html>"""
 
 
-def _render_bootstrap(nonce: str, locale: str = "en") -> str:
-    """Build the bootstrap page HTML for a given locale + CSP nonce."""
-    bootstrap_js_keys = (
-        "dash.bootstrap_err_title", "dash.bootstrap_err_p1",
-        "dash.bootstrap_err_p2", "dash.bootstrap_retry",
-    )
-    js_labels = json.dumps(
-        {k.split(".", 1)[1].replace("bootstrap_", ""): _i18n_t(k, locale=locale) for k in bootstrap_js_keys},
-        ensure_ascii=False,
-    )
-    # Normalize key names so the JS object reads `L.err_title`, `L.retry`, etc.
-    js_labels = (
-        js_labels
-        .replace('"err_title"', '"err_title"')  # already short
-    )
+def _bootstrap_labels(locale: str) -> dict:
+    keys = ("dash.bootstrap_err_title", "dash.bootstrap_err_p1",
+            "dash.bootstrap_err_p2", "dash.bootstrap_retry", "dash.bootstrap_loading")
+    # JS reads L.err_title, L.err_p1, L.err_p2, L.retry, L.loading.
+    return {k.split(".", 1)[1].replace("bootstrap_", ""): _i18n_t(k, locale=locale) for k in keys}
+
+
+def _render_bootstrap(nonce: str, locale: str = "en", auto_lang: bool = False,
+                      tab: str = "") -> str:
+    """Build the bootstrap page HTML for a given locale + CSP nonce.
+
+    Both languages' labels are embedded: with ``auto_lang`` (no ``?lang=``
+    in the URL, e.g. the Main Mini App) the page picks one from
+    ``initDataUnsafe.user.language_code``; the server re-checks the
+    language from the signed initData on the POST that follows."""
+    js_labels = _json_for_script({"uk": _bootstrap_labels("uk"), "en": _bootstrap_labels("en")})
+    tab = "".join(c for c in (tab or "") if c.isalnum())[:16]
     return (
         _BOOTSTRAP_HTML
         .replace("__TG_SDK__", TELEGRAM_SDK_URL)
         .replace("__NONCE__", _esc(nonce))
-        .replace("__LANG__", locale)
+        .replace("__LANG__", locale if locale in ("uk", "en") else "en")
+        .replace("__AUTO_LANG__", "true" if auto_lang else "false")
+        .replace("__TAB__", tab)
         .replace("__LABEL_LOADING__", _esc(_i18n_t("dash.bootstrap_loading", locale=locale)))
         .replace("__JS_LABELS__", js_labels)
     )
+
+
+def _locale_from_init_user(user: dict, fallback: str = "en") -> str:
+    """Language for a user without a profile yet: Telegram's
+    ``language_code`` from the signed initData, not the URL (stream J)."""
+    from lib.i18n import normalize_lang
+    code = (user or {}).get("language_code")
+    return normalize_lang(code) if code else fallback
+
+
+def _form_tab(form: dict) -> str:
+    raw = ((form or {}).get("tab") or [""])[0]
+    return "".join(c for c in raw if c.isalnum())[:16]
 
 
 def _unauthorized_html(locale: str = "en") -> str:
@@ -763,7 +903,7 @@ def _sex_label(sex: str | None, locale: str = "en") -> str:
     return _i18n_t(f"dash.sex_{sex}", locale=locale)
 
 
-def _load_initial_data(user: dict, locale: str = "en") -> dict:
+def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
     """Build the full dashboard data blob that the page renders from.
 
     Returns the JSON-serializable dict that was previously inlined into
@@ -783,11 +923,29 @@ def _load_initial_data(user: dict, locale: str = "en") -> dict:
     today = _today_str()
 
     conn = get_conn()
+    growth = None
     try:
         init_db(conn)
         profile = get_profile(conn, user_id) or {}
+        try:
+            # Meals are dated by the user's own time zone (stream B), so
+            # "today" on the dashboard is the user's today, not Kyiv's.
+            from lib.datehelpers import today_str_user
+            today = today_str_user(profile)
+        except Exception:
+            pass
+        # Stream J: an invite opened as the Mini App (startapp=ref_<code>).
+        if start.startswith("ref_"):
+            from lib import referrals
+            referrals.attach(conn, user_id, start, profile, via="miniapp")
+        max_days, lock_days = _history_policy(conn, user_id)
         today_blob = _load_day_blob(conn, user_id, today)
         history_30_rows = get_history(conn, user_id, days=PRELOAD_DAYS)
+        if lock_days:
+            # The free plan shows the last FREE_HISTORY_DAYS; aggregates of
+            # older days are not sent either.
+            history_30_rows = [r for r in history_30_rows
+                               if not _day_is_locked(str(r.get("date") or ""), lock_days, today)]
         water_target = int(get_water_target(conn, user_id) or 2000)
         # 2026-05 quick win B: pass profile in so get_adherence_stats
         # doesn't re-fetch it. Also caps the SELECT to 90 days (quick
@@ -796,6 +954,21 @@ def _load_initial_data(user: dict, locale: str = "en") -> dict:
         weight_history_rows = get_weight_history(conn, user_id, limit=90)
         streak_row = get_streak(conn, user_id)
         latest_rec = get_latest_recommendation(conn, user_id)
+        try:
+            from lib import referrals
+            referrals.check(conn, user_id)  # settle this user's own invite
+        except Exception:
+            print("referral check error:", traceback.format_exc(), flush=True)
+        if flags.is_enabled("growth", user_id):
+            try:
+                growth = _growth_blob(conn, user, profile, locale, start,
+                                      streak_row, lock_days)
+            except Exception:
+                print("growth blob error:", traceback.format_exc(), flush=True)
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
     finally:
         try:
             conn.close()
@@ -901,7 +1074,9 @@ def _load_initial_data(user: dict, locale: str = "en") -> dict:
         "user":              {"first_name": first_name, "username": username},
         "today":             today,
         "selected_date":     today,
-        "history_max_days":  HISTORY_MAX_DAYS,
+        "history_max_days":  max_days,
+        "history_lock_days": lock_days,
+        "growth":            growth,
         "preload_days":      PRELOAD_DAYS,
         "profile":           profile_blob,
         "targets":           targets_blob,
@@ -917,7 +1092,240 @@ def _load_initial_data(user: dict, locale: str = "en") -> dict:
     }
 
 
-def _render_dashboard(user: dict, nonce: str = "", locale: str = "en") -> str:
+# ------------------------------------------------------------ Stream J --
+# Growth layer of the dashboard, behind the ``growth`` flag: Premium status
+# and payment from the Mini App (4.12, 5.5), the 14-day free window, share to
+# a chat / Stories (N27), invite a friend (N14), streak emoji status (N29),
+# add to home screen (N30). All Telegram.WebApp calls stay on this page —
+# the Mini App's own origin (PLATFORM_CHECKS §10).
+
+HOME_SCREEN_MIN_STREAK = 3          # N30: offer after the 3rd day of a streak
+_START_TABS = {                     # startapp / ?tab= → tab + card to scroll to
+    "history": ("overview", ""), "today": ("overview", ""),
+    "meals": ("meals", ""), "profile": ("profile", ""),
+    "streak": ("profile", "streakCard"), "goals": ("profile", "profileGrid"),
+    "premium": ("profile", "gPremiumCard"), "invite": ("profile", "gInviteCard"),
+}
+
+
+def _growth_labels(locale: str) -> dict:
+    from lib.i18n import _load
+    out = {}
+    for key in _load("en"):
+        if key.startswith("growth_j.dash_"):
+            out[key[len("growth_j.dash_"):]] = _i18n_t(key, locale=locale)
+    return out
+
+
+def _days_word(n: int, locale: str) -> str:
+    return pluralize(n, locale, _i18n_t("growth_j.day_one", locale=locale),
+                     _i18n_t("growth_j.day_few", locale=locale),
+                     _i18n_t("growth_j.day_many", locale=locale))
+
+
+def _premium_blob(conn, user_id: int, profile: dict, locale: str) -> dict | None:
+    """Premium status for the profile tab (4.12). None while ``billing`` is
+    off for the user. Texts and rules are stream D's (/premium screen)."""
+    if not flags.is_enabled("billing", user_id):
+        return None
+    from lib import billing
+    from lib.handlers import payments as pay
+    from lib.telegram_helpers import html_to_plain
+
+    prof = dict(profile or {})
+    prof.setdefault("lang", locale)
+    st = billing.premium_status(conn, user_id)
+    sub = st.get("subscription")
+    renewing, resumable = pay._renewing(st), pay._resumable(st)
+    L = _growth_labels(locale)
+    if st["active"] and renewing:
+        text = L["premium_renews"].format(date=pay._date(sub["expires_at"], prof))
+    elif st["active"] and resumable:
+        text = L["premium_canceled"].format(date=pay._date(st["until"], prof))
+    elif st["active"] and st["source"] == billing.GRANT_TRIAL:
+        text = L["premium_trial"].format(date=pay._date(st["until"], prof))
+    elif st["active"]:
+        text = L["premium_until"].format(date=pay._date(st["until"], prof))
+    else:
+        text = L["premium_free"].format(days=FREE_HISTORY_DAYS)
+    plans = []
+    if not renewing:
+        if not resumable:
+            plans.append({"plan": billing.PLAN_MONTH,
+                          "label": L["btn_month"].format(stars=billing.PRICE_MONTH_STARS)})
+        plans.append({"plan": billing.PLAN_YEAR,
+                      "label": L["btn_year"].format(stars=billing.PRICE_YEAR_STARS)})
+        if billing.half_price_eligible(conn, user_id):
+            plans.append({"plan": billing.PLAN_HALF,
+                          "label": L["btn_half"].format(stars=billing.PRICE_HALF_STARS)})
+    return {
+        "active": bool(st["active"]),
+        "text": text,
+        "manage": L["premium_manage"] if (renewing or resumable) else "",
+        "plans": plans,
+        "terms_accepted": billing.terms_accepted(conn, user_id),
+        "terms_text": html_to_plain(pay._terms_prompt(prof)),
+    }
+
+
+def _growth_blob(conn, user: dict, profile: dict, locale: str, start: str,
+                 streak_row: dict | None, lock_days: int) -> dict:
+    from lib import referrals, share
+    from lib.datehelpers import today_str_user
+
+    user_id = user["id"]
+    streak = share.effective_streak(streak_row, today_str_user(profile or {}))
+    referrals.check_for_user(conn, user_id)
+    ref = referrals.summary(conn, user_id)
+    ref["share_url"] = referrals.share_url(
+        ref["link"], _i18n_t("growth_j.ref_share_text", locale=locale, days=ref["bonus_days"]))
+    row = referrals.store_for(conn).get(user_id) or {}
+    emoji_on = bool(row.get("emoji_granted_at"))
+    if emoji_on:
+        share.refresh_emoji_status(conn, user_id, streak)  # only calls Telegram on change
+    tab, anchor = _START_TABS.get((start or "").lower(), ("", ""))
+    L = _growth_labels(locale)
+    return {
+        "labels": L,
+        "tg_premium": bool(user.get("is_premium")),
+        "premium": _premium_blob(conn, user_id, profile, locale),
+        "lock_days": lock_days,
+        "streak": streak,
+        "streak_days": _days_word(streak, locale),
+        "home_min_streak": HOME_SCREEN_MIN_STREAK,
+        "emoji": {
+            # Statuses are a Telegram Premium feature (PLATFORM_CHECKS §8).
+            "show": bool(user.get("is_premium")) and share.emoji_available(),
+            "on": emoji_on,
+        },
+        "referral": {
+            "link": ref["link"], "share_url": ref["share_url"],
+            "invited": ref["invited"], "rewarded": ref["rewarded"],
+            "body": L["invite_body"].format(min_days=ref["min_days"], days=ref["bonus_days"]),
+            "stats": L["invite_stats"].format(invited=ref["invited"], rewarded=ref["rewarded"])
+            if ref["invited"] else "",
+        },
+        "start_tab": tab,
+        "start_anchor": anchor,
+    }
+
+
+def _share_host(request_host: str) -> str:
+    from lib.telegram_helpers import _HOST_RE, _resolve_host
+    host = _resolve_host()
+    if host:
+        return host
+    host = (request_host or "").strip().lower()
+    return host if host and _HOST_RE.match(host) else ""
+
+
+def _growth_action(action: str, user: dict, form: dict, locale: str,
+                   init_data: str, host: str = "") -> tuple[int, dict]:
+    """POST ``g_*`` actions of the dashboard. Returns (HTTP code, JSON)."""
+    user_id = user["id"]
+    if not flags.is_enabled("growth", user_id):
+        return 403, {"ok": False, "error": "unavailable"}
+    arg = lambda k: ((form.get(k) or [""])[0])  # noqa: E731
+    conn = get_conn()
+    try:
+        init_db(conn)
+        profile = get_profile(conn, user_id) or {}
+        if action == "g_premium":
+            return 200, {"ok": True, "premium": _premium_blob(conn, user_id, profile, locale)}
+        if action in ("g_terms", "g_invoice"):
+            return _invoice_action(conn, action, user_id, profile, locale, arg("plan"))
+        if action == "g_share":
+            return _share_action(conn, user_id, profile, locale, arg("kind"), host)
+        if action in ("g_emoji_on", "g_emoji_off"):
+            from lib import share
+            from lib.database import get_streak
+            from lib.datehelpers import today_str_user
+            if action == "g_emoji_off":
+                return 200, share.disable_emoji_status(conn, user_id)
+            if not user.get("is_premium") or not share.emoji_available():
+                return 403, {"ok": False, "error": "not_available"}
+            streak = share.effective_streak(get_streak(conn, user_id), today_str_user(profile))
+            return 200, share.enable_emoji_status(conn, user_id, streak)
+        return 400, {"ok": False, "error": "unknown_action"}
+    except Exception:
+        print("growth action error:", action, traceback.format_exc(), flush=True)
+        return 500, {"ok": False, "error": "internal"}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _invoice_action(conn, action: str, user_id: int, profile: dict, locale: str,
+                    plan: str) -> tuple[int, dict]:
+    """4.12: an invoice link for ``Telegram.WebApp.openInvoice``. Same rules
+    as stream D's /premium buttons: terms first, no second subscription,
+    half price once."""
+    from lib import billing
+    from lib.handlers import payments as pay
+
+    if not flags.is_enabled("billing", user_id):
+        return 403, {"ok": False, "error": "billing_off"}
+    if action == "g_terms":
+        billing.accept_terms(conn, user_id)
+        return 200, {"ok": True}
+    if plan not in billing.PLANS:
+        return 400, {"ok": False, "error": "bad_plan"}
+    if not billing.terms_accepted(conn, user_id):
+        return 200, {"ok": False, "error": "terms"}
+    st = billing.premium_status(conn, user_id)
+    if plan == billing.PLAN_MONTH and pay._renewing(st):
+        return 200, {"ok": False, "error": "already"}
+    if plan == billing.PLAN_HALF and not billing.half_price_eligible(conn, user_id):
+        return 200, {"ok": False, "error": "half_used"}
+    prof = dict(profile or {})
+    prof.setdefault("lang", locale)
+    name = pay._PLAN_KEYS[plan]
+    stars = billing.PLANS[plan]["stars"]
+    link = billing.create_invoice_link(
+        plan, user_id,
+        title=pay._t(f"billing_d.invoice_title_{name}", prof),
+        description=pay._t(f"billing_d.invoice_desc_{name}", prof, stars=stars),
+        label=pay._t(f"billing_d.invoice_label_{name}", prof),
+    )
+    if not link:
+        return 502, {"ok": False, "error": "invoice_failed"}
+    return 200, {"ok": True, "link": link}
+
+
+def _share_action(conn, user_id: int, profile: dict, locale: str, kind: str,
+                  host: str) -> tuple[int, dict]:
+    """N27: a prepared inline message (chat) or a card URL (Stories)."""
+    from lib import referrals, share
+    from lib.datehelpers import today_str_user
+
+    kind = share.CARD_STORY if kind == "story" else share.CARD_SQUARE
+    q = quotas.consume(conn, user_id, "share_recap")
+    if not q.allowed:
+        return 429, {"ok": False, "error": "daily_limit",
+                     "message": quotas.rejection_text(q, "share_recap", locale)}
+    h = _share_host(host)
+    if not h:
+        return 500, {"ok": False, "error": "no_host"}
+    url = share.image_url(h, share.sign_token(user_id, kind, locale))
+    link = referrals.invite_link(referrals.code_for(conn, user_id))
+    stats = share.week_stats(conn, user_id, today_str_user(profile or {}))
+    if kind == share.CARD_STORY:
+        lines = share.card_lines(stats, locale)
+        text = _i18n_t("growth_j.dash_story_text", locale=locale,
+                       streak=lines["big"], days=lines["big_label"])
+        return 200, {"ok": True, "url": url, "text": text[:200], "link": link,
+                     "link_name": _i18n_t("growth_j.dash_story_link", locale=locale)[:48]}
+    prepared = share.prepare_share_message(
+        user_id, url, share.share_caption(stats, locale, link),
+        _i18n_t("growth_j.dash_story_link", locale=locale), link)
+    if not prepared:
+        return 502, {"ok": False, "error": "prepare_failed"}
+    return 200, {"ok": True, "id": prepared["id"]}
+
+
+def _render_dashboard(user: dict, nonce: str = "", locale: str = "en", start: str = "") -> str:
     """Render the full dashboard HTML with all data inlined.
 
     2026-05 Phase 1: delegates data fetch to `_load_initial_data` so the
@@ -925,9 +1333,14 @@ def _render_dashboard(user: dict, nonce: str = "", locale: str = "en") -> str:
     endpoint. Phase 2 will replace this function with a shell that lets
     the client fetch via XHR.
     """
-    data = _load_initial_data(user, locale=locale)
+    data = _load_initial_data(user, locale=locale, start=start)
+    g = bool(data.get("growth"))
     body = (
         _DASHBOARD_HTML
+        .replace("__GROWTH_TOP__", _GROWTH_TOP_HTML if g else "")
+        .replace("__GROWTH_SHARE__", _GROWTH_SHARE_HTML if g else "")
+        .replace("__GROWTH_PROFILE__", _GROWTH_PROFILE_HTML if g else "")
+        .replace("__GROWTH_SCRIPT__", _GROWTH_SCRIPT if g else "")
         .replace("__TG_SDK__", TELEGRAM_SDK_URL)
         .replace("__NONCE__", _esc(nonce))
         .replace("__LANG__", locale)
@@ -971,6 +1384,278 @@ def _render_dashboard(user: dict, nonce: str = "", locale: str = "en") -> str:
     # "__LABEL_X__" can never be expanded by a later placeholder pass.
     body = body.replace("__DATA_JSON__", _json_for_script(data))
     return body
+
+
+_GROWTH_TOP_HTML = r"""  <div class="card g-card" id="gLocked" hidden>
+    <h2 id="gLockedTitle"></h2>
+    <p id="gLockedBody"></p>
+    <div class="g-btns"><button type="button" id="gLockedBtn"></button></div>
+  </div>
+"""
+
+_GROWTH_SHARE_HTML = r"""      <div class="g-btns">
+        <button type="button" id="gShareChat"></button>
+        <button type="button" id="gShareStory" class="secondary"></button>
+      </div>
+      <p class="g-terms" id="gShareHint"></p>
+"""
+
+_GROWTH_PROFILE_HTML = r"""    <div class="card g-card" id="gPremiumCard" hidden>
+      <h2 id="gPremiumH2"></h2>
+      <p id="gPremiumText"></p>
+      <p class="g-terms" id="gPremiumManage"></p>
+      <div id="gTerms" hidden>
+        <p class="g-terms" id="gTermsText"></p>
+        <div class="g-btns"><button type="button" id="gTermsBtn"></button></div>
+      </div>
+      <div class="g-btns" id="gPlans"></div>
+      <div class="g-status" id="gPremiumStatus"></div>
+    </div>
+    <div class="card g-card" id="gHomeCard" hidden>
+      <h2 id="gHomeH2"></h2>
+      <p id="gHomeBody"></p>
+      <div class="g-btns"><button type="button" id="gHomeBtn"></button></div>
+      <div class="g-status" id="gHomeStatus"></div>
+    </div>
+    <div class="card g-card" id="gInviteCard">
+      <h2 id="gInviteH2"></h2>
+      <p id="gInviteBody"></p>
+      <p class="g-link" id="gInviteLink"></p>
+      <p class="g-terms" id="gInviteStats"></p>
+      <div class="g-btns">
+        <button type="button" id="gInviteBtn"></button>
+        <button type="button" id="gInviteCopy" class="secondary"></button>
+      </div>
+      <div class="g-status" id="gInviteStatus"></div>
+    </div>
+    <div class="card g-card" id="gEmojiCard" hidden>
+      <h2 id="gEmojiH2"></h2>
+      <p id="gEmojiBody"></p>
+      <div class="g-btns"><button type="button" id="gEmojiBtn"></button></div>
+      <div class="g-status" id="gEmojiStatus"></div>
+    </div>
+    <p class="hint-line" id="gProgressHint"></p>
+"""
+
+# Everything is written with textContent; labels and data come from
+# DATA.growth (server-side i18n), never from the URL.
+_GROWTH_SCRIPT = r"""<script nonce="__NONCE__">
+(function(){
+  var G = DATA.growth;
+  if (!G) return;
+  var GL = G.labels || {};
+  function $(id) { return document.getElementById(id); }
+  function txt(id, s) { var e = $(id); if (e) e.textContent = s || ''; }
+  function stat(id, s, cls) {
+    var e = $(id); if (!e) return;
+    e.textContent = s || '';
+    e.className = 'g-status' + (cls ? ' ' + cls : '');
+  }
+  function can(ver, fn) {
+    return !!TG && typeof TG[fn] === 'function' &&
+      (typeof TG.isVersionAtLeast !== 'function' || TG.isVersionAtLeast(ver));
+  }
+  function post(params) {
+    var body = 'initData=' + encodeURIComponent((TG && TG.initData) || '');
+    for (var k in params) {
+      if (params.hasOwnProperty(k)) body += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+    }
+    return fetch(window.location.pathname, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: body,
+      credentials: 'same-origin'
+    }).then(function(r){ return r.json().catch(function(){ return {ok: false}; }); });
+  }
+  function goTo(tab, anchor) {
+    setTab(tab);
+    var el = anchor ? $(anchor) : null;
+    if (el && el.scrollIntoView) setTimeout(function(){ el.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 60);
+  }
+
+  // --- Locked days (free plan, 4.12 / owner decision: nothing is deleted)
+  txt('gLockedTitle', GL.locked_title);
+  txt('gLockedBody', fmt(GL.locked_body, {days: G.lock_days}));
+  txt('gLockedBtn', GL.locked_btn);
+  KW.showLocked = function(iso) {
+    var empty = {date: iso, log: {calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0,
+                 sugar: 0, meal_count: 0}, meals: [], water_ml: 0};
+    try { renderOverview(empty); renderMeals(empty); } catch (e) {}
+    $('gLocked').hidden = false;
+  };
+  KW.hideLocked = function() { $('gLocked').hidden = true; };
+  $('gLockedBtn').addEventListener('click', function(){ goTo('profile', 'gPremiumCard'); });
+  function unlockHistory() {
+    HISTORY_LOCK_DAYS = 0;
+    lockDate = null;
+    minDate = addDays(todayDate, -3650);
+    KW.hideLocked();
+    renderSpinner();
+  }
+
+  // --- Premium status and payment in the Mini App (4.12, 5.5)
+  var pendingPlan = null;
+  function renderPremium(p) {
+    var card = $('gPremiumCard');
+    if (!p) { card.hidden = true; return; }
+    G.premium = p;
+    card.hidden = false;
+    txt('gPremiumH2', GL.premium_h2);
+    txt('gPremiumText', p.text);
+    txt('gPremiumManage', p.manage);
+    var box = $('gPlans');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    (p.plans || []).forEach(function(pl){
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = pl.label;
+      b.addEventListener('click', function(){ buy(pl.plan); });
+      box.appendChild(b);
+    });
+    if (p.active && HISTORY_LOCK_DAYS) unlockHistory();
+  }
+  function refreshPremium(ms) {
+    setTimeout(function(){
+      post({action: 'g_premium'}).then(function(j){ if (j && j.ok) renderPremium(j.premium); });
+    }, ms);
+  }
+  function buy(plan) {
+    if (!can('6.1', 'openInvoice')) { stat('gPremiumStatus', GL.share_unsupported, 'err'); return; }
+    if (!G.premium.terms_accepted) {
+      pendingPlan = plan;
+      txt('gTermsText', G.premium.terms_text);
+      txt('gTermsBtn', GL.terms_btn);
+      $('gTerms').hidden = false;
+      return;
+    }
+    stat('gPremiumStatus', GL.pay_pending);
+    post({action: 'g_invoice', plan: plan}).then(function(j){
+      if (j && j.ok && j.link) {
+        stat('gPremiumStatus', '');
+        TG.openInvoice(j.link, function(st){
+          if (st === 'paid') {
+            stat('gPremiumStatus', GL.pay_ok, 'ok');
+            refreshPremium(1500); refreshPremium(5000);
+          } else if (st === 'cancelled') stat('gPremiumStatus', GL.pay_cancelled);
+          else if (st === 'pending') stat('gPremiumStatus', GL.pay_pending);
+          else stat('gPremiumStatus', GL.pay_failed, 'err');
+        });
+      } else if (j && j.error === 'terms') {
+        G.premium.terms_accepted = false; buy(plan);
+      } else if (j && j.error === 'already') {
+        stat('gPremiumStatus', GL.pay_already);
+      } else {
+        stat('gPremiumStatus', GL.pay_failed, 'err');
+      }
+    }).catch(function(){ stat('gPremiumStatus', GL.pay_failed, 'err'); });
+  }
+  $('gTermsBtn').addEventListener('click', function(){
+    post({action: 'g_terms'}).then(function(j){
+      if (j && j.ok) {
+        G.premium.terms_accepted = true;
+        $('gTerms').hidden = true;
+        if (pendingPlan) buy(pendingPlan);
+      } else stat('gPremiumStatus', GL.pay_failed, 'err');
+    });
+  });
+  renderPremium(G.premium);
+
+  // --- Share to a chat / Stories (N27)
+  var sEl = $('shareStatus');
+  function sStat(s, cls) { if (!sEl) return; sEl.className = 'share-status' + (cls ? ' ' + cls : ''); sEl.textContent = s || ''; }
+  txt('gShareChat', GL.share_chat_btn);
+  txt('gShareStory', GL.share_story_btn);
+  txt('gShareHint', GL.share_hint);
+  $('gShareChat').addEventListener('click', function(){
+    if (!can('8.0', 'shareMessage')) { sStat(GL.share_unsupported, 'err'); return; }
+    sStat(GL.share_preparing);
+    post({action: 'g_share', kind: 'card'}).then(function(j){
+      if (!j || !j.ok) { sStat((j && j.message) || GL.share_failed, 'err'); return; }
+      TG.shareMessage(j.id, function(sent){ sStat(sent ? GL.share_done : '', sent ? 'ok' : ''); });
+    }).catch(function(){ sStat(GL.share_failed, 'err'); });
+  });
+  $('gShareStory').addEventListener('click', function(){
+    if (!can('7.8', 'shareToStory')) { sStat(GL.share_unsupported, 'err'); return; }
+    sStat(GL.share_preparing);
+    post({action: 'g_share', kind: 'story'}).then(function(j){
+      if (!j || !j.ok) { sStat((j && j.message) || GL.share_failed, 'err'); return; }
+      var params = {text: j.text};
+      // Links in stories are a Telegram Premium feature.
+      if (G.tg_premium && j.link) params.widget_link = {url: j.link, name: j.link_name};
+      try { TG.shareToStory(j.url, params); sStat(''); } catch (e) { sStat(GL.share_failed, 'err'); }
+    }).catch(function(){ sStat(GL.share_failed, 'err'); });
+  });
+
+  // --- Invite a friend (N14)
+  var R = G.referral || {};
+  txt('gInviteH2', GL.invite_h2);
+  txt('gInviteBody', R.body);
+  txt('gInviteLink', R.link);
+  txt('gInviteStats', R.stats);
+  txt('gInviteBtn', GL.invite_btn);
+  txt('gInviteCopy', GL.invite_copy);
+  $('gInviteBtn').addEventListener('click', function(){
+    if (can('6.0', 'openTelegramLink') && R.share_url) TG.openTelegramLink(R.share_url);
+  });
+  $('gInviteCopy').addEventListener('click', function(){
+    try {
+      navigator.clipboard.writeText(R.link).then(function(){ stat('gInviteStatus', GL.invite_copied, 'ok'); });
+    } catch (e) {}
+  });
+
+  // --- Streak emoji status, Telegram Premium only (N29)
+  function renderEmoji() {
+    var E = G.emoji || {};
+    $('gEmojiCard').hidden = !E.show;
+    if (!E.show) return;
+    txt('gEmojiH2', GL.emoji_h2);
+    txt('gEmojiBody', GL.emoji_body);
+    txt('gEmojiBtn', E.on ? GL.emoji_btn_off : GL.emoji_btn_on);
+  }
+  $('gEmojiBtn').addEventListener('click', function(){
+    var E = G.emoji || {};
+    if (E.on) {
+      post({action: 'g_emoji_off'}).then(function(j){
+        E.on = false; stat('gEmojiStatus', GL.emoji_off); renderEmoji();
+      });
+      return;
+    }
+    if (!can('8.0', 'requestEmojiStatusAccess')) { stat('gEmojiStatus', GL.share_unsupported, 'err'); return; }
+    // Must run inside the tap handler: Telegram ignores it otherwise.
+    TG.requestEmojiStatusAccess(function(allowed){
+      if (!allowed) { stat('gEmojiStatus', GL.emoji_denied); return; }
+      post({action: 'g_emoji_on'}).then(function(j){
+        if (j && j.ok) { E.on = true; stat('gEmojiStatus', GL.emoji_on, 'ok'); }
+        else stat('gEmojiStatus', GL.emoji_failed, 'err');
+        renderEmoji();
+      });
+    });
+  });
+  renderEmoji();
+
+  // --- Add to home screen after a 3-day streak (N30)
+  if (G.streak >= G.home_min_streak && can('8.0', 'checkHomeScreenStatus') && can('8.0', 'addToHomeScreen')) {
+    TG.checkHomeScreenStatus(function(st){
+      if (st !== 'missed') return;
+      txt('gHomeH2', GL.home_h2);
+      txt('gHomeBody', fmt(GL.home_body, {streak: G.streak, days: G.streak_days}));
+      txt('gHomeBtn', GL.home_btn);
+      $('gHomeCard').hidden = false;
+    });
+    $('gHomeBtn').addEventListener('click', function(){ TG.addToHomeScreen(); });
+    try {
+      TG.onEvent('homeScreenAdded', function(){
+        stat('gHomeStatus', GL.home_added, 'ok');
+        $('gHomeBtn').disabled = true;
+      });
+    } catch (e) {}
+  }
+
+  // --- History, streak and goals moved here from the command menu (5.1)
+  txt('gProgressHint', GL.progress_hint);
+  if (G.start_tab) goTo(G.start_tab, G.start_anchor);
+})();
+</script>"""
 
 
 _DASHBOARD_HTML = r"""<!DOCTYPE html>
@@ -1287,6 +1972,25 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
 
   .hint-line { color: var(--hint); font-size: 0.88em; margin: 8px 0 0; }
+
+  /* Stream J: growth cards */
+  .day-cell.locked { opacity: 0.55; }
+  .day-cell.locked .num::after { content: " \1F512"; font-size: 0.6em; }
+  .g-card p { margin: 6px 0; line-height: 1.4; }
+  .g-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .g-btns button, .g-btn {
+    background: var(--button); color: var(--button-text); border: 0;
+    border-radius: 10px; padding: 10px 14px; font-size: 0.95em;
+    font-family: inherit; cursor: pointer;
+  }
+  .g-btns button.secondary { background: var(--bg-secondary); color: var(--text); }
+  .g-btns button[disabled] { opacity: 0.5; }
+  .g-status { color: var(--hint); font-size: 0.85em; min-height: 1.2em; margin-top: 6px; }
+  .g-status.ok { color: var(--accent); }
+  .g-status.err { color: var(--destructive); }
+  .g-link { word-break: break-all; color: var(--link); font-size: 0.9em; }
+  .g-terms { color: var(--hint); font-size: 0.85em; }
+  #gLocked { border: 1px solid var(--separator); }
 </style>
 </head>
 <body>
@@ -1296,6 +2000,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 </div>
 
 <main>
+__GROWTH_TOP__
   <section id="tab-overview">
     <div class="hero">
       <div class="hero-side">
@@ -1374,6 +2079,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       <h2>__LABEL_SHARE_H2__</h2>
       <p class="share-blurb">__LABEL_SHARE_BLURB__</p>
       <button type="button" id="shareBtn">__LABEL_SHARE_BTN__</button>
+__GROWTH_SHARE__
       <div class="share-status" id="shareStatus"></div>
     </div>
   </section>
@@ -1396,6 +2102,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   </section>
 
   <section id="tab-profile" hidden>
+__GROWTH_PROFILE__
     <div class="card">
       <h2>__LABEL_PROFILE_H2__</h2>
       <div class="id-grid" id="profileGrid"></div>
@@ -1447,6 +2154,9 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   var DATA = JSON.parse(document.getElementById('__data__').textContent);
   var BOT_URL = DATA.bot_url || '';
   var HISTORY_MAX_DAYS = DATA.history_max_days || 90;
+  // Stream J: free plan — days older than this are kept but locked.
+  var HISTORY_LOCK_DAYS = DATA.history_lock_days || 0;
+  window.KW = window.KW || {};
 
   // Per-day cache: date -> day_blob ({date, log:{calories,protein,carbs,fat,meal_count}, meals:[], water_ml})
   var dayCache = {};
@@ -1505,6 +2215,8 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   var todayDate = fromISO(DATA.today);
   var minDate = addDays(todayDate, -HISTORY_MAX_DAYS);
+  var lockDate = HISTORY_LOCK_DAYS ? addDays(todayDate, -(HISTORY_LOCK_DAYS - 1)) : null;
+  function isLocked(iso) { return !!lockDate && fromISO(iso) < lockDate; }
   weekAnchor = startOfWeek(fromISO(selectedDate));
 
   // --- Spinner rendering ---
@@ -1538,6 +2250,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       if (isToday) btn.classList.add('today');
       if (isSelected) btn.classList.add('selected');
       btn.disabled = isFuture || isTooOld;
+      if (!btn.disabled && isLocked(iso)) btn.classList.add('locked');
       var label = isToday ? L.today_label : DOW_UA[i];
       btn.innerHTML = '<span class="dow">' + label + '</span>' +
                       '<span class="num">' + d.getDate() + '</span>';
@@ -1662,6 +2375,8 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   function selectDate(iso) {
     selectedDate = iso;
     renderSpinner();
+    if (isLocked(iso)) { if (KW.showLocked) KW.showLocked(iso); return; }
+    if (KW.hideLocked) KW.hideLocked();
     var blob = dayCache[iso];
     if (blob) {
       renderOverview(blob);
@@ -1682,9 +2397,11 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       body: body,
       credentials: 'same-origin'
     }).then(function(r){
+      if (r.status === 403 && KW.showLocked) { KW.showLocked(iso); return null; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function(blob){
+      if (blob === null) return;
       if (!blob || blob.error) throw new Error(blob && blob.error || 'bad response');
       dayCache[blob.date] = blob;
       aggregates[blob.date] = {
@@ -2204,4 +2921,5 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   renderOverview(DATA.today_blob);
   renderMeals(DATA.today_blob);
 </script>
+__GROWTH_SCRIPT__
 </body></html>"""
