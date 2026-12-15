@@ -151,18 +151,44 @@ _STATIC_SECURITY_HEADERS = [
 ]
 
 
+# Telegram's Mini App SDK — the only third-party script on the dashboard
+# (FIX_PLAN 2.17). Not SRI-pinned: Telegram updates it in place and an old
+# copy breaks Mini App methods; CSP allows exactly this file, not the whole
+# of telegram.org.
+TELEGRAM_SDK_URL = "https://telegram.org/js/telegram-web-app.js"
+_FRAME_ANCESTORS = "frame-ancestors https://web.telegram.org https://t.me"
+
+
 def _csp_with_nonce(nonce: str) -> str:
     """Per-request CSP. Inline scripts must carry the matching nonce attribute.
-    External script-src is restricted to telegram.org for the WebApp SDK.
+    External script-src is restricted to Telegram's SDK file.
     Inline styles still rely on 'unsafe-inline' — Mini App theming requires
-    setting CSS custom properties dynamically, which 'unsafe-inline' enables."""
+    setting CSS custom properties dynamically, which 'unsafe-inline' enables.
+    ``form-action 'self'``: the bootstrap page POSTs initData to itself;
+    ``base-uri 'none'``: no injected <base> can re-point relative URLs."""
     return (
         "default-src 'none'; "
         "style-src 'self' 'unsafe-inline'; "
-        f"script-src 'self' 'nonce-{nonce}' https://telegram.org; "
+        f"script-src 'nonce-{nonce}' {TELEGRAM_SDK_URL}; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
-        "frame-ancestors https://web.telegram.org https://t.me"
+        "base-uri 'none'; "
+        "form-action 'self'; "
+        f"{_FRAME_ANCESTORS}"
+    )
+
+
+def _csp_no_script() -> str:
+    """CSP for responses without inline scripts (JSON, the 401 page, share
+    images). FIX_PLAN 2.17: it used to be the nonce CSP with the literal
+    ``'nonce-none'`` — now no script may run at all."""
+    return (
+        "default-src 'none'; "
+        "style-src 'unsafe-inline'; "
+        "img-src 'self'; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
+        f"{_FRAME_ANCESTORS}"
     )
 
 
@@ -331,10 +357,10 @@ class handler(BaseHTTPRequestHandler):
         for name, value in _STATIC_SECURITY_HEADERS:
             self.send_header(name, value)
         # When a nonce is provided, the response embeds inline <script nonce=…>
-        # blocks; otherwise emit a CSP that allows no inline scripts at all.
+        # blocks; otherwise emit a CSP that allows no scripts at all.
         self.send_header(
             "Content-Security-Policy",
-            _csp_with_nonce(nonce if nonce is not None else "none"),
+            _csp_with_nonce(nonce) if nonce else _csp_no_script(),
         )
 
     def _send_html(self, code: int, body: str, nonce: str | None = None):
@@ -532,7 +558,7 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
 <title>KusWise Bot</title>
 <link rel="icon" type="image/png" href="/logo.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="__TG_SDK__"></script>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; padding: 40px 20px;
@@ -594,23 +620,34 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
     return null;
   }
 
+  // FIX_PLAN 2.17: error box built with textContent only.
+  function el(tag, text, cls) {
+    var n = document.createElement(tag);
+    if (text != null) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  }
   function showError() {
     document.getElementById('loading').style.display = 'none';
     var err = document.getElementById('error');
     var tg = window.Telegram && window.Telegram.WebApp;
     var hasSDK = !!tg, hasInitData = !!(tg && tg.initData);
-    err.innerHTML =
-      '<h2 class="err">' + L.err_title + '</h2>' +
-      '<p>' + L.err_p1 + '</p>' +
-      '<p>' + L.err_p2 + '</p>' +
-      '<button onclick="location.reload()">' + L.retry + '</button>' +
-      '<div class="diag">' +
-      'has Telegram SDK: ' + hasSDK + '<br>' +
-      'has initData: ' + hasInitData + '<br>' +
-      'SDK version: ' + ((tg && tg.version) || '(no SDK)') + '<br>' +
-      'platform: ' + ((tg && tg.platform) || '(unknown)') + '<br>' +
-      'user-agent: ' + navigator.userAgent.substring(0, 200) +
-      '</div>';
+    while (err.firstChild) err.removeChild(err.firstChild);
+    err.appendChild(el('h2', L.err_title, 'err'));
+    err.appendChild(el('p', L.err_p1));
+    err.appendChild(el('p', L.err_p2));
+    var btn = el('button', L.retry);
+    btn.addEventListener('click', function(){ location.reload(); });
+    err.appendChild(btn);
+    var diag = el('div', null, 'diag');
+    [
+      'has Telegram SDK: ' + hasSDK,
+      'has initData: ' + hasInitData,
+      'SDK version: ' + ((tg && tg.version) || '(no SDK)'),
+      'platform: ' + ((tg && tg.platform) || '(unknown)'),
+      'user-agent: ' + navigator.userAgent.substring(0, 200)
+    ].forEach(function(line){ diag.appendChild(el('div', line)); });
+    err.appendChild(diag);
     err.style.display = 'block';
   }
 
@@ -678,6 +715,7 @@ def _render_bootstrap(nonce: str, locale: str = "en") -> str:
     )
     return (
         _BOOTSTRAP_HTML
+        .replace("__TG_SDK__", TELEGRAM_SDK_URL)
         .replace("__NONCE__", _esc(nonce))
         .replace("__LANG__", locale)
         .replace("__LABEL_LOADING__", _esc(_i18n_t("dash.bootstrap_loading", locale=locale)))
@@ -890,7 +928,7 @@ def _render_dashboard(user: dict, nonce: str = "", locale: str = "en") -> str:
     data = _load_initial_data(user, locale=locale)
     body = (
         _DASHBOARD_HTML
-        .replace("__DATA_JSON__", _json_for_script(data))
+        .replace("__TG_SDK__", TELEGRAM_SDK_URL)
         .replace("__NONCE__", _esc(nonce))
         .replace("__LANG__", locale)
         .replace("__JS_LABELS__", _build_js_labels(locale))
@@ -929,6 +967,9 @@ def _render_dashboard(user: dict, nonce: str = "", locale: str = "en") -> str:
     }
     for k, v in static_labels.items():
         body = body.replace(f"__LABEL_{k}__", v)
+    # FIX_PLAN 2.17: user data goes in LAST, so a meal named "__NONCE__" or
+    # "__LABEL_X__" can never be expanded by a later placeholder pass.
+    body = body.replace("__DATA_JSON__", _json_for_script(data))
     return body
 
 
@@ -941,7 +982,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <link rel="icon" type="image/png" href="/logo.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="__TG_SDK__"></script>
 <style>
   :root {
     color-scheme: light dark;

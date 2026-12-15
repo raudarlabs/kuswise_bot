@@ -40,6 +40,34 @@ setup_sentry("scan")
 
 # Pin html5-qrcode to a known-good version. ~25 KB gzipped on the wire.
 _HTML5QR_CDN = "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"
+# FIX_PLAN 2.15: the page holds the user's signed initData, so a third-party
+# script must be exactly the file we reviewed. Subresource Integrity makes
+# the browser refuse any other bytes from the CDN. Hash = sha256 of the
+# file as published (jsDelivr data API, 2026-12-16). Bumping the version
+# means bumping this hash in the same commit.
+_HTML5QR_SRI = "sha256-ZgsSQ3sddH4+aLi+BoXAjLcoFAEQrSE/FnsUtm+LHY4="
+# Telegram's own SDK. Not SRI-pinned: Telegram updates it in place, and an
+# outdated SDK breaks Mini App methods. CSP allows exactly this one file.
+_TELEGRAM_SDK = "https://telegram.org/js/telegram-web-app.js"
+
+
+def _csp(nonce: str) -> str:
+    """FIX_PLAN 2.15: scripts only from our nonce + the two exact files
+    above (not the whole of jsDelivr / telegram.org); images only from us,
+    ``data:`` and ``blob:`` (camera frames), no ``https:`` wildcard; the
+    page talks only to its own origin (``/api/barcode``)."""
+    return (
+        "default-src 'self'; "
+        f"script-src 'nonce-{nonce}' {_TELEGRAM_SDK} {_HTML5QR_CDN}; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' blob:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
+        "frame-ancestors 'self' https://web.telegram.org https://telegram.org"
+    )
 
 
 # Keys whose values are loaded into the page's ``window._L`` JS object so the
@@ -101,6 +129,8 @@ class handler(BaseHTTPRequestHandler):
             _SCAN_HTML
             .replace("__NONCE__", nonce)
             .replace("__CDN__", _HTML5QR_CDN)
+            .replace("__SRI__", _HTML5QR_SRI)
+            .replace("__TG_SDK__", _TELEGRAM_SDK)
             .replace("__LANG__", locale)
             .replace("__LABEL_TITLE__",        _i18n_t("scan.title",        locale=locale))
             .replace("__LABEL_HEADER__",       _i18n_t("scan.header",       locale=locale))
@@ -114,20 +144,8 @@ class handler(BaseHTTPRequestHandler):
         )
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        # CSP: lock script execution to our nonce + the html5-qrcode CDN.
-        # `connect-src` allows POSTing to /api/barcode (same-origin).
-        self.send_header(
-            "Content-Security-Policy",
-            (
-                "default-src 'self'; "
-                f"script-src 'self' 'nonce-{nonce}' https://cdn.jsdelivr.net https://telegram.org; "
-                "style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: blob: https:; "
-                "media-src 'self' blob:; "
-                "connect-src 'self' https://cdn.jsdelivr.net https://telegram.org; "
-                "frame-ancestors 'self' https://web.telegram.org https://telegram.org;"
-            ),
-        )
+        # CSP: lock script execution to our nonce + two pinned files.
+        self.send_header("Content-Security-Policy", _csp(nonce))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body.encode("utf-8"))
@@ -140,7 +158,7 @@ _SCAN_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>__LABEL_TITLE__</title>
 <link rel="icon" type="image/png" href="/logo.png">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="__TG_SDK__"></script>
 <style>
   :root {
     --bg: var(--tg-theme-bg-color, #111);
@@ -210,7 +228,7 @@ _SCAN_HTML = r"""<!DOCTYPE html>
   </footer>
 </div>
 
-<script src="__CDN__" nonce="__NONCE__"></script>
+<script src="__CDN__" integrity="__SRI__" crossorigin="anonymous" nonce="__NONCE__"></script>
 <script nonce="__NONCE__">
 (function () {
   var L = __JS_LABELS__;
