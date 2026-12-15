@@ -80,7 +80,8 @@ def on_message(conn, chat_id: int, user_id: int, text: str, profile: dict | None
     # Health input started before consent existed (or a stale state):
     # never store it without consent.
     state = (profile or {}).get("awaiting_input_type")
-    if state in HEALTH_INPUT_STATES and not cmd and not privacy.has_health_consent(conn, user_id):
+    if (state in HEALTH_INPUT_STATES and text and not cmd
+            and not privacy.has_health_consent(conn, user_id)):
         set_awaiting_input(conn, user_id, None)
         send_health_consent_prompt(chat_id, profile, origin="a" if state == "health_allergens" else "c")
         return True

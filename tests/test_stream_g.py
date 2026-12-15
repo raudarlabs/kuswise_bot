@@ -353,6 +353,13 @@ def test_health_text_input_without_consent_is_not_saved(flag_on, sent, monkeypat
     assert handled is True and states == [None]
 
 
+def test_photo_during_health_input_is_not_swallowed(flag_on, sent, monkeypatch):
+    from lib.handlers import privacy as h
+    monkeypatch.setattr(h, "set_awaiting_input", lambda *a: pytest.fail("state cleared"))
+    conn = _Conn(lambda s, p: {"one": None})
+    assert h.on_message(conn, 10, 42, "", {"lang": "uk", "awaiting_input_type": "health_allergens"}) is False
+
+
 def test_existing_users_are_asked_once(flag_on, sent):
     from lib.handlers import privacy as h
 
