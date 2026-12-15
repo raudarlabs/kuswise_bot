@@ -664,3 +664,20 @@ def test_pantry_and_learned_dishes_are_tagged_in_prompts():
     assert "<pantry_items>" in msg and msg.count("</pantry_items>") == 1
     assert "untrusted_block(" in _src("lib/personalization.py")
     assert "untrusted_block(" in _src("lib/openai_nutrition.py")
+
+
+def test_spend_health_check_alerts(monkeypatch):
+    monkeypatch.setenv("OPENAI_DAILY_SPEND_CAP_USD", "10")
+    rows = {}
+
+    def fake_summary(conn, day):
+        return rows.get(day)
+
+    monkeypatch.setattr(spend, "day_summary", fake_summary)
+    assert spend.health_check(None)["alerts"] == []
+    from datetime import datetime, timedelta, timezone
+    y = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    rows[y] = {"calls": 900, "est_usd": 9.0, "blocked_calls": 0}
+    assert "80%" in spend.health_check(None)["alerts"][0]
+    rows[y]["blocked_calls"] = 5
+    assert "5 calls blocked" in spend.health_check(None)["alerts"][0]

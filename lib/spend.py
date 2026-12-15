@@ -209,6 +209,34 @@ def day_summary(conn, day: str) -> dict | None:
     return {"calls": int(row[0] or 0), "est_usd": round(float(row[1] or 0), 2), "blocked_calls": int(row[2] or 0)}
 
 
+def health_check(conn) -> dict:
+    """For the daily health monitor (stream B owns ``api/cron_health_monitor.py``):
+    yesterday's and today's counters plus alert lines.
+
+    Alerts when calls were blocked yesterday or today, or when yesterday's
+    estimate went over 80 % of the cap."""
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    cap = cap_usd()
+    out = {"cap_usd": cap, "today": day_summary(conn, today),
+           "yesterday": day_summary(conn, yesterday), "alerts": []}
+    for label, row in (("yesterday", out["yesterday"]), ("today", out["today"])):
+        if not row:
+            continue
+        if row["blocked_calls"]:
+            out["alerts"].append(
+                f"OpenAI spend cap hit {label}: {row['blocked_calls']} calls blocked "
+                f"(est. {row['est_usd']} of {cap:.2f} USD)"
+            )
+        elif label == "yesterday" and cap > 0 and row["est_usd"] >= 0.8 * cap:
+            out["alerts"].append(
+                f"OpenAI spend yesterday at {row['est_usd']} USD est., over 80% of the {cap:.2f} cap"
+            )
+    return out
+
+
 def _reset_for_tests() -> None:
     global _skip_until
     _drop_conn()
