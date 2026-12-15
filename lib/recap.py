@@ -17,7 +17,7 @@ from __future__ import annotations
 import io
 import os
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 import qrcode
@@ -420,3 +420,262 @@ def render_recap_png(stats: dict, first_name: Optional[str] = None, locale: str 
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Stream I: weekly review text (RELEASE_2_0_PLAN N10, 4.4)
+# ---------------------------------------------------------------------------
+#
+# Sent right after the recap PNG by ``api/cron_weekly_weight_checkin.py``.
+# Behind the ``insights`` flag. The free tier gets a short review (days
+# logged, average day score vs last week, best day, wellbeing, last week's
+# goal and one goal for next week, all rule-based). Premium (or anyone
+# while billing is off) also gets an AI review (one ``insight`` quota unit)
+# and the "food -> wellbeing" patterns block (lib/patterns.py).
+
+def _ins_t(key: str, locale: str, **kw) -> str:
+    from lib import i18n as i18n_mod
+    return i18n_mod.t(f"insights_i.{key}", locale=locale, **kw)
+
+
+def _avg(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def week_stats(scores: dict[str, dict | None], d_from: date, d_to: date) -> dict:
+    """Aggregates of ``lib.summary.day_score`` results over one week."""
+    from lib.summary import TIP_FOCUSES
+    days = {k: v for k, v in scores.items() if v and d_from.isoformat() <= k <= d_to.isoformat()}
+    ratios: dict[str, list[float]] = {}
+    for res in days.values():
+        for p in res["parts"]:
+            ratios.setdefault(p["key"], []).append(float(p["ratio"]))
+    avg_ratio = {k: round(sum(v) / len(v), 3) for k, v in ratios.items()}
+    focus_pool = {k: v for k, v in avg_ratio.items() if k in TIP_FOCUSES}
+    focus = "keep"
+    if focus_pool:
+        k = min(focus_pool, key=lambda x: (focus_pool[x], TIP_FOCUSES.index(x)))
+        if focus_pool[k] < 0.9:
+            focus = k
+    best = max(days.items(), key=lambda kv: (kv[1]["score"], kv[0]), default=None)
+    worst = min(days.items(), key=lambda kv: (kv[1]["score"], kv[0]), default=None)
+    avg = _avg([v["score"] for v in days.values()])
+    return {
+        "days_logged": len(days),
+        "avg_score": round(avg) if avg is not None else None,
+        "best": (best[0], best[1]["score"]) if best else None,
+        "worst": (worst[0], worst[1]["score"]) if worst else None,
+        "avg_ratio": avg_ratio,
+        "focus": focus,
+    }
+
+
+def _last_goal(conn, user_id: int, end: date) -> dict | None:
+    """The goal of the previous review (its week ended 5-9 days ago)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT week_end, focus, goal, ratio FROM insight_weekly
+               WHERE user_id = %s AND week_end >= %s AND week_end <= %s
+               ORDER BY week_end DESC LIMIT 1""",
+            (user_id, (end - timedelta(days=9)).isoformat(), (end - timedelta(days=5)).isoformat()),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    return {"week_end": row[0], "focus": row[1], "goal": row[2], "ratio": row[3]}
+
+
+def _save_goal(conn, user_id: int, end: date, focus: str, goal: str,
+               ratio: float | None, avg_score: int | None) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO insight_weekly (user_id, week_end, focus, goal, ratio, avg_score)
+               VALUES (%s, %s, %s, %s, %s, %s)
+               ON CONFLICT (user_id, week_end) DO UPDATE SET
+                   focus = EXCLUDED.focus, goal = EXCLUDED.goal,
+                   ratio = EXCLUDED.ratio, avg_score = EXCLUDED.avg_score,
+                   created_at = NOW()""",
+            (user_id, end.isoformat(), focus, goal[:300], ratio, avg_score),
+        )
+    conn.commit()
+
+
+def goal_worked(last: dict, this_week: dict) -> bool | None:
+    focus = last.get("focus")
+    if focus == "keep":
+        return (this_week.get("avg_score") or 0) >= 60
+    r = this_week["avg_ratio"].get(focus)
+    if r is None:
+        return None
+    prev = last.get("ratio")
+    return r >= 0.8 or (prev is not None and r >= float(prev) + 0.1)
+
+
+def _wellbeing_week(conn, user_id: int, d_from: date, d_to: date) -> dict | None:
+    """Days with a mark and days among them without a bad one. Only with
+    health consent and stream F's reader."""
+    from lib import patterns
+    from lib.privacy import has_health_consent
+    reader = patterns.wellbeing_reader()
+    if reader is None or not has_health_consent(conn, user_id):
+        return None
+    notes = list(reader(conn, user_id, d_from, d_to) or [])
+    if not notes:
+        return None
+    marked: dict[str, bool] = {}
+    for n in notes:
+        d = str(n.get("date"))[:10]
+        marked[d] = marked.get(d, False) or patterns.is_bad_note(n)
+    return {"marked_days": len(marked), "good_days": sum(1 for v in marked.values() if not v)}
+
+
+def _goal_text(focus: str, locale: str) -> str:
+    return _ins_t(f"goal_{focus}", locale)
+
+
+def weekly_review(conn, user_id: int, end_date: date | None = None) -> str | None:
+    """Text of the weekly review for the week ending ``end_date`` (the
+    user's local today by default), or None (flag off, nothing logged).
+    Stores the goal for next week in ``insight_weekly``."""
+    import html
+    from lib import i18n as i18n_mod
+    from lib import summary
+    from lib.database import get_profile
+    from lib.datehelpers import format_date_long, now_user
+    from lib.log import error
+
+    if not summary.enabled(user_id):
+        return None
+    profile = get_profile(conn, user_id) or {}
+    locale = i18n_mod.locale_of(profile)
+    end = end_date or now_user(profile).date()
+    start = end - timedelta(days=6)
+    prev_start, prev_end = end - timedelta(days=13), end - timedelta(days=7)
+    purpose = summary.purpose_of(conn, user_id, profile)
+    no_numbers = summary.hide_numbers(conn, profile)
+    scores = summary.score_days(conn, user_id, profile, prev_start, end,
+                                summary.weight_purpose(purpose), no_numbers)
+    this_week = week_stats(scores, start, end)
+    if not this_week["days_logged"]:
+        return None
+    last_week = week_stats(scores, prev_start, prev_end)
+    full = summary.full_access(conn, user_id)
+
+    def day_label(d: str) -> str:
+        dt = date.fromisoformat(d)
+        return format_date_long(datetime(dt.year, dt.month, dt.day), locale)
+
+    blocks: list[str] = [_ins_t("week_title", locale)]
+    lines = [_ins_t("week_days_logged", locale, n=this_week["days_logged"])]
+    if not no_numbers and this_week["avg_score"] is not None:
+        if last_week["avg_score"] is not None:
+            lines.append(_ins_t("week_avg_vs", locale, avg=this_week["avg_score"],
+                                prev=last_week["avg_score"]))
+        else:
+            lines.append(_ins_t("week_avg", locale, avg=this_week["avg_score"]))
+    if this_week["best"] and this_week["days_logged"] >= 2:
+        lines.append(_ins_t("week_best_day", locale, day=day_label(this_week["best"][0])))
+    wb = None
+    try:
+        wb = _wellbeing_week(conn, user_id, start, end)
+    except Exception as exc:
+        error("weekly_wellbeing_failed", exc=exc, user_id=user_id)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    if wb:
+        lines.append(_ins_t("week_good_days", locale, good=wb["good_days"], marked=wb["marked_days"]))
+    if summary.weight_purpose(purpose) and not no_numbers:
+        try:
+            entries = summary.weights_between(conn, user_id, prev_start.isoformat(), end.isoformat())
+        except Exception:
+            entries = []
+        if len(entries) >= 2:
+            delta = round(float(entries[-1]["kg"]) - float(entries[0]["kg"]), 1)
+            lines.append(_ins_t("week_weight", locale, kg=entries[-1]["kg"],
+                                delta=f"{delta:+.1f}"))
+    blocks.append("\n".join(lines))
+
+    try:
+        last = _last_goal(conn, user_id, end)
+    except Exception:
+        last = None
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    if last:
+        worked = goal_worked(last, this_week)
+        if worked is not None:
+            blocks.append(_ins_t("week_goal_ok" if worked else "week_goal_retry", locale,
+                                 goal=html.escape(str(last["goal"]), quote=False)))
+
+    focus = this_week["focus"]
+    goal = None
+    if full and summary.consume_insight_quota(conn, user_id):
+        try:
+            from lib.openai_nutrition import generate_week_review
+            facts = {
+                "this_week": {k: this_week[k] for k in ("days_logged", "avg_score", "best", "worst",
+                                                        "avg_ratio")},
+                "previous_week": {k: last_week[k] for k in ("days_logged", "avg_score", "avg_ratio")},
+                "wellbeing": wb,
+                "last_goal": ({"goal": last["goal"], "worked": goal_worked(last, this_week)}
+                              if last else None),
+                "purpose": purpose,
+            }
+            out = generate_week_review(
+                facts, profile, focus=focus,
+                language=summary.language_for_locale(locale),
+                no_numbers=no_numbers, voice=summary.tone_voice(conn, profile),
+            )
+        except Exception as exc:
+            error("weekly_review_ai_failed", exc=exc, user_id=user_id)
+            out = None
+        if out and summary.safe_ai_text(out[0]) and summary.safe_ai_text(out[1]):
+            blocks.append(html.escape(out[0], quote=False))
+            goal = out[1]
+    if goal is None:
+        goal = _goal_text(focus, locale)
+    blocks.append(_ins_t("week_goal_line", locale, goal=html.escape(goal, quote=False)))
+
+    if full:
+        try:
+            from lib import patterns
+            block = patterns.patterns_block(
+                patterns.find_patterns(conn, user_id, profile, end), locale)
+            if block:
+                blocks.append(block)
+        except Exception as exc:
+            error("weekly_patterns_failed", exc=exc, user_id=user_id)
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    else:
+        blocks.append(_ins_t("upsell_week", locale))
+
+    try:
+        _save_goal(conn, user_id, end, focus, goal, this_week["avg_ratio"].get(focus),
+                   this_week["avg_score"])
+    except Exception as exc:
+        error("weekly_goal_save_failed", exc=exc, user_id=user_id)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    return "\n\n".join(blocks)
+
+
+def send_weekly_review(conn, user_id: int, end_date: date | None = None) -> bool:
+    """Build and send the weekly review; True when Telegram accepted it.
+    Called by the weekly cron after the recap PNG (``# stream I`` block)."""
+    text = weekly_review(conn, user_id, end_date)
+    if not text:
+        return False
+    from lib.cronkit import send_with_autoblock
+    from lib.handlers.insights import weekly_keyboard
+    from lib.database import get_profile
+    markup = weekly_keyboard(conn, user_id, get_profile(conn, user_id) or {})
+    return send_with_autoblock(conn, user_id, text, markup) == "sent"
