@@ -168,3 +168,16 @@ def test_profile_has_wellbeing_button_and_midnight_runs_growth_jobs():
     assert "profile_button" in inspect.getsource(commands)
     src = inspect.getsource(mr.run_midnight_reset)
     assert "_referrals_sweep" in src and "_refresh_emoji_statuses" in src
+
+
+def test_profile_card_skips_unanswered_numbers():
+    from lib.formatters import format_profile
+    text = format_profile({"user_id": 1, "sex": "female", "age": None, "weight_kg": None,
+                           "height_cm": None, "goal": "maintain", "daily_calorie_target": None},
+                          locale="en")
+    assert "None" not in text
+    assert "Weight" not in text and "Age" not in text
+    full = format_profile({"user_id": 1, "sex": "male", "age": 30, "weight_kg": 80,
+                           "height_cm": 180, "goal": "maintain", "daily_calorie_target": 2400},
+                          locale="en")
+    assert "80" in full and "2400" in full

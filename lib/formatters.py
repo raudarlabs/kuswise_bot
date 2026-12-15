@@ -623,15 +623,19 @@ def format_profile(profile: dict, locale: str = "en") -> str:
     # "Official documentation" link. Vertical whitespace alone scopes
     # the two halves (basic info + daily target) more quietly than a
     # solid line; the docs link was rarely tapped and added noise.
-    lines = [
-        t("profile.header", locale),
-        "",
-        t("profile.age",    locale, v=profile.get("age", "—")),
-        t("profile.sex",    locale, v=_sex_ua(profile.get("sex", ""), locale)),
-        t("profile.weight", locale, v=profile.get("weight_kg", "—")),
-        t("profile.height", locale, v=profile.get("height_cm", "—")),
-        t("profile.gym",    locale, v=_gym_ua(profile.get("gym_per_week", ""), locale)),
-        t("profile.goal",   locale, v=_goal_ua(profile.get("goal", ""), locale)),
+    # diary_v2 (stream E) lets people skip the body questions, so a value
+    # may be None: leave its line out instead of printing "None kg".
+    lines = [t("profile.header", locale), ""]
+    if profile.get("age"):
+        lines.append(t("profile.age", locale, v=profile["age"]))
+    lines.append(t("profile.sex", locale, v=_sex_ua(profile.get("sex") or "", locale)))
+    if profile.get("weight_kg"):
+        lines.append(t("profile.weight", locale, v=profile["weight_kg"]))
+    if profile.get("height_cm"):
+        lines.append(t("profile.height", locale, v=profile["height_cm"]))
+    lines += [
+        t("profile.gym",    locale, v=_gym_ua(profile.get("gym_per_week") or "", locale)),
+        t("profile.goal",   locale, v=_goal_ua(profile.get("goal") or "", locale)),
     ]
     tw = profile.get("target_weight_kg")
     if tw and goal in ("lose", "gain") and weight:
@@ -650,15 +654,16 @@ def format_profile(profile: dict, locale: str = "en") -> str:
         lines.append(t("profile.target_simple", locale, tw=tw))
 
     lines.append("")
-    if rec and rec != target:
-        lines.append(t("profile.daily_norm_with_rec", locale, cal=target, kcal_unit=kcal_unit, rec=rec))
-    else:
-        lines.append(t("profile.daily_norm", locale, cal=target, kcal_unit=kcal_unit))
-    lines.append(t(
-        "profile.macro_targets", locale,
-        p=macros['protein'], c=macros['carbs'], f=macros['fat'], g=g,
-    ))
-    lines.append("")
+    if target:  # no calorie guide yet (diary_v2 without numbers): no norm lines
+        if rec and rec != target:
+            lines.append(t("profile.daily_norm_with_rec", locale, cal=target, kcal_unit=kcal_unit, rec=rec))
+        else:
+            lines.append(t("profile.daily_norm", locale, cal=target, kcal_unit=kcal_unit))
+        lines.append(t(
+            "profile.macro_targets", locale,
+            p=macros['protein'], c=macros['carbs'], f=macros['fat'], g=g,
+        ))
+        lines.append("")
     lines.append(t("profile.edit_hint", locale))
     return "\n".join(lines)
 
