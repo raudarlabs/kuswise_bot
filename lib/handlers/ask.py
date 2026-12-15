@@ -491,6 +491,8 @@ def render_memory_card(conn, user_id: int, profile: dict) -> tuple[str, dict]:
     goal = profile.get("goal")
     if goal:
         goal_label = _t(f"goal_keyboard.{goal}", profile)
+        if goal_label == f"goal_keyboard.{goal}":  # a goal added by another stream
+            goal_label = str(goal)
         target = profile.get("daily_calorie_target")
         lines.append(_t("memory_h.card_goal", profile, goal=esc(goal_label), kcal=target or "—"))
     sections = (("facts", "memory_h.card_facts"), ("dishes", "memory_h.card_dishes"),
