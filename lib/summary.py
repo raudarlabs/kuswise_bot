@@ -18,7 +18,7 @@ from lib import flags
 from lib import hooks
 from lib import i18n as i18n_mod
 from lib.config import language_for_locale
-from lib.database import get_meals_for_day, get_today_log
+from lib.database import get_log_for_date, get_meals_for_day
 from lib.openai_nutrition import generate_daily_summary
 
 # Modules expected to register ``summary.sections`` providers, with the
@@ -63,9 +63,12 @@ def extra_sections(user_id: int, day: str, profile: dict) -> list[str]:
 def build_daily_summary(conn, user_id: int, day: str, profile: dict) -> str:
     """Full evening-summary text for ``user_id`` and local date ``day``.
 
-    ``day`` is the user-local ``YYYY-MM-DD`` the cohort query matched.
+    ``day`` is the user-local ``YYYY-MM-DD`` the cohort query matched; the
+    totals and the meal list are both read for that same day (before
+    2026-12 the totals were Kyiv's "today", so a London user's numbers did
+    not match their meal list — FIX_PLAN 1.12).
     """
-    log = get_today_log(conn, user_id)
+    log = get_log_for_date(conn, user_id, day)
     meals = get_meals_for_day(conn, user_id, day)
     text = generate_daily_summary(
         meals, log, profile,

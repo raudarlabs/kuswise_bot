@@ -1,11 +1,15 @@
-"""Vercel Cron endpoint — runs daily at 00:00 UTC for housekeeping."""
+"""Vercel Cron endpoint — runs daily at 00:00 UTC for housekeeping.
+
+Summary pre-marking is per user timezone (``lib.cohorts.premark_finished_days``):
+only days that are already over in the user's own clock are closed. The
+old Kyiv-date version closed the *current* day of users at UTC−2 and
+further west before their 22:00, so they never got a summary (FIX_PLAN 1.12).
+"""
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import sys
-import traceback
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 
@@ -14,22 +18,22 @@ _ROOT = os.path.dirname(_THIS)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from lib.config import CRON_SECRET
+from lib import cohorts
+from lib.cronkit import authorized, send_with_autoblock
 from lib.database import (
     cleanup_old_quotas,
     cleanup_old_menu_ocr_results,
     cleanup_old_meal_plans,
     finalize_stuck_tz_users,
+    finish_cron_run,
     get_conn,
     get_users_to_auto_quiet,
     init_db,
-    mark_all_previous_summaries_sent,
-    record_cron_run,
     reset_monthly_freezes,
     set_activation_step,
     set_nudge_optout,
+    start_cron_run,
 )
-from lib.telegram_helpers import send_message
 from lib import i18n as i18n_mod
 from lib.log import setup_sentry, http_handler, error
 
@@ -37,13 +41,8 @@ setup_sentry("cron_midnight_reset")
 
 
 def _authorized(headers) -> bool:
-    """Verify Vercel Cron bearer token. Fails closed if CRON_SECRET is not set.
-    Uses constant-time comparison to resist timing attacks."""
-    if not CRON_SECRET:
-        return False  # fail closed — refuse to serve when not configured
-    auth = headers.get("Authorization", "")
-    expected = f"Bearer {CRON_SECRET}"
-    return hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8"))
+    """Constant-time bearer check; fails closed if CRON_SECRET is unset."""
+    return authorized(headers)
 
 
 class handler(BaseHTTPRequestHandler):
@@ -69,13 +68,16 @@ class handler(BaseHTTPRequestHandler):
 
 def run_midnight_reset() -> dict:
     conn = get_conn()
+    run_id: int | None = None
+    run_id = start_cron_run(conn, "cron_midnight_reset")
     status = "ok"
     err: str | None = None
     result: dict = {"ok": True}
     try:
         init_db(conn)
-        # Failsafe: mark any unsent prior-day summaries so they don't queue up
-        mark_all_previous_summaries_sent(conn)
+        # Failsafe: close unsent summaries of days already over in the
+        # user's own timezone (not Kyiv's — see module docstring).
+        premarked = cohorts.premark_finished_days(conn)
         # Clear any stale pending photos (>1 hour)
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         with conn.cursor() as cur:
@@ -100,11 +102,12 @@ def run_midnight_reset() -> dict:
         tz_unstuck_notified = 0
         for u in freed:
             try:
-                send_message(
-                    u["user_id"],
+                outcome = send_with_autoblock(
+                    conn, u["user_id"],
                     i18n_mod.t("onboarding.tz_default_applied", locale=u["lang"]),
                 )
-                tz_unstuck_notified += 1
+                if outcome == "sent":
+                    tz_unstuck_notified += 1
             except Exception as exc:
                 error("tz_unstuck_notify_failed", exc=exc, user_id=u["user_id"])
         # F-17 activation funnel safety net: any user who completed
@@ -118,16 +121,18 @@ def run_midnight_reset() -> dict:
             try:
                 set_nudge_optout(conn, u["user_id"], True)
                 set_activation_step(conn, u["user_id"], "auto_quieted")
-                send_message(
-                    u["user_id"],
+                outcome = send_with_autoblock(
+                    conn, u["user_id"],
                     i18n_mod.t("morning.auto_quieted_notice", locale=u["lang"]),
                 )
-                auto_quieted_notified += 1
+                if outcome == "sent":
+                    auto_quieted_notified += 1
             except Exception as exc:
                 error("auto_quiet_notify_failed", exc=exc, user_id=u["user_id"])
         result = {
             "ok": True,
             "ran_at": datetime.now(timezone.utc).isoformat(),
+            "summaries_premarked": premarked,
             "tz_unstuck": len(freed),
             "tz_unstuck_notified": tz_unstuck_notified,
             "auto_quieted": len(to_quiet),
@@ -139,7 +144,7 @@ def run_midnight_reset() -> dict:
         raise
     finally:
         try:
-            record_cron_run(conn, "cron_midnight_reset", status,
+            finish_cron_run(conn, run_id, status,
                             result if status == "ok" else None, err)
         except Exception:
             pass  # never let cron-status logging mask the real run outcome

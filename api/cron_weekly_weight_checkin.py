@@ -1,22 +1,35 @@
-"""Vercel Cron — every Monday 09:00 Kyiv (06:00 UTC) ask each user for weight.
+"""Vercel Cron — weekly weight check-in + recap PNG, in the user's own week.
 
-Logic:
-  * For every onboarded user whose last weekly check-in is ≥ 6 days ago,
-    flag `awaiting_input_type = 'weight'`, send a prompt, and stamp
-    `weekly_checkin_sent_at = now()`.
-  * The user's text reply is handled by `handle_weight_input` in webhook.py:
-    that function writes `weight_history`, updates `user_profiles.weight_kg`,
-    recomputes `daily_calorie_target` (new weight × goal formula) and the
-    water target.
+Runs hourly at :00 UTC (same minute as the other hourly crons, so Neon wakes
+once). A user is due when their *local* time is inside the weekly window —
+Monday 09:00 to Wednesday 20:59 (``lib.cohorts.WEEKLY_DAYS`` / ``WEEKLY_HOURS``)
+— and they have not had a check-in during their current local week
+(FIX_PLAN 1.16). Before 2026-12 this was one fire per week at Monday 06:00
+UTC: a dropped fire skipped the whole week, Los Angeles got it on Sunday
+night, and it ignored /quiet.
+
+Per due user:
+  * If the user is in the middle of another input (``awaiting_input_type``
+    set to anything but ``weight``), skip this hour instead of overwriting
+    their state; the next fire in the window tries again.
+  * Send ``weight.checkin_prompt``; only on success set
+    ``awaiting_input_type = 'weight'`` and stamp ``weekly_checkin_sent_at``.
+    Telegram 400/403 → ``blocked_at``; other failures retry next hour.
+  * Piggyback the weekly recap PNG (F-12), computed for the user's own
+    last 7 local days. Best effort.
+
+Muted users (``nudge_optout``) get neither (FIX_PLAN 5.4).
+
+The reply is handled by ``handle_weight_input`` (see scar 5.10 for the
+abandon paths); ``/skip`` is a global command.
 """
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import sys
-import traceback
-from datetime import datetime, timezone
+import time
+from datetime import date as _date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 
 _THIS = os.path.dirname(os.path.abspath(__file__))
@@ -24,34 +37,32 @@ _ROOT = os.path.dirname(_THIS)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from lib.config import CRON_SECRET
+from lib import cohorts
+from lib import recap as recap_mod
+from lib.cronkit import SEND_DELAY_S, TimeBudget, authorized, send_with_autoblock
 from lib.database import (
+    finish_cron_run,
     get_conn,
-    init_db,
-    get_users_due_weekly_checkin,
-    record_cron_run,
-    set_awaiting_input,
-    mark_weekly_checkin_sent,
+    get_meals_in_range,
     get_profile,
     get_streak,
     get_weight_history,
-    get_meals_in_range,
+    init_db,
+    mark_weekly_checkin_sent,
+    set_awaiting_input,
+    start_cron_run,
 )
-from lib.telegram_helpers import send_message, send_photo
-from lib.log import setup_sentry, http_handler, error
-from lib import recap as recap_mod
-from lib.i18n import t as _i18n_t, locale_of as _i18n_locale_of
+from lib.datehelpers import now_user
+from lib.i18n import locale_of as _i18n_locale_of, t as _i18n_t
+from lib.log import error, http_handler, setup_sentry
+from lib.telegram_helpers import send_photo
 
 setup_sentry("cron_weekly_weight_checkin")
 
 
 def _authorized(headers) -> bool:
-    """Constant-time comparison; fails closed when CRON_SECRET is unset."""
-    if not CRON_SECRET:
-        return False
-    auth = headers.get("Authorization", "")
-    expected = f"Bearer {CRON_SECRET}"
-    return hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8"))
+    """Constant-time bearer check; fails closed if CRON_SECRET is unset."""
+    return authorized(headers)
 
 
 class handler(BaseHTTPRequestHandler):
@@ -76,51 +87,54 @@ class handler(BaseHTTPRequestHandler):
 
 def run_weekly_checkin() -> dict:
     conn = get_conn()
-    sent = 0
-    recaps_sent = 0
-    errors = []
+    run_id: int | None = None
+    run_id = start_cron_run(conn, "cron_weekly_weight_checkin")
     status = "ok"
     err_repr: str | None = None
     result: dict = {"ok": True}
     try:
         init_db(conn)
-        user_ids = get_users_due_weekly_checkin(conn, min_days_since_last=6)
-        for user_id in user_ids:
+        budget = TimeBudget()
+        c: dict = {"sent": 0, "recaps_sent": 0, "skipped_blocked": 0,
+                   "deferred_busy": 0, "deferred": 0, "failed": 0, "errors": []}
+        for u in cohorts.weekly_checkin_cohort(conn):
+            user_id = u["user_id"]
+            if budget.exhausted():
+                c["deferred"] += 1
+                continue
+            busy = u.get("awaiting_input_type")
+            if busy and busy != "weight":
+                c["deferred_busy"] += 1
+                continue
             try:
+                text = _i18n_t("weight.checkin_prompt", locale=u["lang"])
+                outcome = send_with_autoblock(conn, user_id, text)
+                if outcome == "blocked":
+                    c["skipped_blocked"] += 1
+                    continue
+                if outcome != "sent":
+                    c["failed"] += 1
+                    continue
                 set_awaiting_input(conn, user_id, "weight")
-                # Per-user locale — fetch profile to pick the right language.
-                _profile_for_lang = get_profile(conn, user_id) or {}
-                resp = send_message(
-                    user_id,
-                    _i18n_t("weight.checkin_prompt", locale=_i18n_locale_of(_profile_for_lang)),
-                )
-                if resp.get("ok"):
-                    mark_weekly_checkin_sent(conn, user_id)
-                    sent += 1
-                else:
-                    # Telegram rejected (blocked bot, etc.) — roll back the flag
-                    # so we don't block real interactions. Do mark as sent so
-                    # we don't retry every hour.
-                    set_awaiting_input(conn, user_id, None)
-                    mark_weekly_checkin_sent(conn, user_id)
-                    errors.append({"user_id": user_id, "error": resp})
+                mark_weekly_checkin_sent(conn, user_id)
+                c["sent"] += 1
 
                 # F-12: piggyback the weekly recap PNG. Best-effort —
-                # silently skip on failure (the weight prompt already went out).
+                # the weight prompt already went out.
                 try:
-                    if _send_weekly_recap_for(conn, user_id):
-                        recaps_sent += 1
+                    if _send_weekly_recap_for(conn, user_id, end_date=u.get("local_date")):
+                        c["recaps_sent"] += 1
                 except Exception as recap_exc:
                     error("weekly_recap_failed", exc=recap_exc, user_id=user_id)
+                time.sleep(SEND_DELAY_S)
             except Exception as e:
-                errors.append({"user_id": user_id, "error": str(e)})
+                c["errors"].append({"user_id": user_id, "error": str(e)})
                 error("weekly_checkin_user_failed", exc=e, user_id=user_id)
 
         result = {
             "ok": True,
-            "sent": sent,
-            "recaps_sent": recaps_sent,
-            "errors": errors,
+            **c,
+            "elapsed_s": round(budget.elapsed(), 1),
             "ran_at": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as exc:
@@ -129,7 +143,7 @@ def run_weekly_checkin() -> dict:
         raise
     finally:
         try:
-            record_cron_run(conn, "cron_weekly_weight_checkin", status,
+            finish_cron_run(conn, run_id, status,
                             result if status == "ok" else None, err_repr)
         except Exception:
             pass  # never let cron-status logging mask the real run outcome
@@ -141,25 +155,22 @@ def run_weekly_checkin() -> dict:
     return result
 
 
-def _send_weekly_recap_for(conn, user_id: int) -> bool:
+def _send_weekly_recap_for(conn, user_id: int, end_date: _date | None = None) -> bool:
     """Build + send a recap PNG to ``user_id``. Returns True on success.
 
-    Skips users with no logged meals in the past 7 days (no point sending
-    an empty card). Re-uses the same helpers as the on-demand /recap path
-    so the rendering stays identical.
+    ``end_date`` is the user's local today (from the cohort row); the card
+    covers that day and the 6 before it. Skips users with no logged meals
+    in that range. Same helpers as the on-demand /recap path.
     """
-    from datetime import date as _date, timedelta as _td
-
     profile = get_profile(conn, user_id) or {}
-    end_date_obj = _date.today()
-    start_date_obj = end_date_obj - _td(days=6)
+    end_date_obj = end_date or now_user(profile).date()
+    start_date_obj = end_date_obj - timedelta(days=6)
 
     meals_7d = get_meals_in_range(
         conn, user_id,
         start_date_obj.isoformat(),
         end_date_obj.isoformat(),
     )
-    # Skip users with zero engagement this week — no card.
     if not meals_7d:
         return False
 

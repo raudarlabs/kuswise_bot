@@ -2,25 +2,27 @@
 `cron_daily_summary`, so the two share one Neon wake-up instead of two
 (moved from :30 on 2026-11-25 to keep the free-plan compute budget).
 
-For each invocation, processes users whose local clock is in the 08:00
-hour right now. With users spread across timezones, every UTC hour
-catches its own cohort; users in `Europe/Kyiv` (the default tz) match
-the 05:00 UTC fire (summer) / 06:00 UTC fire (winter), arriving at
-~08:00 local.
+Each invocation processes users whose local clock is inside the morning
+window (08:00–10:59 local, ``lib.cohorts.MORNING_WINDOW``). A fire that
+Vercel drops is caught up by the next one inside the window (FIX_PLAN
+1.14); ``last_morning_sent_at`` keeps it to one message per local day.
 
 Per cohort user:
+  * F-17 never-logger funnel (demo / d4 / d7), processed first
   * onboarding_step == 'done'  → upbeat `morning.greeting_done`
-  * everyone else (mid-flow)   → encouraging `morning.greeting_mid_onboarding`
-                                 ("come back and finish onboarding")
+  * mid-onboarding             → `morning.greeting_mid_onboarding`, only
+                                 during the first 9 days after signup
+                                 (FIX_PLAN 1.19; before, it went out daily
+                                 forever)
 
-Gates:
-  * `nudge_optout = 0`            (user hasn't muted)
-  * `blocked_at IS NULL`          (Telegram hasn't refused us)
-  * per-user-local-day dedup via `last_morning_sent_at`
+Gates: `nudge_optout = 0`, `blocked_at IS NULL`, per-local-day dedup.
 
-Same auto-block behavior as `cron_daily_summary`: 400/403 from Telegram
-stamps `blocked_at` so the user vanishes from cohorts until they message
-the bot again.
+``notify_v2`` flag (FIX_PLAN 5.4), per user: the standard greeting carries a
+visible 🔕 button (``nudge:off``) and goes out less often to users who have
+not logged for a while (``lib.cohorts.cadence_allows``).
+
+A time budget stops the run cleanly before ``maxDuration`` (1.15). Telegram
+400/403 stamps `blocked_at`.
 """
 # Defer annotations to strings at module load — bulletproof against the
 # `callable | None` class of typo (lowercase builtin used as a type) that
@@ -28,7 +30,6 @@ the bot again.
 # even semantically-wrong text in annotations doesn't crash the runtime;
 # it'd only surface at static-analysis or `typing.get_type_hints()` time.
 from __future__ import annotations
-import hmac
 import json
 import os
 import sys
@@ -41,39 +42,29 @@ _ROOT = os.path.dirname(_THIS)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from lib.config import CRON_SECRET
+from lib import cohorts
+from lib import flags
+from lib import i18n as i18n_mod
+from lib.cronkit import SEND_DELAY_S, TimeBudget, authorized, send_with_autoblock
 from lib.database import (
     finish_cron_run,
     get_conn,
     init_db,
-    get_users_due_morning_greeting,
-    get_users_for_first_meal_demo,
-    get_users_for_d4_followup,
-    get_users_for_d7_final,
     mark_morning_sent,
     set_activation_step,
-    set_blocked,
     start_cron_run,
-    get_profile,
 )
-from lib.telegram_helpers import send_message
-from lib import i18n as i18n_mod
+from lib.telegram_helpers import nudge_optout_keyboard
 from lib.log import setup_sentry, http_handler, error
 
 setup_sentry("cron_good_morning")
 
-# Telegram global rate cap is 30 msg/sec; 40ms keeps us comfortably under.
-_SEND_DELAY_S = 0.04
+_SEND_DELAY_S = SEND_DELAY_S
 
 
 def _authorized(headers) -> bool:
-    """Verify Vercel Cron bearer token. Fails closed if CRON_SECRET unset.
-    Constant-time comparison to resist timing attacks."""
-    if not CRON_SECRET:
-        return False
-    auth = headers.get("Authorization", "")
-    expected = f"Bearer {CRON_SECRET}"
-    return hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8"))
+    """Constant-time bearer check; fails closed if CRON_SECRET is unset."""
+    return authorized(headers)
 
 
 class handler(BaseHTTPRequestHandler):
@@ -97,17 +88,9 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(result).encode())
 
 
-def _send_with_autoblock(conn, user_id: int, text: str) -> str:
-    """Send + auto-stamp blocked_at on Telegram 400/403. Same semantics
-    as `_send_with_autoptout` in cron_daily_summary; kept local to this
-    file so the helper stays close to its only call site here."""
-    resp = send_message(user_id, text)
-    if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
-            set_blocked(conn, user_id, True)
-            return "blocked"
-        return "failed"
-    return "sent"
+def _send_with_autoblock(conn, user_id: int, text: str, reply_markup=None) -> str:
+    """Send + auto-stamp blocked_at on Telegram 400/403."""
+    return send_with_autoblock(conn, user_id, text, reply_markup)
 
 
 def _process_activation_cohort(
@@ -118,6 +101,7 @@ def _process_activation_cohort(
     counter_key: str,
     counters: dict,
     extra_format_kwargs=None,
+    budget: TimeBudget | None = None,
 ) -> None:
     """Send the activation-funnel message to one cohort, stamp the new
     `activation_step` + `last_morning_sent_at` on each successful send.
@@ -131,6 +115,8 @@ def _process_activation_cohort(
               `activation_sent_d7`. Per-variant counters keep each stage
               individually visible in `cron_runs.result_json` so the
               health monitor can confirm every funnel rung is firing.
+    `budget`: optional `TimeBudget`; once exhausted the rest of the
+              cohort is counted in `deferred` and left to the next fire.
     `extra_format_kwargs`: callable taking a cohort dict, returning the
               extra kwargs for `i18n_mod.t()` (used by the demo card to
               inject `name` and `cal`). None → no extra kwargs.
@@ -140,6 +126,9 @@ def _process_activation_cohort(
     """
     for u in cohort:
         uid = u["user_id"]
+        if budget is not None and budget.exhausted():
+            counters["deferred"] += 1
+            continue
         try:
             kwargs = extra_format_kwargs(u) if extra_format_kwargs else {}
             text = i18n_mod.t(i18n_key, locale=u["lang"], **kwargs)
@@ -166,74 +155,77 @@ def run_good_morning() -> dict:
     run_id: int | None = None
     run_id = start_cron_run(conn, "cron_good_morning")
     sent = 0
-    skipped_blocked = 0
     errors: list[dict] = []
     status = "ok"
     err_repr: str | None = None
     result: dict = {"ok": True}
     try:
         init_db(conn)
+        budget = TimeBudget()
 
         # F-17 activation funnel — handle never-loggers BEFORE the
-        # standard greeting iteration. Each successful send stamps
-        # `last_morning_sent_at` which excludes the user from the
-        # standard `get_users_due_morning_greeting` query below.
-        # The cohort SQL filters on `NOT EXISTS (... FROM meals)` so
-        # any user with ≥1 lifetime meal is never touched here.
+        # standard greeting. Each successful send stamps
+        # `last_morning_sent_at`, which excludes the user from the
+        # standard cohort below. Every funnel cohort requires zero
+        # lifetime meals, so an active logger is never touched here.
         #
-        # Per-variant counters (demo / d4 / d7) live in this dict so each
-        # funnel rung is individually visible in `cron_runs.result_json`
-        # — the health monitor cross-references each rung against the
-        # corresponding cohort gate to confirm the funnel is processing.
+        # Per-variant counters (demo / d4 / d7) keep each funnel rung
+        # individually visible in `cron_runs.result_json`.
         counters = {
             "activation_sent_demo": 0,
             "activation_sent_d4":   0,
             "activation_sent_d7":   0,
-            "skipped_blocked":      skipped_blocked,
+            "skipped_blocked":      0,
+            "skipped_cadence":      0,
+            "deferred":             0,
             "errors":               errors,
         }
 
         # Day 2+: first-meal demo card with personalised closing line.
         _process_activation_cohort(
-            conn, get_users_for_first_meal_demo(conn),
+            conn, cohorts.activation_cohort(conn, "demo"),
             "morning.first_meal_demo_full", "demo",
             "activation_sent_demo", counters,
             extra_format_kwargs=lambda u: {
                 "name": u["first_name"] or "—",
                 "cal":  u["cal"],
             },
+            budget=budget,
         )
         # Day 4+: lighter follow-up.
         _process_activation_cohort(
-            conn, get_users_for_d4_followup(conn),
+            conn, cohorts.activation_cohort(conn, "d4_followup"),
             "morning.first_meal_followup_d4", "d4_followup",
-            "activation_sent_d4", counters,
+            "activation_sent_d4", counters, budget=budget,
         )
         # Day 7+: final softer message.
         _process_activation_cohort(
-            conn, get_users_for_d7_final(conn),
+            conn, cohorts.activation_cohort(conn, "d7_final"),
             "morning.first_meal_followup_d7", "d7_final",
-            "activation_sent_d7", counters,
+            "activation_sent_d7", counters, budget=budget,
         )
 
-        # Re-snap counters back to local scope for the result dict.
-        skipped_blocked = counters["skipped_blocked"]
-
-        # Standard morning greeting — engaged users + mid-onboarding +
-        # never-loggers in their first 24 hours (the activation cohorts
-        # all gate on ≥24h since signup). Users who got an activation
-        # message above are excluded by `last_morning_sent_at` dedup.
-        for u in get_users_due_morning_greeting(conn):
+        # Standard morning greeting — engaged users, mid-onboarding users
+        # in their first days, never-loggers in their first 24 hours.
+        for u in cohorts.morning_cohort(conn):
             uid = u["user_id"]
+            if budget.exhausted():
+                counters["deferred"] += 1
+                continue
             try:
                 lang = u["lang"]
-                step = u["onboarding_step"]
-                key = ("morning.greeting_done" if step == "done"
-                       else "morning.greeting_mid_onboarding")
+                done = u["onboarding_step"] == "done"
+                key = "morning.greeting_done" if done else "morning.greeting_mid_onboarding"
+                markup = None
+                if done and flags.is_enabled("notify_v2", uid):
+                    if not cohorts.cadence_allows(u["inactive_days"], u["days_since_sent"]):
+                        counters["skipped_cadence"] += 1
+                        continue
+                    markup = nudge_optout_keyboard(locale=lang)
                 text = i18n_mod.t(key, locale=lang)
-                outcome = _send_with_autoblock(conn, uid, text)
+                outcome = _send_with_autoblock(conn, uid, text, markup)
                 if outcome == "blocked":
-                    skipped_blocked += 1
+                    counters["skipped_blocked"] += 1
                     continue
                 if outcome == "sent":
                     mark_morning_sent(conn, uid)
@@ -249,8 +241,11 @@ def run_good_morning() -> dict:
             "activation_sent_demo": counters["activation_sent_demo"],
             "activation_sent_d4":   counters["activation_sent_d4"],
             "activation_sent_d7":   counters["activation_sent_d7"],
-            "skipped_blocked": skipped_blocked,
+            "skipped_blocked": counters["skipped_blocked"],
+            "skipped_cadence": counters["skipped_cadence"],
+            "deferred": counters["deferred"],
             "errors": errors,
+            "elapsed_s": round(budget.elapsed(), 1),
             "ran_at": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as exc:
