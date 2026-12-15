@@ -86,3 +86,70 @@ def test_flags_bad_mode_is_off(monkeypatch):
 def test_flags_unknown_name_raises():
     with pytest.raises(KeyError):
         flags.is_enabled("no_such_flag")
+
+
+# ---------- numbered migrations ----------
+
+from lib import migrations  # noqa: E402
+from lib import database as db  # noqa: E402
+
+
+def _migration_source(module_name):
+    with open(os.path.join(ROOT, "lib", "migrations", module_name + ".py"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_migration_ids_are_unique_and_inside_a_stream_range():
+    ids = [i for i, _ in migrations.discover()]
+    assert len(ids) == len(set(ids)), f"duplicate migration ids: {ids}"
+    for i in ids:
+        assert any(lo <= i <= hi for lo, hi in migrations.RANGES.values()), (
+            f"migration id {i} is outside every range in lib/migrations.RANGES"
+        )
+
+
+def test_migration_ranges_do_not_overlap():
+    spans = sorted(migrations.RANGES.values())
+    for (lo1, hi1), (lo2, hi2) in zip(spans, spans[1:]):
+        assert hi1 < lo2, f"ranges overlap: {(lo1, hi1)} and {(lo2, hi2)}"
+
+
+def test_migrations_define_up_and_use_idempotent_ddl():
+    import importlib
+    import re
+    for _, name in migrations.discover():
+        module = importlib.import_module(f"lib.migrations.{name}")
+        assert callable(getattr(module, "up", None)), f"{name}: no up(cur)"
+        src = _migration_source(name).upper()
+        assert "DROP " not in src, f"{name}: DROP is not allowed in migrations"
+        for stmt in re.findall(r"CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\b[^;\"]*", src):
+            assert "IF NOT EXISTS" in stmt, f"{name}: CREATE without IF NOT EXISTS: {stmt[:80]}"
+        for stmt in re.findall(r"ADD\s+COLUMN\b[^;\"]*", src):
+            assert "IF NOT EXISTS" in stmt, f"{name}: ADD COLUMN without IF NOT EXISTS: {stmt[:80]}"
+
+
+def test_schema_version_follows_migrations():
+    assert db.SCHEMA_VERSION == db._BASE_SCHEMA_VERSION + migrations.version_suffix()
+    if not migrations.discover():
+        assert migrations.version_suffix() == ""
+
+
+def test_version_suffix_changes_when_a_migration_is_added(monkeypatch):
+    monkeypatch.setattr(migrations, "discover", lambda: [(100, "m100_a")])
+    one = migrations.version_suffix()
+    monkeypatch.setattr(migrations, "discover", lambda: [(100, "m100_a"), (120, "m120_b")])
+    two = migrations.version_suffix()
+    assert one != two and two.startswith("+m120.")
+
+
+def test_apply_all_runs_in_id_order(monkeypatch):
+    import sys
+    import types
+    calls = []
+    for i, name in [(120, "m120_b"), (100, "m100_a")]:
+        mod = types.ModuleType(f"lib.migrations.{name}")
+        mod.up = (lambda n: (lambda cur: calls.append(n)))(name)
+        monkeypatch.setitem(sys.modules, f"lib.migrations.{name}", mod)
+    monkeypatch.setattr(migrations, "discover", lambda: [(100, "m100_a"), (120, "m120_b")])
+    migrations.apply_all(object())
+    assert calls == ["m100_a", "m120_b"]

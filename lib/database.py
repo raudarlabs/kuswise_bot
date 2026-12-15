@@ -42,7 +42,16 @@ _SCHEMA_INITIALISED = False
 # servers (the SELECT short-circuits before reaching the DDL). The first
 # code path that needs the column will fail loudly with
 # "column does not exist" — easy to spot in dev/staging.
-SCHEMA_VERSION = "v2026-05-27-2"
+_BASE_SCHEMA_VERSION = "v2026-05-27-2"
+
+# 2.0 onward: new DDL goes into numbered files under lib/migrations/ (one
+# id range per workstream, see lib/migrations/__init__.py). Adding a file
+# changes SCHEMA_VERSION automatically, so parallel branches never edit
+# this line. The legacy DDL in init_db below stays as the baseline; only
+# bump _BASE_SCHEMA_VERSION if you change that legacy block itself.
+from lib import migrations as _migrations  # noqa: E402
+
+SCHEMA_VERSION = _BASE_SCHEMA_VERSION + _migrations.version_suffix()
 
 
 def init_db(conn=None, force: bool = False) -> None:
@@ -477,6 +486,9 @@ def init_db(conn=None, force: bool = False) -> None:
             "CREATE INDEX IF NOT EXISTS idx_daily_logs_user_date "
             "ON daily_logs(user_id, date DESC)"
         )
+        # 2.0 numbered migrations, in id order. Each is idempotent DDL
+        # (IF NOT EXISTS), like the legacy block above.
+        _migrations.apply_all(cur)
         # Stamp the version so future cold starts can short-circuit
         # the entire DDL block via the SELECT above. UPSERT in case
         # the row already exists from a prior version.
