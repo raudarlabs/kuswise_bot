@@ -387,8 +387,13 @@ def _same_id(value, user_id: int) -> bool:
 def delete_user_data(conn, user_id: int) -> dict[str, int]:
     """Delete everything about ``user_id`` except ``RETAINED_TABLES``, in one
     transaction. Returns rows deleted per table. Raises (after rollback) on
-    a DB error, so the caller can tell the user it did not happen."""
+    a DB error, so the caller can tell the user it did not happen.
+
+    First stops auto-renewal of a Stars subscription (stream D): the
+    subscription rows are retained, but Telegram would keep charging a user
+    who deleted their account."""
     counts: dict[str, int] = {}
+    _stop_auto_renew(conn, user_id)
     try:
         with conn.cursor() as cur:
             for table, col in deletable_tables():
@@ -402,6 +407,24 @@ def delete_user_data(conn, user_id: int) -> dict[str, int]:
         conn.rollback()
         raise
     return counts
+
+
+def _stop_auto_renew(conn, user_id: int) -> None:
+    """Best effort: a failure is logged and the deletion still happens (the
+    user asked to be deleted; the owner can cancel by hand from the log)."""
+    try:
+        from lib.billing import set_auto_renew
+        set_auto_renew(conn, user_id, False)
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        try:
+            from lib.log import error
+            error("delete_stop_auto_renew_failed", exc=exc, user_id=user_id)
+        except Exception:
+            pass
 
 
 # ---------- Export ----------

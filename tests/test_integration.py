@@ -84,3 +84,26 @@ def test_spend_check_renders_and_alerts(monkeypatch):
     out = hm._check_spend(None)
     assert "$21.50 of $25" in out["lines"][0]
     assert out["alerts"] == ["spend: yesterday at 86% of cap"]
+
+
+def test_delete_stops_stars_auto_renew_first(monkeypatch):
+    import lib.billing as billing
+    calls = []
+    monkeypatch.setattr(billing, "set_auto_renew",
+                        lambda conn, uid, enabled: calls.append((uid, enabled)) or {"ok": True})
+    monkeypatch.setattr(privacy, "deletable_tables", lambda: [])
+    monkeypatch.setattr(privacy, "_scrub_cron_runs", lambda cur, uid: 0)
+    privacy.delete_user_data(_Conn(), 7)
+    assert calls == [(7, False)]
+
+
+def test_delete_proceeds_when_auto_renew_cancel_fails(monkeypatch):
+    import lib.billing as billing
+
+    def boom(conn, uid, enabled):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(billing, "set_auto_renew", boom)
+    monkeypatch.setattr(privacy, "deletable_tables", lambda: [])
+    monkeypatch.setattr(privacy, "_scrub_cron_runs", lambda cur, uid: 0)
+    assert "cron_runs.scrubbed" in privacy.delete_user_data(_Conn(), 7)
