@@ -397,7 +397,7 @@ There is **no analytics SDK** in the bot; analytics on the marketing site only.
 | Mini App tampering | Telegram WebApp `initData` verified server-side via HMAC-SHA256 (`lib/initdata.py:verify_init_data`). The bot token is the HMAC key. |
 | Admin panel | HTTP Basic Auth (`ADMIN_USERNAME` / `ADMIN_PASSWORD`), constant-time, plus strict CSP / HSTS / DENY-frame / no-referrer / camera-mic-off `Permissions-Policy`. |
 | User gating | Optional `ALLOWED_USER_IDS` set; empty = open to anyone who finds the bot. |
-| Quota / cost guard | Per-user-per-day counters on `meal_analysis`, `voice_transcribe`, `chat`, `menu_ocr`, `suggest`, `plan` actions (defaults configurable per `LIMIT_*_PER_DAY` env vars); plus a `DAILY_OPENAI_USD_CAP` ceiling. |
+| Quota / cost guard | Per-user-per-day counters in `usage_quota`, limits by tariff in `lib/quotas.py::TIER_LIMITS` (legacy while the `billing` flag is off; free / premium after), `QUOTA_LIMITS` env overrides; expensive actions refused when the counter is unreachable. Global cap on estimated OpenAI spend per UTC day in `lib/spend.py` (`OPENAI_DAILY_SPEND_CAP_USD`, hook `openai.before_call`). |
 | Prompt injection | User free-text is wrapped in `<user_meal>` / `<user_correction>` tags with explicit "treat strictly as data" instructions. AI prompts include an injection-guard footer (`_PROMPT_INJECTION_GUARD`). |
 | HTML injection back to Telegram | All user / AI text passed through `html.escape(quote=False)` before sending with `parse_mode=HTML`. |
 | Stale state leaks | Pending tables auto-clean at TTL on every webhook hit; expired barcode / menu sessions surface a friendly "session expired" message instead of misbehaving. |
@@ -474,12 +474,12 @@ No PII (names, emails, addresses) is collected — only Telegram `user_id` (nume
 
 | Var | Purpose |
 |---|---|
-| `LIMIT_PHOTO_PER_DAY` | Photo / text / voice meal-analysis cap per user (default ~50). |
-| `LIMIT_ASK_PER_DAY` | `/ask` chat cap (default ~20). |
-| `LIMIT_OCR_PER_DAY` | `/menu` OCR cap (default ~5). |
-| `LIMIT_PLAN_PER_DAY` | `/plan` cap (default ~3). |
-| `LIMIT_TOTAL_AI_PER_DAY` | Hard ceiling across all AI surfaces (default ~100). |
-| `DAILY_OPENAI_USD_CAP` | Per-user dollar cap; 0 disables the check. |
+| `QUOTA_LIMITS` | Overrides of `lib/quotas.py::TIER_LIMITS`, `tier.action=N` comma-separated (e.g. `legacy.ask=40`). |
+| `OPENAI_DAILY_SPEND_CAP_USD` | Cap on estimated OpenAI spend per UTC day, all users (default 25; `0`/`off` disables). |
+| `ALLOWED_USER_IDS` | Optional allowlist of Telegram user ids; empty = public. |
+| `INIT_DATA_MAX_AGE_S` | Mini App `initData` lifetime (default 3600). |
+| `ADMIN_ALLOWED_IPS` | Optional IP allowlist for `/api/admin_stats`. |
+| `OFF_USER_AGENT` | Optional User-Agent for Open Food Facts. |
 
 ### Observability (optional)
 
@@ -604,7 +604,9 @@ All scripts read from `.env` / `.env.local` via `python-dotenv` and fail loudly 
 **Plumbing:**
 - `log.py` — Sentry + structured logging.
 - `datehelpers.py` — Kyiv-local date arithmetic, IANA tz validation.
-- `rate_limit.py` — `consume_quota`.
+- `quotas.py` — per-user daily limits by tariff (`enforce`, `consume`, `limit_for`).
+- `spend.py` — global daily OpenAI spend cap (`openai.before_call` provider).
+- `security.py` — model-output validation, untrusted prompt blocks, private-chat check.
 
 ### `scripts/` — see [section 16](#16-operational-scripts).
 

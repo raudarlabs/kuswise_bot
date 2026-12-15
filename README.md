@@ -242,7 +242,8 @@ kuswise_bot/
 │   ├── mealplan.py                    # F-10 3-day plan generator
 │   ├── recap.py                       # F-12 PNG recap card (Pillow + QR)
 │   ├── off.py                         # F-8 Open Food Facts client
-│   ├── rate_limit.py                  # daily per-user quotas
+│   ├── quotas.py                      # daily per-user quotas by tariff
+│   ├── spend.py                       # global daily OpenAI spend cap
 │   ├── log.py                         # Sentry + structured logging
 │   ├── datehelpers.py                 # Kyiv-local date math + tz validation
 │   └── formatters.py                  # bilingual rendering (today, history, plans, recap)
