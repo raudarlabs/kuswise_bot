@@ -10,7 +10,7 @@ from lib.config import (
     macro_gram_targets,
     profile_summary_line,
 )
-from lib.openai_client import chat_completion
+from lib.openai_client import chat_completion, chat_with_tools
 
 _MAX_TOKENS = 800
 
@@ -176,3 +176,135 @@ def ask_chat_with_photo(
         max_output_tokens=_MAX_TOKENS,
         messages=messages,
     ).strip()
+
+
+# ---------- Stream H: /ask with the user's history (memory flag) ----------
+
+_MEMORY_MAX_TOKENS = 700
+
+MEMORY_SYSTEM_PROMPT = """You are KusWise, a warm food-diary assistant in Telegram.
+
+RESPOND IN {language}. Plain text only, no Markdown. Be concise: 2-6 sentences, or a short list when listing days or meals.
+TONE: {tone}
+
+TODAY is {today} ({weekday}); all dates are the user's local dates. Resolve relative dates ("yesterday", "last week", "on the 3rd") against today; a date without a year is the most recent one that is not in the future.
+MEMORY WINDOW: {window_line}
+
+USER PROFILE: {profile_line}
+Daily target: {cal_target} kcal ({p_target}g P / {c_target}g C / {f_target}g F)
+Goal: {goal_context}
+
+TODAY'S INTAKE SO FAR:
+{today_intake}
+
+REMAINING FOR TODAY: {remaining_cal} kcal, {remaining_protein}g protein, {remaining_carbs}g carbs, {remaining_fat}g fat.
+{memory_section}{health_section}
+HISTORY RULES:
+- For any question about past meals, days, weight, water or averages, call the tools. Answer ONLY from tool results and the blocks above. Never invent meals, numbers or dates.
+- Mention the dates your answer is based on.
+- If the tools find nothing, say so plainly.
+- If a tool result has older_entries_hidden > 0, add one short, friendly sentence that those older entries are kept in their history and open with Premium. Never mention prices and never push. If it is 0, just say there are no entries for that period.
+- For search_meals use short word stems so every grammatical form matches, and alternatives with '|', e.g. a Ukrainian stem plus the English word.
+- When the user states a lasting food preference or habit, you may call propose_memory once. Health data (allergies, illnesses, symptoms) is never proposed: suggest /health instead.
+
+SAFETY:
+- No diagnoses. If you notice a pattern, call it an observation and suggest discussing it with a doctor.
+- Never shame. Do not use words like "cheat", "breakdown", "forbidden", "bad food" in any language.
+- If the user describes alarming symptoms (blood, severe or lasting pain, vomiting, fainting, trouble breathing, swelling of the throat), only advise seeing a doctor or calling 103. No food advice then.
+{can_i_section}"""
+
+_CAN_I_SECTION = """
+"CAN I HAVE X?" QUESTION (this one is):
+- Answer with facts, kindly: roughly how much X is (kcal, and protein if relevant), how it fits today's remaining budget, and one simple way to balance (a smaller portion, pairing it with protein, a lighter dinner).
+- Never forbid. If it doesn't fit well, say so gently and offer an option.
+- If the health profile above lists an allergen or condition relevant to X, mention it calmly as something to keep in mind, without diagnosing.
+"""
+
+_SOFT_TONE = ("gentle supportive friend: warm, encouraging, no moralising, "
+              "one light touch of humour at most")
+
+
+def _remaining(profile: dict, today_log: dict) -> dict:
+    cal_target = profile.get("daily_calorie_target") or 2000
+    macros = macro_gram_targets(cal_target)
+    return {
+        "cal_target": cal_target,
+        "p_target": macros["protein"],
+        "c_target": macros["carbs"],
+        "f_target": macros["fat"],
+        "remaining_cal": round(max(0, cal_target - (today_log.get("calories") or 0))),
+        "remaining_protein": round(max(0, macros["protein"] - (today_log.get("protein") or 0))),
+        "remaining_carbs": round(max(0, macros["carbs"] - (today_log.get("carbs") or 0))),
+        "remaining_fat": round(max(0, macros["fat"] - (today_log.get("fat") or 0))),
+    }
+
+
+def build_memory_system_prompt(
+    *,
+    profile: dict,
+    today_log: dict,
+    today_meals: list[dict],
+    language: str,
+    today,
+    window_from,
+    memory_block: str = "",
+    health_block: str = "",
+    tone_block: str | None = None,
+    can_i: bool = False,
+) -> str:
+    """System prompt for the tool-using /ask. ``today`` / ``window_from``
+    are ``date`` objects (``window_from`` None = whole history)."""
+    from lib.security import untrusted_block
+
+    if window_from is None:
+        window_line = "the whole history is available."
+    else:
+        window_line = (f"free plan: tools return entries from {window_from.isoformat()} on "
+                       f"(the last 14 days). Older entries are kept but hidden.")
+    memory_section = ""
+    if memory_block:
+        memory_section = ("\nWHAT YOU KNOW ABOUT THE USER (they confirmed these):\n"
+                          + untrusted_block(memory_block, "user_memory", max_chars=3000) + "\n")
+    health_section = ""
+    if health_block:
+        health_section = "\nHEALTH PROFILE (shared with consent):\n" + health_block.strip() + "\n"
+    return MEMORY_SYSTEM_PROMPT.format(
+        language=language,
+        tone=(tone_block or _SOFT_TONE),
+        today=today.isoformat(),
+        weekday=today.strftime("%A"),
+        window_line=window_line,
+        profile_line=profile_summary_line(profile),
+        goal_context=goal_context(profile.get("goal", "maintain")),
+        today_intake=_truncate(_render_today_intake(today_meals), MAX_INTAKE_CHARS),
+        memory_section=memory_section,
+        health_section=health_section,
+        can_i_section=_CAN_I_SECTION if can_i else "",
+        **_remaining(profile, today_log),
+    ) + _PROMPT_INJECTION_GUARD
+
+
+def ask_with_memory(
+    *,
+    question: str,
+    history: list[dict],
+    system_prompt: str,
+    tools,
+    max_steps: int | None = None,
+):
+    """Run the /ask tool loop. ``tools`` is a ``lib.memory.HistoryTools``.
+    Returns ``lib.openai_client.ToolLoopResult``."""
+    messages = [{"role": "system", "content": system_prompt}]
+    messages.extend(_trim_history(history, MAX_HISTORY_CHARS))
+    messages.append({"role": "user", "content": _truncate(question, MAX_QUESTION_CHARS)})
+    kwargs = {}
+    if max_steps is not None:
+        kwargs["max_steps"] = max_steps
+    return chat_with_tools(
+        model=OPENAI_MODEL_CHAT,
+        messages=messages,
+        tools=tools.specs(),
+        run_tool=tools.run,
+        max_output_tokens=_MEMORY_MAX_TOKENS,
+        **kwargs,
+    )

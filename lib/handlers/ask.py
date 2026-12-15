@@ -195,6 +195,7 @@ from lib.health import (
 )
 from lib import i18n as i18n_mod
 from lib.bot_commands import build_commands
+from lib import memory as memory_mod
 from lib.handlers.common import (  # noqa: F401
     MAX_PHOTO_BYTES,
     _enforce_quota,
@@ -206,6 +207,11 @@ from lib.handlers.common import (  # noqa: F401
 # ---------- /ask chat mode ----------
 
 def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -> None:
+    # Stream H: with the `memory` flag /ask answers from the whole history
+    # (tools over the user's own records) instead of today only.
+    if memory_mod.enabled(user_id):
+        handle_ask_memory(conn, user_id, chat_id, question, profile)
+        return
     if not _enforce_quota(conn, chat_id, user_id, "ask"):
         return
     send_message(chat_id, _t("ask.thinking", profile))
@@ -282,3 +288,335 @@ def handle_ask_photo(conn, message: dict, profile: dict) -> None:
     # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
     send_message(chat_id, _html.escape(answer or "", quote=False) + footer,
                  reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+
+
+# ---------- Stream H: /ask over the whole history, /memory card ----------
+#
+# Callback prefixes (stream H): ``mem:`` (memory card and "remember?"
+# buttons). ``ask:`` is reserved. The "open the whole history" button reuses
+# stream D's ``pay:o`` (the /premium screen).
+
+MEM_PREFIX = "mem:"
+_BTN_LABEL_CHARS = 28
+
+
+def _short(text: str, n: int = _BTN_LABEL_CHARS) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _today_date(conn, user_id: int):
+    from datetime import date as _date
+    from lib.datehelpers import today_str_for_user
+    return _date.fromisoformat(today_str_for_user(conn, user_id))
+
+
+def _health_block(conn, user_id: int) -> str:
+    """The health profile for the prompt, only with health consent (stream G)."""
+    try:
+        from lib import privacy as privacy_mod
+        if not privacy_mod.has_health_consent(conn, user_id):
+            return ""
+        return addendum_for_profile(get_health_profile(conn, user_id)) or ""
+    except Exception as exc:
+        error("ask_health_block_failed", exc=exc, user_id=user_id)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return ""
+
+
+def _tone_block(conn, user_id: int, profile: dict) -> str | None:
+    """Stream F's tone, once merged: ``lib.tone.prompt_block(conn, user_id,
+    profile) -> str | None``. Until then: None = the soft default."""
+    try:
+        import importlib
+        tone = importlib.import_module("lib.tone")
+    except Exception:
+        return None
+    fn = getattr(tone, "prompt_block", None)
+    if not callable(fn):
+        return None
+    try:
+        return fn(conn, user_id, profile)
+    except Exception as exc:
+        error("ask_tone_block_failed", exc=exc, user_id=user_id)
+        return None
+
+
+def _answer_keyboard(tools, profile: dict) -> dict | None:
+    rows = []
+    for fact_id, text in tools.proposals:
+        rows.append([
+            {"text": _t("memory_h.btn_remember", profile, fact=_short(text)),
+             "callback_data": f"{MEM_PREFIX}s:{fact_id}"},
+            {"text": _t("memory_h.btn_dismiss", profile),
+             "callback_data": f"{MEM_PREFIX}n:{fact_id}"},
+        ])
+    if tools.locked_rows > 0:
+        rows.append([{"text": _t("memory_h.btn_open_history", profile), "callback_data": "pay:o"}])
+    return {"inline_keyboard": rows} if rows else None
+
+
+def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: dict) -> None:
+    """/ask with history tools (N5), "can I have X?" (N6) and the memory
+    window by tariff. One question = one ``ask`` quota unit; every model
+    request inside the loop passes the spend-cap guard."""
+    from lib import openai_chat
+    from lib.datehelpers import user_tz
+    from lib.log import info
+
+    profile = profile or {}
+    locale = i18n_mod.locale_of(profile)
+    menu = main_menu_keyboard(locale=locale)
+
+    # RELEASE_2_0_PLAN §7: alarming symptoms -> doctor / 103, no food advice,
+    # no model call (and no quota spent).
+    if memory_mod.alarm_symptoms(question):
+        send_message(chat_id, _t("memory_h.alarm", profile), reply_markup=menu)
+        return
+
+    if not _enforce_quota(conn, chat_id, user_id, "ask"):
+        return
+    send_message(chat_id, _t("ask.thinking", profile))
+
+    try:
+        today = _today_date(conn, user_id)
+        window_from = memory_mod.window_start(conn, user_id, today)
+        today_log = get_today_log(conn, user_id)
+        today_meals = get_meals_for_day(conn, user_id, today_log["date"])
+        history = get_chat_history(conn, user_id, limit=10, minutes=60)
+        can_i = memory_mod.is_can_i_question(question)
+        tools = memory_mod.HistoryTools(conn, user_id, today, window_from, tz=user_tz(profile))
+        system = openai_chat.build_memory_system_prompt(
+            profile=profile,
+            today_log=today_log,
+            today_meals=today_meals,
+            language=language_for_locale(locale),
+            today=today,
+            window_from=window_from,
+            memory_block=memory_mod.context_block(conn, user_id, today),
+            health_block=_health_block(conn, user_id),
+            tone_block=_tone_block(conn, user_id, profile),
+            can_i=can_i,
+        )
+        result = openai_chat.ask_with_memory(
+            question=question, history=history, system_prompt=system, tools=tools,
+            max_steps=2 if can_i else None,
+        )
+    except Exception as exc:
+        error("ask_memory_failed", exc=exc, user_id=user_id)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        send_message(chat_id, _t("ask.error", profile), reply_markup=menu)
+        return
+
+    info("ask_memory_answer", user_id=user_id, steps=result.steps, stopped=result.stopped,
+         tools=[name for name, _ in result.tool_calls], can_i=can_i,
+         prompt_tokens=result.usage["prompt_tokens"],
+         completion_tokens=result.usage["completion_tokens"],
+         locked=tools.locked_rows, window=bool(window_from))
+
+    answer = result.text
+    if not answer:
+        send_message(chat_id, _t("ask.error", profile), reply_markup=menu)
+        return
+
+    append_chat_message(conn, user_id, "user", question)
+    append_chat_message(conn, user_id, "assistant", answer)
+    set_awaiting_input(conn, user_id, "ask_thread")
+
+    # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
+    text = _html.escape(answer, quote=False)
+    if memory_mod.looks_like_diagnosis(answer):
+        text += "\n\n" + _t("memory_h.not_diagnosis", profile)
+    if tools.locked_rows > 0:
+        text += "\n\n" + _t("memory_h.locked_hint", profile, days=memory_mod.FREE_WINDOW_DAYS)
+    n = count_chat_messages(conn, user_id, minutes=60)
+    if n >= 4:
+        text += "\n\n" + _t("ask.thread_footer", profile, n=n)
+    send_message(chat_id, text, reply_markup=_answer_keyboard(tools, profile) or menu)
+
+
+# ----- /memory: "what I know about you" (N19) -----
+
+def _memory_items(conn, user_id: int, profile: dict, today) -> dict:
+    """Everything the card shows. Each list item: (label, callback suffix)."""
+    from datetime import timedelta
+    from lib import personalization as pers
+    from lib import privacy as privacy_mod
+    from lib.health import label_for
+
+    items: dict = {"facts": [], "dishes": [], "aliases": [], "health": []}
+    for f in memory_mod.list_facts(conn, user_id):
+        items["facts"].append((f["text"], f"d:{f['id']}"))
+    for d in memory_mod.frequent_dishes(conn, user_id, today - timedelta(days=30)):
+        items["dishes"].append((_t("memory_h.dish_line", profile, name=d["name"], n=d["count"]),
+                                f"x:{memory_mod.short_hash(d['name'])}"))
+    try:
+        aliases = pers.recent_aliases(conn, user_id, limit=8)
+    except Exception:
+        aliases = []
+    for a in aliases:
+        if a["sample_count"] < 2 or a["default_kcal"] <= 0:
+            continue
+        items["aliases"].append((
+            _t("memory_h.alias_line", profile, name=a["normalized_name"], kcal=int(round(a["default_kcal"]))),
+            f"a:{memory_mod.short_hash(a['alias'])}",
+        ))
+    try:
+        consent = privacy_mod.has_health_consent(conn, user_id)
+    except Exception:
+        consent = False
+    if consent:
+        health = get_health_profile(conn, user_id) or {}
+        locale = i18n_mod.locale_of(profile)
+        for a in health.get("allergens") or []:
+            items["health"].append((_t("memory_h.health_allergen", profile, v=label_for("allergens", a, locale)),
+                                    f"ha:{a}"))
+        for c in health.get("conditions") or []:
+            items["health"].append((label_for("conditions", c, locale), f"hc:{c}"))
+    return items
+
+
+def render_memory_card(conn, user_id: int, profile: dict) -> tuple[str, dict]:
+    profile = profile or {}
+    esc = lambda s: _html.escape(str(s), quote=False)  # noqa: E731
+    today = _today_date(conn, user_id)
+    items = _memory_items(conn, user_id, profile, today)
+    lines = [_t("memory_h.card_title", profile), ""]
+    goal = profile.get("goal")
+    if goal:
+        goal_label = _t(f"goal_keyboard.{goal}", profile)
+        if goal_label == f"goal_keyboard.{goal}":  # a goal added by another stream
+            goal_label = str(goal)
+        target = profile.get("daily_calorie_target")
+        lines.append(_t("memory_h.card_goal", profile, goal=esc(goal_label), kcal=target or "—"))
+    sections = (("facts", "memory_h.card_facts"), ("dishes", "memory_h.card_dishes"),
+                ("aliases", "memory_h.card_aliases"), ("health", "memory_h.card_health"))
+    rows = []
+    any_item = False
+    for key, title in sections:
+        if not items[key]:
+            continue
+        any_item = True
+        lines += ["", _t(title, profile)]
+        for label, suffix in items[key]:
+            lines.append("• " + esc(label))
+            if len(rows) < 60:
+                rows.append([{"text": _t("memory_h.btn_forget", profile, item=_short(label)),
+                              "callback_data": f"{MEM_PREFIX}{suffix}"[:64]}])
+    if not any_item:
+        lines += ["", _t("memory_h.card_empty", profile)]
+    lines += ["", _t("memory_h.card_footer", profile)]
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def handle_memory_command(conn, message: dict, args: list[str], profile: dict) -> bool:
+    """``/memory`` shows the card; ``/memory <text>`` remembers a fact.
+    Returns False while the ``memory`` flag is off (command stays unknown)."""
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    if not memory_mod.enabled(user_id):
+        return False
+    text = " ".join(args or []).strip()
+    if text:
+        status, _ = memory_mod.add_fact(conn, user_id, text)
+        key = {"added": "memory_h.saved", "duplicate": "memory_h.duplicate",
+               "too_short": "memory_h.too_short", "health": "memory_h.health_fact",
+               "full": "memory_h.full"}[status]
+        send_message(chat_id, _t(key, profile, fact=_html.escape(text[:200], quote=False),
+                                 max=memory_mod.MAX_FACTS))
+        return True
+    card, kb = render_memory_card(conn, user_id, profile)
+    send_message(chat_id, card, reply_markup=kb)
+    return True
+
+
+def _drop_buttons(markup: dict | None, fact_id: str) -> dict:
+    rows = []
+    for row in (markup or {}).get("inline_keyboard") or []:
+        if any(b.get("callback_data") in (f"{MEM_PREFIX}s:{fact_id}", f"{MEM_PREFIX}n:{fact_id}") for b in row):
+            continue
+        rows.append(row)
+    return {"inline_keyboard": rows}
+
+
+def _forget_by_hash(conn, user_id: int, kind: str, h: str, profile: dict) -> bool:
+    from datetime import timedelta
+    from lib import personalization as pers
+
+    if kind == "x":
+        today = _today_date(conn, user_id)
+        for d in memory_mod.frequent_dishes(conn, user_id, today - timedelta(days=30), limit=20):
+            if memory_mod.short_hash(d["name"]) == h:
+                memory_mod.hide_dish(conn, user_id, d["name"])
+                return True
+        return False
+    for a in pers.recent_aliases(conn, user_id, limit=50):
+        if memory_mod.short_hash(a["alias"]) == h:
+            return pers.delete_alias(conn, user_id, a["alias"])
+    return False
+
+
+def _forget_health(conn, user_id: int, field: str, item: str) -> bool:
+    health = get_health_profile(conn, user_id) or {}
+    key = "allergens" if field == "ha" else "conditions"
+    current = list(health.get(key) or [])
+    if item not in current:
+        return False
+    current.remove(item)
+    (set_health_allergens if key == "allergens" else set_health_conditions)(conn, user_id, current)
+    return True
+
+
+def handle_memory_callback(conn, cb: dict, profile: dict) -> None:
+    """``mem:s:<id>`` remember / ``mem:n:<id>`` don't (under an answer);
+    ``mem:d:<id>`` / ``x:<hash>`` / ``a:<hash>`` / ``ha:<id>`` / ``hc:<id>``
+    forget one card item; ``mem:o`` reopen the card."""
+    user_id = cb["from"]["id"]
+    message = cb.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    message_id = message.get("message_id")
+    if not memory_mod.enabled(user_id):
+        answer_callback_query(cb["id"], _t("toast.unknown_action", profile))
+        return
+    parts = (cb.get("data") or "")[len(MEM_PREFIX):].split(":", 1)
+    op, arg = parts[0], (parts[1] if len(parts) > 1 else "")
+
+    if op in ("s", "n"):
+        if not arg.isdigit():
+            answer_callback_query(cb["id"])
+            return
+        if op == "s":
+            status = memory_mod.confirm_fact(conn, user_id, int(arg))
+            toast = {"confirmed": "memory_h.toast_remembered", "full": "memory_h.toast_full",
+                     "gone": "memory_h.toast_gone"}[status]
+        else:
+            memory_mod.delete_fact(conn, user_id, int(arg))
+            toast = "memory_h.toast_dismissed"
+        answer_callback_query(cb["id"], _t(toast, profile))
+        if chat_id and message_id:
+            edit_message_reply_markup(chat_id, message_id, _drop_buttons(message.get("reply_markup"), arg))
+        return
+
+    done = False
+    if op == "d" and arg.isdigit():
+        done = memory_mod.delete_fact(conn, user_id, int(arg))
+    elif op in ("x", "a") and arg:
+        done = _forget_by_hash(conn, user_id, op, arg, profile)
+    elif op in ("ha", "hc") and arg:
+        done = _forget_health(conn, user_id, op, arg)
+    elif op != "o":
+        answer_callback_query(cb["id"])
+        return
+    if op != "o":
+        answer_callback_query(cb["id"], _t("memory_h.toast_forgot" if done else "memory_h.toast_gone", profile))
+    else:
+        answer_callback_query(cb["id"])
+    if chat_id and message_id:
+        card, kb = render_memory_card(conn, user_id, profile)
+        edit_message_text(chat_id, message_id, card, reply_markup=kb)

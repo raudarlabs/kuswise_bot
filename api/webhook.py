@@ -1018,6 +1018,9 @@ def _dispatch_callback(conn, cb: dict) -> None:
         handle_recipes_callback(conn, cb, profile)
     elif data.startswith("pay:"):  # stream D
         _payments.handle_callback(conn, cb, profile)
+    elif data.startswith("mem:"):  # stream H: /memory card, "remember?" buttons
+        from lib.handlers.ask import handle_memory_callback
+        handle_memory_callback(conn, cb, profile)
     elif data == "noop":
         answer_callback_query(cb["id"])
     else:

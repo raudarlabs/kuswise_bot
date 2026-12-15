@@ -112,6 +112,7 @@ USER_TABLES: dict[str, str] = {
     "dish_choices": "user_id",          # stream K: remembered dish variants
     "image_route_pending": "user_id",   # stream K: routed photo awaiting a tap
     "plan_prefs": "user_id",            # stream K: /plan budget settings
+    "user_memory_facts": "user_id",   # stream H: /memory card (lib/memory.py)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
