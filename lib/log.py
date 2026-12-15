@@ -33,8 +33,10 @@ _sentry_active: bool = False
 # (`/bot<token>/sendMessage`, `/file/bot<token>/<path>`) and doubles as the
 # Mini App initData signing key. It must never reach stdout logs or Sentry.
 # The pattern catches any `<digits>:<35-ish url-safe chars>` token, the exact
-# env value is replaced too (covers test tokens that don't look real).
-_TOKEN_RE = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{30,}")
+# env value is replaced too (covers test tokens that don't look real). No
+# `\b` before the digits: in `/bot123:abc` there is no word boundary
+# between `t` and `1`, so `\b` would miss exactly the URL case.
+_TOKEN_RE = re.compile(r"(?<!\d)\d{5,}:[A-Za-z0-9_-]{30,}")
 REDACTED = "[REDACTED]"
 
 
