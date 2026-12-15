@@ -122,6 +122,33 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# stream F: tone (N4), "no numbers" (N25), wellbeing disclaimer. No-ops
+# unless the wellbeing flag is on for the user.
+def _hide_numbers(conn, profile: dict) -> bool:
+    try:
+        from lib import tone
+        return flags.is_enabled("wellbeing", profile.get("user_id")) and tone.hide_numbers(profile, conn)
+    except Exception as exc:
+        error("diary_hide_numbers_failed", exc=exc)
+        return False
+
+
+def _offer_tone(conn, chat_id: int, user_id: int) -> None:
+    """Last onboarding step: "how should I talk to you?" (once)."""
+    if not flags.is_enabled("wellbeing", user_id):
+        return
+    try:
+        from lib import tone
+        if tone.stored_tone(conn, user_id) is not None:
+            return
+        text, markup = tone.prompt(get_profile(conn, user_id) or {"user_id": user_id},
+                                   origin="onb", conn=conn)
+        send_message(chat_id, text, reply_markup=markup)
+    except Exception as exc:
+        safe_rollback(conn)
+        error("diary_offer_tone_failed", exc=exc, user_id=user_id)
+
+
 # ====================================================================
 # /start and new users (3.1, N1)
 # ====================================================================
@@ -258,6 +285,7 @@ def _finish_weight_purpose(conn, chat_id, user_id, profile, purpose, locale, fir
     send_message(chat_id, _t("diary_e.target_set", locale, cal=rec, water=water),
                  reply_markup=main_menu_keyboard(locale=locale))
     _notify_admin_once(conn, user_id, first_name)
+    _offer_tone(conn, chat_id, user_id)  # stream F
 
 
 def _finish(conn, chat_id, user_id, locale, first_name, key: str) -> None:
@@ -265,6 +293,7 @@ def _finish(conn, chat_id, user_id, locale, first_name, key: str) -> None:
     diary.set_prefs(conn, user_id, stage="done")
     send_message(chat_id, _t(key, locale), reply_markup=main_menu_keyboard(locale=locale))
     _notify_admin_once(conn, user_id, first_name)
+    _offer_tone(conn, chat_id, user_id)  # stream F
 
 
 def _notify_admin_once(conn, user_id: int, first_name: str | None) -> None:
@@ -314,6 +343,9 @@ def handle_onb_callback(conn, cb: dict) -> None:
             _finish(conn, chat_id, user_id, locale, first_name, "diary_e.purpose_done_diary")
             return
         if arg == "why":
+            if flags.is_enabled("wellbeing", user_id):  # stream F: legal disclaimer first
+                from lib.wellbeing import disclaimer
+                send_message(chat_id, disclaimer(profile))
             send_message(chat_id, _t("diary_e.purpose_why_intro", locale), reply_markup={
                 "inline_keyboard": [
                     [_btn(_t("diary_e.btn_why_conditions", locale), "h:set:conditions")],
@@ -483,6 +515,7 @@ def card_text(conn, meal: dict, profile: dict, asks: set[str], tip_key: str | No
         health_profile = get_health_profile(conn, user_id)
     except Exception as exc:
         error("diary_health_profile_failed", exc=exc, user_id=user_id)
+    no_numbers = _hide_numbers(conn, profile)  # stream F: N25
     footer = []
     for line in hooks.collect("meal_card.footer", meal, profile):
         if isinstance(line, str) and line.strip():
@@ -491,7 +524,7 @@ def card_text(conn, meal: dict, profile: dict, asks: set[str], tip_key: str | No
         meal.get("meal_type") or "", analysis, locale=locale,
         eaten_local=diary.local_dt(profile, eaten) if eaten else None,
         day_calories=day_cal, day_target=target, health_profile=health_profile,
-        tip_key=tip_key, extra_lines=footer,
+        tip_key=tip_key, extra_lines=footer, hide_numbers=no_numbers,
     )
     questions = []
     if "alt" in asks and _alternatives(meal):

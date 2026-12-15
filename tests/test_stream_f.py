@@ -978,3 +978,64 @@ def test_tone_prompt_block(monkeypatch):
         assert block.isascii() and block.count(".") <= 3
     monkeypatch.setenv("FEATURES", "")
     assert tone_mod.prompt_block(_Conn(), UID, _profile()) is None
+
+
+# ---------- small edits in stream E's files (marked "# stream F") ----------
+
+_ANALYSIS = {"dish_name": "Borscht", "ingredients": [
+    {"name": "beet", "estimated_grams": 120, "estimated_calories": 50}],
+    "nutrition": {"calories": 420, "protein_g": 12, "carbs_g": 40, "fat_g": 18}}
+
+
+def test_meal_card_hides_numbers():
+    from lib.formatters import format_meal_card
+    shown = format_meal_card("lunch", _ANALYSIS, locale="en", day_calories=1500, day_target=2000)
+    hidden = format_meal_card("lunch", _ANALYSIS, locale="en", day_calories=1500, day_target=2000,
+                              hide_numbers=True, extra_lines=["⏰ In 1 h I'll ask how you feel"])
+    assert "420" in shown and "1500" in shown
+    assert "420" not in hidden and "1500" not in hidden and "50" not in hidden and "120" not in hidden
+    assert "beet" in hidden and "⏰ In 1 h" in hidden
+
+
+def test_diary_card_text_asks_tone_for_numbers():
+    src = open(os.path.join(ROOT, "lib", "handlers", "diary.py"), encoding="utf-8").read()
+    body = src.split("def card_text(", 1)[1].split("\ndef ", 1)[0]
+    assert "_hide_numbers(conn, profile)" in body and "hide_numbers=no_numbers" in body
+
+
+def test_diary_hide_numbers_respects_flag(monkeypatch):
+    from lib.handlers import diary as diary_h
+    assert diary_h._hide_numbers(_Conn(), _profile(tone="no_numbers"))
+    monkeypatch.setenv("FEATURES", "")
+    assert not diary_h._hide_numbers(_Conn(), _profile(tone="no_numbers"))
+
+
+def test_onboarding_ends_with_tone_question_once(monkeypatch):
+    from lib.handlers import diary as diary_h
+    sent = []
+    monkeypatch.setattr(diary_h, "send_message", lambda chat, text, reply_markup=None: sent.append((text, reply_markup)))
+    monkeypatch.setattr(diary_h, "get_profile", lambda conn, uid: _profile())
+    monkeypatch.setattr(tone_mod, "stored_tone", lambda conn, uid: None)
+    diary_h._offer_tone(_Conn(), UID, UID)
+    assert sent[0][0].startswith(i18n.t("tone.prompt", locale="uk")[:20])
+    assert sent[0][1]["inline_keyboard"][0][0]["callback_data"] == "tone:s:s:o"
+    monkeypatch.setattr(tone_mod, "stored_tone", lambda conn, uid: "soft")
+    diary_h._offer_tone(_Conn(), UID, UID)
+    monkeypatch.setenv("FEATURES", "")
+    monkeypatch.setattr(tone_mod, "stored_tone", lambda conn, uid: None)
+    diary_h._offer_tone(_Conn(), UID, UID)
+    assert len(sent) == 1
+    src = open(os.path.join(ROOT, "lib", "handlers", "diary.py"), encoding="utf-8").read()
+    assert src.count("_offer_tone(conn, chat_id, user_id)  # stream F") == 2
+
+
+def test_e_card_renders_our_footer_and_rows_through_hooks(monkeypatch):
+    from lib.handlers import diary as diary_h
+    monkeypatch.setattr(wb, "plan_question", lambda conn, uid, mid, eaten, profile, **kw:
+                        wb.Plan("scheduled", due_at=wb._now() + timedelta(hours=1), delay_min=60, meal_ids=[mid]))
+    monkeypatch.setattr(wb, "_open_conn", lambda: _Conn())
+    meal = {"id": 88, "created_at": wb._now().isoformat(), "meal_type": "lunch"}
+    markup = diary_h.card_markup(meal, _profile(), set(), "uk")
+    assert ["wb:d:88:15", "wb:d:88:60", "wb:d:88:120", "wb:d:88:0"] in \
+        [[b["callback_data"] for b in row] for row in markup["inline_keyboard"]]
+    assert ("lib.wellbeing" in dict((m, f) for f, m in diary_h.CARD_PROVIDERS))
