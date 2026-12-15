@@ -25,6 +25,19 @@ from lib import mealplan as mp
 from lib import recap as recap_mod
 
 
+def _webhook_source(here):
+    """Source of the Telegram update handlers: api/webhook.py plus the
+    lib/handlers/ modules it was split into for 2.0 (see WORKSTREAMS.md).
+    Source-grep tests look for a handler's code wherever it now lives."""
+    import os
+
+    parts = [os.path.join(here, "api", "webhook.py")]
+    hdir = os.path.join(here, "lib", "handlers")
+    parts += sorted(os.path.join(hdir, f) for f in os.listdir(hdir) if f.endswith(".py"))
+    return "\n".join(open(p, encoding="utf-8").read() for p in parts)
+
+
+
 # ---------- macro / calorie math (lib.config) ----------
 
 def test_calorie_target_lose_70kg():
@@ -2298,7 +2311,7 @@ def test_meal_save_sites_attach_main_menu_directly():
     `main_menu_keyboard` as its `reply_markup`."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     # Helper is gone.
     assert "def _restore_main_menu" not in src, (
         "_restore_main_menu should be deleted — the reply keyboard is "
@@ -2360,7 +2373,7 @@ def test_send_plan_day_uses_locale_not_undefined_profile():
     the `locale` parameter directly, not `i18n_mod.locale_of(profile)`."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     block = src.split("def _send_plan_day", 1)[1].split("\ndef ", 1)[0]
     assert "locale=locale" in block, (
         "_send_plan_day must pass `locale=locale` (its parameter) to "
@@ -3457,7 +3470,7 @@ def test_welcome_intro_sends_without_inline_lang_keyboard():
     keyboard being re-attached."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     helper_block = src.split(
         "def _enter_onboarding_first_question(", 1
     )[1].split("\ndef ", 1)[0]
@@ -3530,7 +3543,7 @@ def test_handle_start_dedupes_rapid_retaps():
     onboarding and spamming the welcome twice."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     handle_start_block = src.split("def handle_start(", 1)[1].split("\ndef ", 1)[0]
     # The dedupe path must be present.
     assert ".total_seconds() < 30" in handle_start_block, (
@@ -3551,7 +3564,7 @@ def test_handle_start_skips_lang_confirm_for_fresh_user():
     re-introduced."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     # The fresh-user entry helper must exist.
     assert "_enter_onboarding_first_question(" in src
     handle_start_block = src.split("def handle_start(", 1)[1].split("\ndef ", 1)[0]
@@ -3570,7 +3583,7 @@ def test_enter_onboarding_first_question_lands_at_awaiting_sex():
     """
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     helper_block = src.split(
         "def _enter_onboarding_first_question(", 1
     )[1].split("\ndef ", 1)[0]
@@ -3984,7 +3997,7 @@ def test_webhook_responds_200_before_processing():
     the user despite only seconds elapsed."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     do_post_block = src.split("def do_POST(", 1)[1].split("\n    def ", 1)[0]
     # The 200 response (_respond_ok) must precede process_update in
     # textual source order. Both must appear in the block.
@@ -4059,7 +4072,7 @@ def test_meal_confirmation_uses_reply_keyboard_not_inline():
     flow on either the photo-accept path or the barcode-save path."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     # The two save paths.
     accept_block = src.split(
         'if action in ("accept", "accept_fav"):', 1
@@ -4093,7 +4106,7 @@ def test_accept_fav_handler_stamps_favorite_on_save():
     gated on the `as_favorite` boolean."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     accept_block = src.split(
         'if action in ("accept", "accept_fav"):', 1
     )[1].split("\n    elif action", 1)[0]
@@ -4321,7 +4334,7 @@ def test_notify_admin_new_user_returns_bool_for_caller_to_stamp():
     quietly changing back to None."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     helper_block = src.split(
         "def _notify_admin_new_user(", 1
     )[1].split("\ndef ", 1)[0]
@@ -4429,7 +4442,7 @@ def test_onb_sex_callback_advances_to_awaiting_age():
     awaiting_age (not awaiting_weight). Sex is Q1, age is Q2."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     # Find the onb:sex: handler block. It's inside
     # handle_onboarding_callback so we slice on the data branch.
     after = src.split('if data.startswith("onb:sex:"):', 1)[1]
@@ -4445,7 +4458,7 @@ def test_awaiting_age_text_handler_advances_to_weight():
     awaiting_sex (Q2)."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     after = src.split('if step == "awaiting_age":', 1)[1]
     block = after.split("\n    elif step", 1)[0]
     assert 'onboarding_step="awaiting_weight"' in block
@@ -4468,7 +4481,7 @@ def test_happy_path_finalises_without_confirm_or_tz_screens():
     """
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
 
     # --- Maintain branch of the goal callback ---
     maintain_block = src.split(
@@ -4508,7 +4521,7 @@ def test_prof_lang_callback_handler_present():
     guard against accidental removal."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     profile_block = src.split(
         "def handle_profile_edit_callback(", 1
     )[1].split("\ndef ", 1)[0]
@@ -4523,7 +4536,7 @@ def test_prof_timezone_callback_handler_present():
     /profile must be a discoverable way to change it."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(here, "api", "webhook.py")).read()
+    src = _webhook_source(here)
     profile_block = src.split(
         "def handle_profile_edit_callback(", 1
     )[1].split("\ndef ", 1)[0]

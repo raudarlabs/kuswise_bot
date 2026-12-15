@@ -1,0 +1,641 @@
+"""/plan, fridge/pantry photos, /suggest_meal, AI and recipes menus.
+
+Moved verbatim from api/webhook.py (2.0 foundation, see WORKSTREAMS.md).
+"""
+# ruff: noqa: F401
+import hmac
+import html as _html
+import json
+import os
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler
+from lib.config import (
+    WEBHOOK_SECRET,
+    ALLOWED_USER_IDS,
+    ADMIN_NOTIFY_CHAT_ID,
+    calorie_target_from_profile,
+    macro_gram_targets_from_profile,
+    macro_gram_targets,
+    language_for_locale,
+    recalc_prompt,
+)
+from lib import config as config_mod
+from lib.database import (
+    consume_quota,
+    get_conn,
+    init_db,
+    upsert_user,
+    save_pending_photo,
+    save_pending_text,
+    pop_pending_entry,
+    cleanup_stale_pending,
+    cleanup_stale_analyses,
+    save_pending_analysis,
+    get_pending_analysis,
+    pop_pending_analysis,
+    set_awaiting_manual,
+    save_meal,
+    upsert_daily_log_from_meal,
+    get_today_log,
+    get_history,
+    get_meals_for_day,
+    delete_meal,
+    recalc_daily_log,
+    get_chat_history,
+    append_chat_message,
+    cleanup_stale_chat,
+    get_log_for_date,
+    get_profile,
+    ensure_profile_row,
+    update_profile,
+    profile_is_complete,
+    reset_onboarding,
+    toggle_favorite,
+    set_favorite,
+    get_meal_by_id,
+    get_recent_meals,
+    get_favorites,
+    clone_meal_for_today,
+    add_water,
+    remove_last_water_today,
+    get_water_today,
+    get_water_target,
+    set_water_target,
+    upsert_water_target_from_profile,
+    insert_weight,
+    set_awaiting_input,
+    set_nudge_optout,
+    count_chat_messages,
+    clear_chat_history,
+    save_recipe,
+    list_recipes,
+    get_recipe,
+    delete_recipe,
+)
+from lib.telegram_helpers import (
+    send_message,
+    send_photo,
+    answer_callback_query,
+    get_file_bytes,
+    edit_message_text,
+    edit_message_reply_markup,
+    send_chat_action,
+    meal_type_keyboard,
+    moderation_keyboard,
+    alternates_keyboard,
+    scanner_inline_keyboard,
+    menu_log_keyboard,
+    plan_pantry_keyboard,
+    plan_day_keyboard,
+    suggest_followup_keyboard,
+    meals_list_keyboard,
+    main_menu_keyboard,
+    dashboard_inline_keyboard,
+    set_chat_menu_button,
+    set_my_commands,
+    sex_keyboard,
+    gym_keyboard,
+    goal_keyboard,
+    confirm_calories_keyboard,
+    profile_edit_keyboard,
+    profile_goal_keyboard,
+    goals_edit_keyboard,
+    cancel_only_keyboard,
+    recent_meals_keyboard,
+    meal_logged_actions_keyboard,
+    undo_relog_keyboard,
+    water_keyboard,
+    water_goal_keyboard,
+    tz_keyboard,
+    health_menu_keyboard,
+    language_keyboard,
+    lang_confirm_keyboard,
+    nudge_optout_keyboard,
+    ai_menu_keyboard,
+)
+from lib.openai_vision import (
+    analyze_photo,
+    analyze_text,
+    normalize_candidates,
+    is_ambiguous,
+    candidate_to_analysis,
+    analyze_menu,
+    extract_pantry_from_photo,
+)
+from lib.openai_voice import transcribe_voice
+from lib.openai_nutrition import suggest_meal
+from lib.openai_chat import ask_chat, ask_chat_with_photo
+from lib.log import setup_sentry, http_handler, error
+from lib.formatters import (
+    welcome_message,
+    help_message,
+    format_today_progress,
+    format_streak_summary,
+    format_yesterday,
+    format_history,
+    format_day_detail,
+    format_meal_logged,
+    format_meal_preview,
+    format_new_user_notification,
+    format_alternates_intro,
+    format_aliases,
+    # BARCODE_*, MENU_* migrated to lib/i18n keys (F-2b Phase 3).
+    # Use _t("barcode.foo", profile) / _t("menu.foo", profile) at call sites.
+    format_menu_dishes_intro,
+    format_menu_dish_row,
+    # PLAN_* migrated to lib/i18n keys (F-2b Phase 3 + Chunk 4 — plan.*)
+    format_meal_plan_day,
+    # FRIDGE_*, SUGGEST_VARIATION_HINT migrated to lib/i18n (F-2b Phase 3 — fridge.*)
+    format_meals_list,
+    format_profile,
+    format_recommendation,
+    # Bulk error/prompt/weight constants migrated to lib/i18n (F-2b Chunk 3).
+    # Use _t("section.key", profile) at call sites.
+    btn_label,
+    menu_button_labels,
+    button_text_to_command,
+    format_water,
+    format_meal_list_entry,
+    # FAV_*, RECENT_EMPTY_LIST, RELOG_*, UNDO_*, WATER_* migrated to
+    # lib/i18n keys (F-2b Chunk 4b) — favorite.* / relog.* / undo.* / water.*
+    # TARGET_WEIGHT_* migrated to lib/i18n keys (F-2b Phase 3 — target_weight.*)
+    # WEEKLY_DELTA_* + GOALS_* migrated to lib/i18n (F-2b Phase 3 — goals.*)
+    format_goals,
+    format_projection_line,
+    # ONBOARDING_TZ_* + TIMEZONE_* migrated to lib/i18n (F-2b Phase 2/3 — timezone.*)
+)
+from lib.datehelpers import is_valid_tz, now_user, today_str_user
+from lib.database import (
+    get_health_profile,
+    set_health_allergens,
+    set_health_conditions,
+    clear_health_profile,
+    get_streak,
+    update_streak_for_meal,
+    get_weight_history,
+    save_menu_ocr_result,
+    get_menu_ocr_result,
+    save_meal_plan,
+    get_meal_plan,
+    get_meals_in_range,
+)
+from lib import goals as goals_mod
+from lib import personalization as personalization_mod
+from lib import off as off_mod
+from lib import mealplan as mealplan_mod
+from lib import recap as recap_mod
+from lib.health import (
+    ALLERGENS as HEALTH_ALLERGENS,
+    CONDITIONS as HEALTH_CONDITIONS,
+    addendum_for_profile,
+    is_clear_keyword,
+    parse_csv as parse_health_csv,
+    render_labels as render_health_labels,
+)
+from lib import i18n as i18n_mod
+from lib.bot_commands import build_commands
+from lib.handlers.common import (  # noqa: F401
+    MAX_PHOTO_BYTES,
+    _enforce_quota,
+    _send_analysis_preview,
+    _t,
+)
+
+
+
+def handle_ai_menu_callback(conn, cb: dict, profile: dict) -> None:
+    """Combined-AI-helper chooser. Routes to existing /ask, /suggest_meal,
+    or fridge-mode handlers — no new flows underneath."""
+    cb_id = cb["id"]
+    user_id = cb["from"]["id"]
+    message = cb.get("message", {})
+    chat_id = message.get("chat", {}).get("id", user_id)
+    data = cb.get("data", "")
+
+    # Always clear the transient ai_menu FSM state so the smart-intent
+    # text/voice classifier doesn't fire on the user's next message
+    # after they've explicitly picked a branch.
+    if (profile or {}).get("awaiting_input_type") == "ai_menu":
+        set_awaiting_input(conn, user_id, None)
+
+    if data == "ai:cancel":
+        answer_callback_query(cb_id, _t("toast.cancelled", profile))
+        return
+
+    if data == "ai:ask":
+        answer_callback_query(cb_id)
+        send_message(
+            chat_id,
+            _t("ask.prompt", profile),
+            reply_markup={"force_reply": True, "selective": True},
+        )
+        return
+
+    if data == "ai:suggest":
+        answer_callback_query(cb_id)
+        _run_suggest_meal(conn, chat_id, user_id, profile, pantry="", extra_hint="")
+        return
+
+    if data == "ai:fridge":
+        answer_callback_query(cb_id, _t("toast.waiting_pantry", profile))
+        set_awaiting_input(conn, user_id, "fridge_ingredients")
+        send_message(chat_id, _t("fridge.prompt", profile))
+        return
+
+    answer_callback_query(cb_id)
+
+
+def handle_recipes_callback(conn, cb: dict, profile: dict) -> None:
+    """Saved-recipes browser callbacks: rec:show:<id> and rec:del:<id>."""
+    cb_id = cb["id"]
+    user_id = cb["from"]["id"]
+    message = cb.get("message", {})
+    chat_id = message.get("chat", {}).get("id", user_id)
+    data = cb.get("data", "")
+
+    if data.startswith("rec:show:"):
+        try:
+            rec_id = int(data.split(":", 2)[2])
+        except (ValueError, IndexError):
+            answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+            return
+        rec = get_recipe(conn, user_id, rec_id)
+        if not rec:
+            answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+            return
+        answer_callback_query(cb_id)
+        send_message(chat_id, rec["body"])
+        return
+
+    if data.startswith("rec:del:"):
+        try:
+            rec_id = int(data.split(":", 2)[2])
+        except (ValueError, IndexError):
+            answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+            return
+        ok = delete_recipe(conn, user_id, rec_id)
+        if ok:
+            answer_callback_query(cb_id, _t("toast.cleared", profile))
+        else:
+            answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+        return
+
+    answer_callback_query(cb_id)
+
+
+# ---------- F-10: 3-day meal plans ----------
+
+def _build_and_send_plan(
+    conn,
+    chat_id: int,
+    user_id: int,
+    profile: dict,
+    pantry: str,
+) -> None:
+    """Generate a plan, persist it, send the day-1 message + day keyboard.
+
+    Pulled out so both ``handle_plan_pantry_input`` (typed list) and the
+    "Skip list" callback can share the heavy lifting.
+    """
+    if not _enforce_quota(conn, chat_id, user_id, "plan_generate"):
+        set_awaiting_input(conn, user_id, None)
+        return
+
+    set_awaiting_input(conn, user_id, None)
+    send_message(chat_id, _t("plan.generating", profile))
+
+    cal_target = profile.get("daily_calorie_target") or 2000
+    weight_kg = profile.get("weight_kg")
+    goal = profile.get("goal") or "maintain"
+    if weight_kg:
+        macros = macro_gram_targets_from_profile(weight_kg, goal)
+    else:
+        macros = macro_gram_targets(cal_target)
+
+    today_log = get_today_log(conn, user_id) or {}
+    remaining = {
+        "calories": max(0, cal_target           - int(today_log.get("calories", 0))),
+        "protein":  max(0, int(macros["protein"]) - int(today_log.get("protein", 0))),
+        "fat":      max(0, int(macros["fat"])     - int(today_log.get("fat", 0))),
+        "carbs":    max(0, int(macros["carbs"])   - int(today_log.get("carbs", 0))),
+    }
+    health_ctx = ""
+    try:
+        health_ctx = addendum_for_profile(get_health_profile(conn, user_id))
+    except Exception as _hx:
+        error("plan_health_addendum_failed", exc=_hx, user_id=user_id)
+
+    try:
+        plan = mealplan_mod.generate_meal_plan(
+            cal_target=cal_target,
+            p_target=int(macros["protein"]),
+            c_target=int(macros["carbs"]),
+            f_target=int(macros["fat"]),
+            remaining=remaining,
+            goal=goal,
+            pantry=pantry,
+            health_addendum=health_ctx,
+            language=language_for_locale(i18n_mod.locale_of(profile)),
+        )
+    except Exception as e:
+        error("plan_generate_failed", exc=e, user_id=user_id)
+        send_message(chat_id, _t("plan.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+
+    try:
+        plan_id = save_meal_plan(conn, user_id, plan)
+    except Exception as e:
+        error("plan_save_failed", exc=e, user_id=user_id)
+        send_message(chat_id, _t("plan.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+
+    _send_plan_day(chat_id, plan_id, plan, day_idx=0, locale=i18n_mod.locale_of(profile))
+
+
+def _send_plan_day(chat_id: int, plan_id: int, plan: dict, day_idx: int, locale: str = "en") -> None:
+    """Render one day of a saved plan + the per-day inline keyboard."""
+    days = plan.get("days") or []
+    if day_idx < 0 or day_idx >= len(days):
+        return
+    day = days[day_idx]
+    body = format_meal_plan_day(day, day_idx, locale)
+    if day_idx == 0 and plan.get("notes"):
+        body = i18n_mod.t("plan.header_notes", locale, notes=plan["notes"]) + body
+    # The `locale` parameter is already in scope; the previous code referenced
+    # an undefined `profile` here which crashed every /plan day render with
+    # NameError. Use the parameter directly.
+    send_message(chat_id, body, reply_markup=plan_day_keyboard(plan_id, day_idx, day, locale=locale))
+
+
+def handle_plan_pantry_input(
+    conn,
+    chat_id: int,
+    user_id: int,
+    text: str,
+    profile: dict,
+) -> None:
+    """Capture optional pantry list and trigger plan generation."""
+    cleaned = text.strip()
+    if cleaned.lower() in ("/skip", "skip", "/cancel", "cancel"):
+        set_awaiting_input(conn, user_id, None)
+        send_message(chat_id, _t("meals_mgmt.cancelled", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+    if len(cleaned) > 200:
+        send_message(chat_id, _t("plan.pantry_too_long", profile))
+        return
+    _build_and_send_plan(conn, chat_id, user_id, profile, pantry=cleaned)
+
+
+def handle_plan_callback(conn, cb: dict, profile: dict) -> None:
+    """F-10: callbacks under /plan and per-day messages.
+
+    Shapes:
+        plan:nopantry                — "skip pantry list, just generate"
+        plan:cancel                  — close
+        plan:view:<plan_id>:<day>    — paginate to a different day
+        plan:log:<plan_id>:<day>:<slot> — add a slot's meal to today's log
+    """
+    cb_id = cb["id"]
+    user_id = cb["from"]["id"]
+    first_name = cb["from"].get("first_name")
+    message = cb.get("message", {})
+    chat_id = message.get("chat", {}).get("id", user_id)
+    data = cb["data"]
+
+    if data == "plan:cancel":
+        answer_callback_query(cb_id, _t("toast.closed", profile))
+        set_awaiting_input(conn, user_id, None)
+        send_message(chat_id, _t("meals_mgmt.cancelled", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+
+    if data == "plan:nopantry":
+        answer_callback_query(cb_id, _t("toast.preparing", profile))
+        _build_and_send_plan(conn, chat_id, user_id, profile, pantry="")
+        return
+
+    parts = data.split(":")
+    # Both view + log forms have plan_id at index 2 and day at index 3.
+    if len(parts) < 4:
+        answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+        return
+
+    try:
+        plan_id = int(parts[2])
+        day_idx = int(parts[3])
+    except ValueError:
+        answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+        return
+
+    plan = get_meal_plan(conn, plan_id, user_id)
+    if not plan:
+        answer_callback_query(cb_id)
+        send_message(chat_id, _t("plan.failed", profile))
+        return
+
+    if data.startswith("plan:view:"):
+        answer_callback_query(cb_id)
+        _send_plan_day(chat_id, plan_id, plan, day_idx, locale=i18n_mod.locale_of(profile))
+        return
+
+    if data.startswith("plan:log:"):
+        if len(parts) < 5:
+            answer_callback_query(cb_id, _t("toast.error", profile))
+            return
+        slot_key = parts[4]
+        days = plan.get("days") or []
+        if day_idx < 0 or day_idx >= len(days):
+            answer_callback_query(cb_id, _t("toast.out_of_range", profile))
+            return
+        slot = (days[day_idx].get("slots") or {}).get(slot_key)
+        if not slot:
+            answer_callback_query(cb_id, _t("toast.meal_type_unavailable", profile))
+            return
+        answer_callback_query(cb_id, f"➕ {slot.get('name', '')[:32]}")
+        analysis = mealplan_mod.slot_to_analysis(slot)
+        meal_type = slot_key  # planner slots match the meal_type enum exactly
+        # Route through standard preview so the user can ✏️ edit / 🔄 recalc
+        # before commiting.
+        _send_analysis_preview(
+            conn, chat_id, user_id, meal_type, analysis,
+            photo_file_id=None,
+            text_description=slot.get("name", ""),
+            raw="",
+        )
+        return
+
+    answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+
+
+# ---------- F-11: /suggest_meal extensions (fridge + variation) ----------
+
+def _run_suggest_meal(
+    conn,
+    chat_id: int,
+    user_id: int,
+    profile: dict,
+    pantry: str = "",
+    extra_hint: str = "",
+) -> None:
+    """Shared body for /suggest_meal, the fridge handler, and "different version".
+
+    Always reuses the existing ``suggest`` quota counter — fridge / variation
+    are not separate buckets to keep the cost surface predictable.
+    """
+    if not _enforce_quota(conn, chat_id, user_id, "suggest"):
+        return
+    log = get_today_log(conn, user_id)
+    meals = get_meals_for_day(conn, user_id, log["date"])
+    send_message(chat_id, _t("suggest.thinking", profile))
+    health_ctx = ""
+    try:
+        health_ctx = addendum_for_profile(get_health_profile(conn, user_id))
+    except Exception as _hx:
+        error("suggest_health_addendum_failed", exc=_hx, user_id=user_id)
+    try:
+        recipe = suggest_meal(
+            log, meals, profile,
+            pantry=pantry,
+            extra_hint=extra_hint,
+            health_addendum=health_ctx,
+            language=language_for_locale(i18n_mod.locale_of(profile)),
+        )
+    except Exception as e:
+        print("suggest error:", e, flush=True)
+        send_message(chat_id, _t("suggest.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+    send_message(chat_id, recipe, reply_markup=suggest_followup_keyboard(locale=i18n_mod.locale_of(profile)))
+
+
+def handle_fridge_input(
+    conn,
+    chat_id: int,
+    user_id: int,
+    text: str,
+    profile: dict,
+) -> None:
+    """F-11: user typed their fridge ingredients — generate a recipe with them."""
+    cleaned = text.strip()
+    if cleaned.lower() in ("/skip", "skip", "/cancel", "cancel"):
+        set_awaiting_input(conn, user_id, None)
+        send_message(chat_id, _t("meals_mgmt.cancelled", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+    if len(cleaned) > 300:
+        send_message(chat_id, _t("fridge.too_long", profile))
+        return
+    set_awaiting_input(conn, user_id, None)
+    _run_suggest_meal(conn, chat_id, user_id, profile, pantry=cleaned, extra_hint="")
+
+
+def _handle_pantry_photo(
+    conn,
+    message: dict,
+    profile: dict,
+    delegate,
+) -> None:
+    """Shared body for fridge / plan pantry photo OCR.
+
+    Quota note: we do NOT call ``_enforce_quota`` here. The downstream
+    delegate (``handle_fridge_input`` → ``_run_suggest_meal``, or
+    ``handle_plan_pantry_input`` → ``_build_and_send_plan``) already runs
+    the appropriate counter. Calling it here would double-tick the daily
+    limit. Cost of an OCR call when the user is over quota is ~$0.01,
+    bounded — they can't actually use the result because the recipe /
+    plan request gets rejected.
+    """
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    photos = message.get("photo") or []
+    largest = photos[-1] if photos else {}
+    file_id = largest.get("file_id")
+    if not file_id:
+        return
+    file_size = int(largest.get("file_size") or 0)
+    if file_size > MAX_PHOTO_BYTES:
+        send_message(chat_id, _t("errors.photo_too_large", profile))
+        return
+    send_chat_action(chat_id, "typing")
+    try:
+        image_bytes = get_file_bytes(file_id)
+    except Exception as e:
+        print("pantry photo getFile error:", e, flush=True)
+        send_message(chat_id, _t("errors.photo_analysis_failed", profile))
+        return
+    try:
+        pantry = extract_pantry_from_photo(
+            image_bytes,
+            language=language_for_locale(i18n_mod.locale_of(profile)),
+        )
+    except Exception as e:
+        print("pantry photo OCR error:", e, flush=True)
+        send_message(chat_id, _t("errors.photo_analysis_failed", profile))
+        return
+    if not pantry or len(pantry.strip()) < 2:
+        # Clear FSM so the user isn't stuck in pantry-input mode after a
+        # bad photo; main_menu_keyboard surfaces the standard buttons again.
+        set_awaiting_input(conn, user_id, None)
+        send_message(
+            chat_id,
+            _t("pantry.photo_no_food", profile),
+            reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)),
+        )
+        return
+    # Echo the extracted list so the user has feedback before the recipe /
+    # plan response lands. If they spot an error, /cancel mid-flow has no
+    # effect (delegate already cleared FSM); they re-trigger from menu.
+    send_message(
+        chat_id,
+        _t("pantry.photo_extracted", profile, items=_html.escape(pantry, quote=False)),
+    )
+    delegate(conn, chat_id, user_id, pantry, profile)
+
+
+def handle_fridge_photo(conn, message: dict, profile: dict) -> None:
+    """F-11 extension: photo of the fridge → OCR → /suggest_meal recipe."""
+    _handle_pantry_photo(conn, message, profile, handle_fridge_input)
+
+
+def handle_plan_pantry_photo(conn, message: dict, profile: dict) -> None:
+    """F-10 extension: photo of the pantry → OCR → /plan with that list."""
+    _handle_pantry_photo(conn, message, profile, handle_plan_pantry_input)
+
+
+def handle_suggest_callback(conn, cb: dict, profile: dict) -> None:
+    """F-11: callbacks under /suggest_meal results.
+
+    Shapes:
+        suggest:fridge    — set FSM, prompt for ingredients
+        suggest:variation — re-run with a "make this different" hint
+    """
+    cb_id = cb["id"]
+    user_id = cb["from"]["id"]
+    message = cb.get("message", {})
+    chat_id = message.get("chat", {}).get("id", user_id)
+    data = cb["data"]
+
+    if data == "suggest:fridge":
+        answer_callback_query(cb_id, _t("toast.waiting_pantry", profile))
+        set_awaiting_input(conn, user_id, "fridge_ingredients")
+        send_message(chat_id, _t("fridge.prompt", profile))
+        return
+
+    if data == "suggest:variation":
+        answer_callback_query(cb_id, _t("toast.preparing_other", profile))
+        _run_suggest_meal(conn, chat_id, user_id, profile,
+                          pantry="", extra_hint=_t("fridge.variation_hint", profile))
+        return
+
+    if data == "suggest:save":
+        body = (message or {}).get("text") or ""
+        if not body.strip():
+            answer_callback_query(cb_id, _t("toast.something_wrong", profile))
+            return
+        try:
+            save_recipe(conn, user_id, body, pantry="")
+            answer_callback_query(cb_id, _t("toast.recipe_saved", profile))
+        except Exception as e:
+            error("save_recipe_failed", exc=e, user_id=user_id)
+            answer_callback_query(cb_id, _t("toast.something_wrong", profile))
+        return
+
+    answer_callback_query(cb_id, _t("toast.unknown_action", profile))
