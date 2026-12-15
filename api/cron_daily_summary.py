@@ -16,6 +16,8 @@ Carries over the deleted `cron_inactivity_nudge`'s safety behavior: when
 Telegram returns 400/403 we auto-flip `nudge_optout=1` so we don't keep
 blasting blocked or vanished chats.
 """
+from __future__ import annotations
+
 import hmac
 import json
 import os
@@ -29,15 +31,13 @@ _ROOT = os.path.dirname(_THIS)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from lib.config import CRON_SECRET, language_for_locale
+from lib.config import CRON_SECRET
 from lib.database import (
     get_conn,
     init_db,
     get_users_needing_summary,
     get_users_to_nudge,
     mark_nudge_sent,
-    get_today_log,
-    get_meals_for_day,
     record_cron_run,
     save_recommendation,
     mark_summary_sent,
@@ -46,7 +46,7 @@ from lib.database import (
     profile_is_complete,
 )
 from lib.telegram_helpers import send_message
-from lib.openai_nutrition import generate_daily_summary
+from lib.summary import build_daily_summary
 from lib import i18n as i18n_mod
 from lib.log import setup_sentry, http_handler, error
 
@@ -123,12 +123,7 @@ def run_daily_summary() -> dict:
                 profile = get_profile(conn, user_id)
                 if not profile_is_complete(profile):
                     continue
-                log = get_today_log(conn, user_id)
-                meals = get_meals_for_day(conn, user_id, date)
-                text = generate_daily_summary(
-                    meals, log, profile,
-                    language=language_for_locale(i18n_mod.locale_of(profile)),
-                )
+                text = build_daily_summary(conn, user_id, date, profile)
                 outcome = _send_with_autoptout(conn, user_id, text)
                 if outcome == "blocked":
                     skipped_blocked += 1

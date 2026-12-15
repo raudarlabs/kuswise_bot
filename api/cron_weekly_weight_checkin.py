@@ -9,6 +9,8 @@ Logic:
     recomputes `daily_calorie_target` (new weight × goal formula) and the
     water target.
 """
+from __future__ import annotations
+
 import hmac
 import json
 import os

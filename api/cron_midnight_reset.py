@@ -1,4 +1,6 @@
 """Vercel Cron endpoint — runs daily at 00:00 UTC for housekeeping."""
+from __future__ import annotations
+
 import hmac
 import json
 import os
