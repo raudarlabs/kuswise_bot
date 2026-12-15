@@ -6,7 +6,7 @@ the corresponding cohort; users in `Europe/Kyiv` (the default tz) match
 the 19:00 UTC fire (summer) / 20:00 UTC fire (winter).
 
 Per cohort user:
-  (1) meals on user-local today → GPT-4o end-of-day summary, gated by
+  (1) meals on user-local today → AI end-of-day summary, gated by
                                    `daily_logs.summary_sent`
   (2) zero meals on user-local   → one warm `nudge.daily_zero`, gated by
       today                      `last_nudge_sent_at` so each user gets at

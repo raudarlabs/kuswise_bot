@@ -3862,32 +3862,116 @@ def test_init_db_runs_full_ddl_when_version_mismatch(monkeypatch):
 
 
 def test_openai_clients_have_bounded_timeout():
-    """All OpenAI client factories must set an explicit timeout under
-    Telegram's webhook timeout (~60s). The SDK default is 600s; without
-    an override a single hung OpenAI call causes Telegram to retry the
-    webhook delivery, which double-processes the update and ends with
-    `errors.pending_expired` sent to the user."""
+    """Only lib/openai_client.py may construct an OpenAI client, and it
+    must bound both timeout and retries. The SDK defaults (600 s, 2
+    retries) let one hung call outlive Telegram's ~60 s webhook window
+    (scar 5.3). lib/mealplan.py used to build its own client with no
+    timeout at all — this test now catches that class of drift."""
     import os
+    import re
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for mod in ("openai_vision", "openai_chat", "openai_nutrition", "openai_voice"):
-        src = open(os.path.join(here, "lib", f"{mod}.py")).read()
-        # Find the _get_client function body.
-        assert "_get_client" in src
-        block = src.split("def _get_client", 1)[1].split("\n\n", 1)[0]
-        # Must construct OpenAI with timeout= kwarg.
-        assert "OpenAI(" in block, f"{mod}: missing OpenAI client construction"
-        assert "timeout=" in block, (
-            f"{mod}: OpenAI client missing explicit timeout — "
-            f"defaults to 600s, causes Telegram webhook retries"
-        )
-        # Must be at or below 60s.
-        import re
-        m = re.search(r"timeout\s*=\s*([\d.]+)", block)
-        assert m, f"{mod}: timeout kwarg malformed"
-        assert float(m.group(1)) <= 60.0, (
-            f"{mod}: timeout {m.group(1)}s exceeds Telegram's "
-            f"webhook timeout (~60s)"
-        )
+    for root in ("lib", "api"):
+        for dirpath, _dirs, files in os.walk(os.path.join(here, root)):
+            for name in files:
+                if not name.endswith(".py") or name == "openai_client.py":
+                    continue
+                src = open(os.path.join(dirpath, name), encoding="utf-8").read()
+                assert not re.search(r"\bOpenAI\(", src), (
+                    f"{name}: builds its own OpenAI client — use "
+                    f"lib.openai_client.get_client() / chat_completion()"
+                )
+    assert 0 < cfg.OPENAI_TIMEOUT_S <= 60.0
+    assert 0 <= cfg.OPENAI_MAX_RETRIES <= 1
+
+
+def test_no_hardcoded_openai_model_ids():
+    """Model IDs come from lib/config.py (env-overridable). A model
+    retirement must be a config change, not a hunt across call sites
+    (gpt-4o / gpt-4.1-mini shut down 2027-01-14, whisper-1 2027-02-26)."""
+    import os
+    import re
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pattern = re.compile(r"model\s*=\s*[\"']")
+    for root in ("lib", "api"):
+        for dirpath, _dirs, files in os.walk(os.path.join(here, root)):
+            for name in files:
+                if not name.endswith(".py"):
+                    continue
+                src = open(os.path.join(dirpath, name), encoding="utf-8").read()
+                assert not pattern.search(src), f"{name}: hardcoded model id"
+
+
+class _FakeCompletions:
+    def __init__(self, content="ok"):
+        self.calls = []
+        self._content = content
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        msg = type("M", (), {"content": self._content})()
+        choice = type("C", (), {"message": msg})()
+        return type("R", (), {"choices": [choice]})()
+
+
+def _fake_openai_client(monkeypatch, content="ok"):
+    from lib import openai_client as oc
+    completions = _FakeCompletions(content)
+    chat = type("Chat", (), {"completions": completions})()
+    client = type("Client", (), {"chat": chat})()
+    monkeypatch.setattr(oc, "_client", client)
+    return oc, completions
+
+
+def test_chat_completion_uses_max_completion_tokens_and_effort(monkeypatch):
+    oc, completions = _fake_openai_client(monkeypatch, content="hello")
+    monkeypatch.setattr(oc, "OPENAI_REASONING_EFFORT", "none")
+    out = oc.chat_completion(
+        model="gpt-6-luna", messages=[{"role": "user", "content": "hi"}],
+        max_output_tokens=300, response_format={"type": "json_object"},
+    )
+    assert out == "hello"
+    kw = completions.calls[-1]
+    assert kw["model"] == "gpt-6-luna"
+    assert "max_tokens" not in kw
+    assert kw["max_completion_tokens"] == 300
+    assert kw["reasoning_effort"] == "none"
+    assert kw["response_format"] == {"type": "json_object"}
+
+
+def test_chat_completion_adds_reasoning_headroom(monkeypatch):
+    """With effort above 'none' the budget also covers hidden reasoning
+    tokens — otherwise a 300-token summary budget can be spent entirely
+    on reasoning and the user gets an empty message."""
+    oc, completions = _fake_openai_client(monkeypatch)
+    monkeypatch.setattr(oc, "OPENAI_REASONING_EFFORT", "low")
+    monkeypatch.setattr(oc, "OPENAI_REASONING_HEADROOM_TOKENS", 4000)
+    oc.chat_completion(model="m", messages=[], max_output_tokens=300)
+    assert completions.calls[-1]["max_completion_tokens"] == 4300
+
+
+def test_chat_completion_rollback_mode_omits_reasoning_effort(monkeypatch):
+    """Empty OPENAI_REASONING_EFFORT = rollback to a non-reasoning model
+    (e.g. gpt-4o), which rejects the reasoning_effort parameter."""
+    oc, completions = _fake_openai_client(monkeypatch, content=None)
+    monkeypatch.setattr(oc, "OPENAI_REASONING_EFFORT", "")
+    out = oc.chat_completion(model="gpt-4o", messages=[], max_output_tokens=50)
+    assert out == ""
+    assert "reasoning_effort" not in completions.calls[-1]
+    assert completions.calls[-1]["max_completion_tokens"] == 50
+
+
+def test_transcription_params_follow_model_and_locale():
+    from lib import openai_voice as ovc
+    # gpt-transcribe: `languages` list via extra_body, never singular `language`.
+    uk = ovc._transcription_kwargs("gpt-transcribe", "uk")
+    assert uk["extra_body"] == {"languages": ["uk"]}
+    assert "language" not in uk
+    assert uk["prompt"]  # UA dish-name hint
+    # English users are no longer forced to Ukrainian, and get no UA hint.
+    en = ovc._transcription_kwargs("gpt-transcribe", "en")
+    assert en == {"extra_body": {"languages": ["en"]}}
+    # whisper-1 rollback keeps the singular parameter.
+    assert ovc._transcription_kwargs("whisper-1", "en") == {"language": "en"}
 
 
 def test_webhook_responds_200_before_processing():

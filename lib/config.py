@@ -25,6 +25,23 @@ DATABASE_URL = _env("DATABASE_URL") or _env("POSTGRES_URL")
 CRON_SECRET = _env("CRON_SECRET")
 ADMIN_USERNAME = _env("ADMIN_USERNAME")
 ADMIN_PASSWORD = _env("ADMIN_PASSWORD")
+
+# ---------- OpenAI models (2026-12 migration) ----------
+# gpt-4o / gpt-4.1-mini shut down 2027-01-14, whisper-1 on 2027-02-26
+# (https://developers.openai.com/api/docs/deprecations). Model IDs live here,
+# overridable per env var, so the next retirement is a config change.
+# Parameter handling per model family lives in lib/openai_client.py.
+OPENAI_MODEL_VISION = _env("OPENAI_MODEL_VISION", "gpt-6-luna")          # meal photo, menu OCR, pantry photo, /ask with photo
+OPENAI_MODEL_TEXT = _env("OPENAI_MODEL_TEXT", "gpt-6-luna")              # text meal analysis, daily summary, recipe, 3-day plan
+OPENAI_MODEL_CHAT = _env("OPENAI_MODEL_CHAT", "gpt-6-luna")              # /ask chat
+OPENAI_MODEL_TRANSCRIBE = _env("OPENAI_MODEL_TRANSCRIBE", "gpt-transcribe")  # voice notes
+# "none" keeps gpt-6-luna fast and close to gpt-4o behaviour. Empty = don't
+# send the parameter (required if a model above is set back to gpt-4o).
+OPENAI_REASONING_EFFORT = _env("OPENAI_REASONING_EFFORT", "none").strip()
+OPENAI_REASONING_HEADROOM_TOKENS = int(_env("OPENAI_REASONING_HEADROOM_TOKENS", "4000"))
+OPENAI_TIMEOUT_S = float(_env("OPENAI_TIMEOUT_S", "45"))
+OPENAI_MAX_RETRIES = int(_env("OPENAI_MAX_RETRIES", "1"))
+
 # Private channel id (negative integer like "-100…") — used to post a one-line
 # notification when a user finishes onboarding. Loaded as a string and never
 # logged. When unset the notifier is a no-op.
@@ -453,13 +470,17 @@ No fluff. Minimal emojis."""
 # Approximate USD per call for each action tracked in `usage_quota`.
 # Numbers are derived from published OpenAI pricing × typical token/audio sizes
 # for each action; treat as estimates, not invoices. Tweak when pricing shifts.
+# NOTE (2026-12): values below were calibrated for gpt-4o / whisper-1. After the
+# move to gpt-6-luna ($0.10 / $0.50 per 1M tokens vs gpt-4o $2.50 / $10) and
+# gpt-transcribe ($0.0045/min) real costs should be far lower — re-measure from
+# the OpenAI usage dashboard before trusting the admin cost panel.
 COST_RATES = {
-    "meal_analysis":    0.005,   # GPT-4o vision photo
-    "voice_transcribe": 0.003,   # Whisper, ~30s typical voice note
-    "ask":              0.001,   # GPT-4o-mini chat turn
-    "suggest":          0.001,   # GPT-4o-mini recipe suggest
-    "menu_ocr":         0.008,   # GPT-4o vision multi-photo menu
-    "plan_generate":    0.010,   # GPT-4o full-week plan
+    "meal_analysis":    0.005,   # vision photo
+    "voice_transcribe": 0.003,   # transcription, ~30s typical voice note
+    "ask":              0.001,   # chat turn
+    "suggest":          0.001,   # recipe suggest
+    "menu_ocr":         0.008,   # vision multi-photo menu
+    "plan_generate":    0.010,   # 3-day plan
 }
 
 

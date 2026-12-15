@@ -6,7 +6,7 @@ packaged foods worldwide. We use the v2 product endpoint:
     https://world.openfoodfacts.org/api/v2/product/{ean}.json
 
 Returns ``None`` on any failure (404, network issue, malformed JSON,
-missing nutriments) — callers fall back to GPT-4o text analysis.
+missing nutriments) — callers fall back to AI text analysis.
 
 Public surface:
     - ``looks_like_ean(s)`` — cheap pre-flight before hitting OFF

@@ -85,8 +85,8 @@ Three "things" make up the product:
         ▼           ▼           ▼             ▼
    OpenAI       Telegram    Open Food     Sentry
    API          Bot API     Facts         (optional)
-   (GPT-4o,     (send,      (barcode →
-    Whisper)    setMy*,     nutrition)
+   (gpt-6-luna, (send,      (barcode →
+    gpt-transc.) setMy*,    nutrition)
                 getFile)
 
                     ▲
@@ -270,7 +270,7 @@ The `user_profiles.awaiting_input_type` column is the single source of truth for
 | `plan_pantry` | `/plan` | text / **voice / photo** → 3-day plan | `handle_plan_pantry_input` / `handle_plan_pantry_photo` |
 | `fridge_ingredients` | `/suggest_meal → fridge` | text / **voice / photo** → recipe | `handle_fridge_input` / `handle_fridge_photo` |
 
-Voice in `plan_pantry` / `fridge_ingredients` is transcribed via Whisper and re-routed to the text handler. Photo in those states triggers `extract_pantry_from_photo` (gpt-4o vision) then re-routes.
+Voice in `plan_pantry` / `fridge_ingredients` is transcribed (`gpt-transcribe`) and re-routed to the text handler. Photo in those states triggers `extract_pantry_from_photo` (vision model) then re-routes.
 
 State is cleared by every handler on completion or `/cancel`.
 
@@ -281,7 +281,7 @@ State is cleared by every handler on completion or `/cancel`.
 The end-to-end flow from "user took a photo of their lunch" to a row in `meals`:
 
 ```
-1. User sends photo (or text, or voice → Whisper transcript, or barcode scan).
+1. User sends photo (or text, or voice → transcript, or barcode scan).
 
 2. Bot saves the file_id (or text) to pending_photos and asks meal type.
    ─────────────────────────────────────────────────────────────────────
@@ -368,7 +368,7 @@ Each "F-N" tag corresponds to a feature pillar referenced throughout the codebas
 | Service | Calls made | Auth | Where |
 |---|---|---|---|
 | **Telegram Bot API** | `sendMessage`, `sendPhoto`, `editMessageText`, `answerCallbackQuery`, `setMyCommands` (per-language + per-chat scope), `setChatMenuButton`, `setWebhook`, `getFile` | bot token | `lib/telegram_helpers.py` |
-| **OpenAI** | `chat.completions.create` (GPT-4o for vision + text analysis, daily summary, recipe, menu OCR, chat); `audio.transcriptions.create` (Whisper for voice notes) | `OPENAI_API_KEY` | `lib/openai_vision.py`, `lib/openai_voice.py`, `lib/openai_nutrition.py`, `lib/openai_chat.py` |
+| **OpenAI** | `chat.completions.create` (`gpt-6-luna` by default for vision + text analysis, daily summary, recipe, menu OCR, chat, plan); `audio.transcriptions.create` (`gpt-transcribe` for voice notes). Model ids from `OPENAI_MODEL_*` env vars; all calls go through `lib/openai_client.py`. | `OPENAI_API_KEY` | `lib/openai_client.py`, `lib/openai_vision.py`, `lib/openai_voice.py`, `lib/openai_nutrition.py`, `lib/openai_chat.py`, `lib/mealplan.py` |
 | **Open Food Facts** | `GET /api/v2/product/{ean}.json` | none (public) | `lib/off.py` |
 | **Neon Postgres** | psycopg connection | `DATABASE_URL` | `lib/database.py` |
 | **Sentry** *(optional)* | error / performance ingestion | `SENTRY_DSN` | `lib/log.py` |
@@ -447,9 +447,21 @@ No PII (names, emails, addresses) is collected — only Telegram `user_id` (nume
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | Bot identity. Used for every Telegram API call and as the HMAC key for Mini App initData verification. | BotFather. |
 | `WEBHOOK_SECRET` | Secret token Telegram echoes in `X-Telegram-Bot-Api-Secret-Token` for every webhook delivery. | Operator-chosen, registered via `scripts/set_webhook.py`. |
-| `OPENAI_API_KEY` | OpenAI authentication for GPT-4o + Whisper. | OpenAI dashboard. |
+| `OPENAI_API_KEY` | OpenAI authentication (chat + transcription models). | OpenAI dashboard. |
 | `DATABASE_URL` (or `POSTGRES_URL` fallback) | Neon Postgres connection string. | Auto-injected by Vercel ↔ Neon integration. |
 | `CRON_SECRET` | Bearer token Vercel Cron sends in `Authorization` header for all 3 cron endpoints. | Vercel Cron config. |
+
+### OpenAI models (optional, defaults in `lib/config.py`)
+
+| Var | Default | Purpose |
+|---|---|---|
+| `OPENAI_MODEL_VISION` | `gpt-6-luna` | Meal photo, menu OCR, pantry photo, `/ask` with photo. |
+| `OPENAI_MODEL_TEXT` | `gpt-6-luna` | Typed meal, daily summary, recipe, 3-day plan. |
+| `OPENAI_MODEL_CHAT` | `gpt-6-luna` | `/ask` chat. |
+| `OPENAI_MODEL_TRANSCRIBE` | `gpt-transcribe` | Voice notes (`whisper-1` also supported until 2027-02-26). |
+| `OPENAI_REASONING_EFFORT` | `none` | Sent as `reasoning_effort`. Empty = not sent (needed for non-reasoning models such as `gpt-4o`). |
+| `OPENAI_REASONING_HEADROOM_TOKENS` | `4000` | Extra `max_completion_tokens` added when effort is above `none`. |
+| `OPENAI_TIMEOUT_S` / `OPENAI_MAX_RETRIES` | `45` / `1` | Shared client bounds: keep the worst case under Telegram's webhook window. |
 
 ### Admin panel
 
@@ -569,7 +581,8 @@ All scripts read from `.env` / `.env.local` via `python-dotenv` and fail loudly 
 
 **AI surfaces:**
 - `openai_vision.py` — `analyze_photo`, `analyze_text`, `analyze_menu`, `extract_pantry_from_photo`, F-6 candidate handling.
-- `openai_voice.py` — Whisper wrapper.
+- `openai_client.py` — the shared OpenAI client + model-specific parameters (`chat_completion`).
+- `openai_voice.py` — voice transcription (`gpt-transcribe`, locale-aware).
 - `openai_nutrition.py` — `suggest_meal` (recipe), `generate_daily_summary` (cron).
 - `openai_chat.py` — `/ask` multi-turn chat.
 

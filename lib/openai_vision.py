@@ -1,14 +1,14 @@
-"""GPT-4o vision-based food photo analysis."""
+"""Vision / text food analysis (meal photo, typed meal, menu OCR, pantry photo)."""
 import base64
 import json
 
-from openai import OpenAI
-
 from lib.config import (
-    OPENAI_API_KEY,
+    OPENAI_MODEL_TEXT,
+    OPENAI_MODEL_VISION,
     analysis_system_prompt,
     analyze_menu_prompt,
 )
+from lib.openai_client import chat_completion
 
 
 # F-6: ambiguity threshold. If the model's top guess has confidence below
@@ -97,7 +97,7 @@ def candidate_to_analysis(candidate: dict, base: dict | None = None) -> dict:
     }
 
 
-# Hard cap on user-supplied description length sent to GPT-4o. Anything longer
+# Hard cap on user-supplied description length sent to the model. Anything longer
 # is truncated (with a "…" marker) so a malicious user can't blow the prompt
 # token budget. ~500 chars is well above any realistic meal description.
 MAX_USER_DESCRIPTION_CHARS = 500
@@ -112,22 +112,6 @@ def _safe_user_description(description: str) -> str:
         s = s[: MAX_USER_DESCRIPTION_CHARS - 1] + "…"
     return s
 
-_client = None
-
-
-def _get_client() -> OpenAI:
-    global _client
-    if _client is None:
-        # 45s timeout — Telegram's webhook timeout is ~60s, so a hung
-        # OpenAI call would otherwise cause Telegram to retry the
-        # webhook delivery, which double-processes the update and
-        # ends with `pop_pending_entry` returning None on the second
-        # call → `errors.pending_expired` ("10 minutes passed") sent
-        # to the user even though only seconds have passed. The
-        # OpenAI SDK default is 600s — far too long for a
-        # synchronous-webhook architecture.
-        _client = OpenAI(api_key=OPENAI_API_KEY, timeout=45.0)
-    return _client
 
 
 def _strip_fences(text: str) -> str:
@@ -160,7 +144,6 @@ def analyze_photo(
     anchor portion estimates on their usual amounts.
     """
     b64 = base64.b64encode(image_bytes).decode("ascii")
-    client = _get_client()
 
     user_text = "Analyze this meal."
     if retry_prompt:
@@ -186,12 +169,11 @@ def analyze_photo(
         },
     ]
 
-    resp = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=1500,
+    raw = chat_completion(
+        model=OPENAI_MODEL_VISION,
+        max_output_tokens=1500,
         messages=messages,
     )
-    raw = resp.choices[0].message.content or ""
     try:
         return json.loads(_strip_fences(raw)), raw
     except json.JSONDecodeError:
@@ -203,12 +185,11 @@ def analyze_photo(
         "role": "user",
         "content": "Your previous reply was not valid JSON. Reply again with ONLY the JSON object, no markdown, no prose.",
     })
-    resp2 = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=1500,
+    raw2 = chat_completion(
+        model=OPENAI_MODEL_VISION,
+        max_output_tokens=1500,
         messages=messages,
     )
-    raw2 = resp2.choices[0].message.content or ""
     return json.loads(_strip_fences(raw2)), raw2
 
 
@@ -274,7 +255,6 @@ def analyze_text(
     like ``"eggs 150g"`` updates one ingredient instead of producing a brand
     new single-ingredient meal. Used by the ``mod:manual`` callback path.
     """
-    client = _get_client()
 
     extra = f"\n\n{retry_prompt}" if retry_prompt else ""
     safe_desc = _safe_user_description(description)
@@ -305,12 +285,11 @@ def analyze_text(
         {"role": "user", "content": user_prompt},
     ]
 
-    resp = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=1500,
+    raw = chat_completion(
+        model=OPENAI_MODEL_TEXT,
+        max_output_tokens=1500,
         messages=messages,
     )
-    raw = resp.choices[0].message.content or ""
     try:
         return json.loads(_strip_fences(raw)), raw
     except json.JSONDecodeError:
@@ -321,12 +300,11 @@ def analyze_text(
         "role": "user",
         "content": "Your previous reply was not valid JSON. Reply again with ONLY the JSON object, no markdown, no prose.",
     })
-    resp2 = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=1500,
+    raw2 = chat_completion(
+        model=OPENAI_MODEL_TEXT,
+        max_output_tokens=1500,
         messages=messages,
     )
-    raw2 = resp2.choices[0].message.content or ""
     return json.loads(_strip_fences(raw2)), raw2
 
 
@@ -342,7 +320,6 @@ def analyze_menu(image_bytes_list: list[bytes], language: str = "English") -> tu
     if not image_bytes_list:
         return [], ""
 
-    client = _get_client()
 
     # Build the multi-image content array.
     user_content: list[dict] = [{
@@ -361,12 +338,11 @@ def analyze_menu(image_bytes_list: list[bytes], language: str = "English") -> tu
         {"role": "user",   "content": user_content},
     ]
 
-    resp = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=2500,
+    raw = chat_completion(
+        model=OPENAI_MODEL_VISION,
+        max_output_tokens=2500,
         messages=messages,
     )
-    raw = resp.choices[0].message.content or ""
 
     parsed = _parse_menu_response(raw)
     if parsed is None:
@@ -376,12 +352,11 @@ def analyze_menu(image_bytes_list: list[bytes], language: str = "English") -> tu
             "role": "user",
             "content": "Your previous reply was not valid JSON. Reply again with ONLY the JSON object, no markdown, no prose.",
         })
-        resp_retry = client.chat.completions.create(
-            model="gpt-4o",
-            max_tokens=2500,
+        raw_retry = chat_completion(
+            model=OPENAI_MODEL_VISION,
+            max_output_tokens=2500,
             messages=messages,
         )
-        raw_retry = resp_retry.choices[0].message.content or ""
         parsed = _parse_menu_response(raw_retry)
         return parsed or [], raw_retry
 
@@ -439,7 +414,7 @@ def normalize_menu_dishes(raw: list) -> list[dict]:
 def extract_pantry_from_photo(image_bytes: bytes, language: str = "English") -> str:
     """Return a comma-separated ingredient list visible in a fridge / pantry photo.
 
-    Single GPT-4o vision call. Output language is ``language`` so the string
+    Single vision-model call. Output language is ``language`` so the string
     drops directly into ``/suggest_meal``'s pantry slot or ``/plan``'s pantry
     field without further translation. Returns ``""`` when no recognizable
     food is detected — caller should treat that as "tell user to retry".
@@ -451,7 +426,6 @@ def extract_pantry_from_photo(image_bytes: bytes, language: str = "English") -> 
     if not image_bytes:
         return ""
 
-    client = _get_client()
     b64 = base64.b64encode(image_bytes).decode("ascii")
 
     system_prompt = (
@@ -465,9 +439,9 @@ def extract_pantry_from_photo(image_bytes: bytes, language: str = "English") -> 
         f"empty string."
     )
 
-    resp = client.chat.completions.create(
-        model="gpt-4o",
-        max_tokens=300,
+    raw = chat_completion(
+        model=OPENAI_MODEL_VISION,
+        max_output_tokens=300,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": [
@@ -476,8 +450,7 @@ def extract_pantry_from_photo(image_bytes: bytes, language: str = "English") -> 
                  "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
             ]},
         ],
-    )
-    raw = (resp.choices[0].message.content or "").strip()
+    ).strip()
     # Defensive cleanup: strip wrapping quotes / fences / leading bullets that
     # the model occasionally adds despite the instruction.
     raw = _strip_fences(raw).strip().strip('"\'')

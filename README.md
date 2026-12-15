@@ -1,15 +1,15 @@
 # KusWise Bot — Bilingual Telegram Nutrition Coach
 
-A bilingual (UA / EN) Telegram bot that logs meals from **photos, text, voice, or barcode** and gives personalized calorie / macro / micronutrient coaching with allergen and chronic-condition awareness. Deployed on **Vercel** (Python serverless) with **Neon Postgres**. Uses **GPT-4o** for vision + text analysis, **Whisper** for voice transcription, and **GPT-4o-mini** for chat.
+A bilingual (UA / EN) Telegram bot that logs meals from **photos, text, voice, or barcode** and gives personalized calorie / macro / micronutrient coaching with allergen and chronic-condition awareness. Deployed on **Vercel** (Python serverless) with **Neon Postgres**. Uses OpenAI **gpt-6-luna** for vision, text analysis and chat, and **gpt-transcribe** for voice (model ids are env vars, see `ARCHITECTURE.md` §14).
 
 ---
 
 ## Features
 
 ### Meal logging
-- 📸 **Photo analysis** — GPT-4o vision estimates portion, calories, macros, glycemic index, and ingredient breakdown. Output in Ukrainian with a light joke.
+- 📸 **Photo analysis** — the vision model estimates portion, calories, macros, glycemic index, and ingredient breakdown. Output in Ukrainian with a light joke.
 - 📝 **Text entry** — free-form: "курка 200г, рис 150г, броколі 100г".
-- 🎙 **Voice messages** — OpenAI Whisper transcribes UA speech (biased toward Ukrainian dish names), then runs the standard analysis pipeline. ~$0.001 per message.
+- 🎙 **Voice messages** — `gpt-transcribe` transcribes speech in the user's bot language (UA gets a Ukrainian dish-name hint), then runs the standard analysis pipeline.
 - 🔄 **Moderation** — after each analysis: ✅ Прийняти / 🔄 Перерахувати / ✏️ Ввести вручну / ❌ Скасувати.
 - 💡 **Glycemic index** shown on every logged meal and in chat/suggestion replies.
 
@@ -22,7 +22,7 @@ A bilingual (UA / EN) Telegram bot that logs meals from **photos, text, voice, o
 - ⭐ **Favorites + Recent re-log** — `/fav` and `/recent` for one-tap meal repeat. Meal type auto-picked by current hour (06–11 breakfast, 11–16 lunch, 16–21 dinner, else snack). 10-min undo.
 - 💧 **Water tracker** — `/water` bar + quick-add buttons (+200 / +250 / +300 / +500 / +750), undo-last, target picker (1.5 / 2.0 / 2.5 / 3.0 L).
 - 📊 **Day & yesterday** — `/today` / `/yesterday` with progress bars, macros, calorie ring, smart end-of-day tips.
-- 🤖 **AI chat** (`/ask`) — answers food/training-nutrition questions with today's intake + profile as context (GPT-4o-mini, 10-turn memory).
+- 🤖 **AI chat** (`/ask`) — answers food/training-nutrition questions with today's intake + profile as context (10-turn memory).
 - 🍽️ **Meal suggestion** (`/suggest_meal`) — AI recipe sized to close the remaining macros/calories for today.
 
 ### Mini App dashboard
@@ -52,7 +52,7 @@ A bilingual (UA / EN) Telegram bot that logs meals from **photos, text, voice, o
 ```
 
 ### Automation (4 Vercel Cron jobs)
-- 🌙 **Daily summary** — `0 20 * * *` UTC. Sends the GPT-4o end-of-day coaching message to every user with `summary_sent=0` + meals today; persists to `daily_recommendations`.
+- 🌙 **Daily summary** — `0 20 * * *` UTC. Sends the AI end-of-day coaching message to every user with `summary_sent=0` + meals today; persists to `daily_recommendations`.
 - 🔄 **Midnight cleanup** — `0 0 * * *` UTC. Prunes `usage_quota` (>7 days), `meal_plans` (>90 days), `menu_ocr_results` (>1 hour); resets `freeze_days_remaining` to 3 on the 1st of each month.
 - ⚖️ **Weekly weight check-in** — `0 6 * * 1` UTC (Monday 06:00). DMs onboarded users a weight-prompt; updates `user_profiles.weekly_checkin_sent_at`.
 - 👋 **Inactivity nudge** — `0 17 * * *` UTC. DMs fully-onboarded, opted-in users (`onboarding_step='done'` AND `nudge_optout=0`) who haven't logged a meal in 24h, with a 7-day cooldown. Auto-opt-out on Telegram 400 / 403 (blocked bot / chat gone). Toggleable from chat via `/quiet`.
@@ -62,7 +62,7 @@ A bilingual (UA / EN) Telegram bot that logs meals from **photos, text, voice, o
 ## Prerequisites
 
 1. **Telegram bot** — create with [@BotFather](https://t.me/BotFather), copy the token.
-2. **OpenAI API key** — [platform.openai.com/api-keys](https://platform.openai.com/api-keys). Needs GPT-4o access (vision + Whisper are on the same key).
+2. **OpenAI API key** — [platform.openai.com/api-keys](https://platform.openai.com/api-keys). Needs access to the models in `OPENAI_MODEL_*` (default `gpt-6-luna`, `gpt-transcribe`).
 3. **Vercel account** — free tier. Neon Postgres is installed from the Vercel Marketplace.
 4. **GitHub account** — for auto-deploy via Vercel's GitHub integration.
 5. **Python 3.11+** locally (only for running `scripts/set_webhook.py`).
@@ -150,10 +150,11 @@ This runs `setWebhook`, `setMyCommands` (UA + EN fallback), and `setChatMenuButt
 Telegram ─▶ POST /api/webhook ──▶ process_update
                 │
                 ├─▶ lib/database.py          ── psycopg ─────▶ Neon Postgres
-                ├─▶ lib/openai_vision.py     ── GPT-4o    ───▶ photo/text analysis
-                ├─▶ lib/openai_voice.py      ── Whisper-1 ───▶ UA voice transcripts
-                ├─▶ lib/openai_chat.py       ── GPT-4o-mini ─▶ /ask replies
-                └─▶ lib/openai_nutrition.py  ── GPT-4o    ───▶ nightly summary, recipes
+                ├─▶ lib/openai_vision.py     ── vision    ───▶ photo/text analysis
+                ├─▶ lib/openai_voice.py      ── transcribe ──▶ voice transcripts
+                ├─▶ lib/openai_chat.py       ── chat      ───▶ /ask replies
+                └─▶ lib/openai_nutrition.py  ── text      ───▶ nightly summary, recipes
+                    (all via lib/openai_client.py; model ids from OPENAI_MODEL_* env)
 
 Vercel Cron ─▶ GET /api/cron_daily_summary         (20:00 UTC daily)
 Vercel Cron ─▶ GET /api/cron_midnight_reset        (00:00 UTC daily)
@@ -230,8 +231,9 @@ kuswise_bot/
 │   ├── initdata.py                    # Telegram WebApp initData HMAC verification
 │   ├── i18n/                          # dict_en.json, dict_uk.json + plural rules
 │   ├── bot_commands.py                # COMMAND_NAMES + per-locale rendering
-│   ├── openai_vision.py               # GPT-4o photo / text / menu OCR
-│   ├── openai_voice.py                # Whisper-1 UA transcription
+│   ├── openai_client.py               # shared OpenAI client + model params
+│   ├── openai_vision.py               # photo / text / menu OCR
+│   ├── openai_voice.py                # voice transcription (gpt-transcribe)
 │   ├── openai_nutrition.py            # daily summaries, recipes, meal plans
 │   ├── openai_chat.py                 # /ask multi-turn with profile + day context
 │   ├── health.py                      # F-1 allergens + conditions registry
@@ -296,7 +298,7 @@ kuswise_bot/
 | Webhook registered but no replies | Check `VERCEL_URL` has no `https://` or trailing slash. Redeploy, re-run `set_webhook.py`. Check Vercel → Logs. |
 | `403` from webhook | `WEBHOOK_SECRET` in Vercel env doesn't match the one used by `set_webhook.py`. |
 | `psycopg` / DB connection error | Confirm `requirements.txt` is at repo root and `DATABASE_URL` is auto-injected by the Neon integration. |
-| Photo/voice analysis times out | Vercel Hobby has a 60 s function cap. Whisper + GPT-4o together are usually ≤ 10 s; rerun. |
+| Photo/voice analysis times out | Vercel Hobby has a 60 s function cap. Transcription + analysis are usually ≤ 10 s with `OPENAI_REASONING_EFFORT=none`; rerun. |
 | Voice rejected as "задовге" | Messages over 2 MB (~60–90 s) are rejected by design. |
 | Cron didn't fire | Crons require a Production deployment. Promote the deploy, or GET the cron URL manually with `Authorization: Bearer $CRON_SECRET`. |
 | Admin panel "Unauthorized" | Send Basic Auth: `curl -u "$ADMIN_USERNAME:$ADMIN_PASSWORD" https://kuswise-bot.vercel.app/api/admin_stats` — or `-H "Authorization: Bearer $ADMIN_PASSWORD"`. Avoid `https://user:pass@host/...` URLs (history/log leaks). |
@@ -323,9 +325,8 @@ kuswise_bot/
 ## Costs (at current scale)
 
 - **OpenAI**
-  - Photo/text meal analysis (GPT-4o): ~$0.005–0.01 each.
-  - Voice transcription (Whisper-1): $0.006/min → ~$0.001 per meal log.
-  - Chat (GPT-4o-mini): ~$0.001 per `/ask`.
+  - Model prices (2026-12): gpt-6-luna $0.10 / $0.50 per 1M input / output tokens; gpt-transcribe $0.0045/min.
+  - Per-action costs on the new models are not measured yet: re-check from the OpenAI usage dashboard after launch.
 - **Vercel Hobby**: free tier covers the current load.
 - **Neon Postgres**: free tier (no data volume concerns at this scale).
 

@@ -1,10 +1,8 @@
 """OpenAI calls for end-of-day summaries and meal suggestions."""
 import json
 
-from openai import OpenAI
-
 from lib.config import (
-    OPENAI_API_KEY,
+    OPENAI_MODEL_TEXT,
     SUMMARY_PROMPT_TEMPLATE,
     RECIPE_PROMPT_TEMPLATE,
     goal_context,
@@ -12,6 +10,7 @@ from lib.config import (
     macro_gram_targets,
     profile_summary_line,
 )
+from lib.openai_client import chat_completion
 
 # Guard appended to every prompt that interpolates user-derived content.
 _PROMPT_INJECTION_GUARD = (
@@ -23,17 +22,6 @@ _PROMPT_INJECTION_GUARD = (
 # Per-meal-description length cap when building the today-intake string so a
 # single attacker-crafted long description can't blow the prompt budget.
 MAX_DESC_CHARS_PER_MEAL = 200
-
-_client = None
-
-
-def _get_client() -> OpenAI:
-    global _client
-    if _client is None:
-        # 45s timeout — see lib/openai_vision.py for the rationale.
-        _client = OpenAI(api_key=OPENAI_API_KEY, timeout=45.0)
-    return _client
-
 
 def _shrink_meal(m: dict) -> dict:
     """Return a copy of `m` with description capped — keeps the model focused
@@ -65,16 +53,15 @@ def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, langu
         fiber=round(totals.get("fiber", 0)),
         sugar=round(totals.get("sugar", 0)),
     ) + _PROMPT_INJECTION_GUARD
-    # max_tokens=300 caps output at ~225 words — comfortable headroom over
+    # A 300-token reply budget caps output at ~225 words — comfortable headroom over
     # the prompt's 80-word hard limit while preventing run-away generations
     # if the model ignores the instruction. Was 1000 (fit a 4-section
     # ~300-word review); cut as part of the 2026-04-30 verbosity reduction.
-    resp = _get_client().chat.completions.create(
-        model="gpt-4o",
-        max_tokens=300,
+    return chat_completion(
+        model=OPENAI_MODEL_TEXT,
+        max_output_tokens=300,
         messages=[{"role": "user", "content": prompt}],
-    )
-    return (resp.choices[0].message.content or "").strip()
+    ).strip()
 
 
 def suggest_meal(
@@ -149,9 +136,8 @@ def suggest_meal(
         prompt += f"\n\n--- HEALTH ---\n{health_addendum.strip()}"
 
     prompt += _PROMPT_INJECTION_GUARD
-    resp = _get_client().chat.completions.create(
-        model="gpt-4o",
-        max_tokens=1000,
+    return chat_completion(
+        model=OPENAI_MODEL_TEXT,
+        max_output_tokens=1000,
         messages=[{"role": "user", "content": prompt}],
-    )
-    return (resp.choices[0].message.content or "").strip()
+    ).strip()

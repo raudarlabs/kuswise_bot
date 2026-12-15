@@ -223,12 +223,12 @@ def _is_allowed(user_id: int | None) -> bool:
 # user costs at most ~$0.50/day in worst-case OpenAI usage. The bot is public
 # (no allowlist), so these caps are the primary defense against cost abuse.
 DAILY_QUOTAS: dict[str, int] = {
-    "meal_analysis": 50,    # photo + text + voice meal logging (GPT-4o vision/text)
-    "voice_transcribe": 30, # Whisper transcription (cheap but bandwidth-heavy)
-    "ask": 50,              # /ask chat (GPT-4.1-mini)
-    "suggest": 20,          # /suggest_meal recipe generator (GPT-4o)
-    "menu_ocr": 5,          # F-9: /menu restaurant menu scan (GPT-4o vision, multi-image)
-    "plan_generate": 3,     # F-10: /plan 3-day meal plan (GPT-4o JSON, ~1800 tokens)
+    "meal_analysis": 50,    # photo + text + voice meal logging (vision/text model)
+    "voice_transcribe": 30, # voice transcription (cheap but bandwidth-heavy)
+    "ask": 50,              # /ask chat
+    "suggest": 20,          # /suggest_meal recipe generator
+    "menu_ocr": 5,          # F-9: /menu restaurant menu scan (vision, multi-image)
+    "plan_generate": 3,     # F-10: /plan 3-day meal plan (JSON, ~1800 tokens)
 }
 
 def _enforce_quota(conn, chat_id: int, user_id: int, action: str) -> bool:
@@ -1624,7 +1624,7 @@ def handle_health_input(conn, chat_id: int, user_id: int, text: str, kind: str) 
 # ---------- Photo / text entry ----------
 
 # Hard cap on photo size before we pay to download the file from Telegram and
-# ship it to GPT-4o vision. The largest entry in `photo[]` is the highest-
+# ship it to the vision model. The largest entry in `photo[]` is the highest-
 # resolution version Telegram is willing to surface.
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
@@ -1654,7 +1654,7 @@ def handle_text_entry(conn, message: dict, text: str) -> None:
     send_message(chat_id, _t("prompts.text_meal_type", profile), reply_markup=meal_type_keyboard(locale=i18n_mod.locale_of(profile)))
 
 
-# ---------- Voice entry (Whisper) ----------
+# ---------- Voice entry (transcription) ----------
 
 def handle_voice(conn, message: dict) -> None:
     chat_id = message["chat"]["id"]
@@ -1666,7 +1666,7 @@ def handle_voice(conn, message: dict) -> None:
     if not file_id:
         return
 
-    # Hard cap ~2 MB (≈60–90 s OGG/Opus) to keep Whisper + analysis under Vercel timeout.
+    # Hard cap ~2 MB (≈60–90 s OGG/Opus) to keep transcription + analysis under Vercel timeout.
     if file_size > 2 * 1024 * 1024:
         send_message(chat_id, _t("voice.too_long", profile))
         return
@@ -1684,9 +1684,9 @@ def handle_voice(conn, message: dict) -> None:
         return
 
     try:
-        transcript = transcribe_voice(audio_bytes)
+        transcript = transcribe_voice(audio_bytes, locale=i18n_mod.locale_of(profile))
     except Exception as e:
-        print("whisper error:", e, flush=True)
+        print("transcription error:", e, flush=True)
         send_message(chat_id, _t("voice.error", profile))
         return
 
@@ -1698,7 +1698,7 @@ def handle_voice(conn, message: dict) -> None:
     send_message(chat_id, _t("voice.transcript", profile, text=safe))
 
     # Re-fetch profile in case state changed during the (potentially
-    # seconds-long) Whisper call.
+    # seconds-long) transcription call.
     fresh_profile = get_profile(conn, user_id) or profile
 
     # Meal-edit correction by voice: if the user tapped ✏️ Modify (after

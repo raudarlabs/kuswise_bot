@@ -1,18 +1,17 @@
 """OpenAI call for /ask chat mode — free-form Q&A with memory + today's intake context."""
 import base64
 
-from openai import OpenAI
-
 from lib.config import (
     CHAT_SYSTEM_PROMPT,
-    OPENAI_API_KEY,
+    OPENAI_MODEL_CHAT,
+    OPENAI_MODEL_VISION,
     goal_context,
     language_for_locale,
     macro_gram_targets,
     profile_summary_line,
 )
+from lib.openai_client import chat_completion
 
-_CHAT_MODEL = "gpt-4.1-mini"
 _MAX_TOKENS = 800
 
 # Cap how much user/assistant text we ship to the model on each /ask turn.
@@ -46,19 +45,6 @@ def _trim_history(history: list[dict], max_total_chars: int) -> list[dict]:
         used += len(content)
     out.reverse()
     return out
-
-
-_client = None
-
-
-def _get_client() -> OpenAI:
-    global _client
-    if _client is None:
-        # 45s timeout — see lib/openai_vision.py for the rationale.
-        # Telegram's webhook timeout is ~60s, so we need to fail
-        # fast under it; OpenAI SDK default is 600s.
-        _client = OpenAI(api_key=OPENAI_API_KEY, timeout=45.0)
-    return _client
 
 
 def _render_today_intake(today_meals: list[dict]) -> str:
@@ -116,15 +102,12 @@ def ask_chat(
     messages.extend(trimmed_history)
     messages.append({"role": "user", "content": safe_question})
 
-    resp = _get_client().chat.completions.create(
-        model=_CHAT_MODEL,
-        max_tokens=_MAX_TOKENS,
+    return chat_completion(
+        model=OPENAI_MODEL_CHAT,
+        max_output_tokens=_MAX_TOKENS,
         messages=messages,
-    )
-    return (resp.choices[0].message.content or "").strip()
+    ).strip()
 
-
-_VISION_MODEL = "gpt-4o"
 
 
 def ask_chat_with_photo(
@@ -188,9 +171,8 @@ def ask_chat_with_photo(
     messages.extend(trimmed_history)
     messages.append(user_message)
 
-    resp = _get_client().chat.completions.create(
-        model=_VISION_MODEL,
-        max_tokens=_MAX_TOKENS,
+    return chat_completion(
+        model=OPENAI_MODEL_VISION,
+        max_output_tokens=_MAX_TOKENS,
         messages=messages,
-    )
-    return (resp.choices[0].message.content or "").strip()
+    ).strip()

@@ -65,10 +65,18 @@ them as invariants, not suggestions.
   `errors.pending_expired` ("10 minutes passed"). The current order in
   `api/webhook.py::do_POST` is: auth → read body → `_respond_ok()` →
   `wfile.flush()` → `process_update`. Don't move it.
-- **All OpenAI clients construct with `timeout=45.0`.** SDK default is
-  600s. A hung call would otherwise cascade into the Telegram-retry
-  bug above. Applies to `lib/openai_vision.py`, `lib/openai_chat.py`,
-  `lib/openai_nutrition.py`, `lib/openai_voice.py`.
+- **All OpenAI calls go through `lib/openai_client.py`.** It owns the one
+  client (`timeout=OPENAI_TIMEOUT_S` = 45 s, `max_retries=1`; SDK defaults
+  are 600 s and 2 retries) and the model-specific parameters
+  (`max_completion_tokens`, `reasoning_effort`). No other module may call
+  `OpenAI(...)` or hardcode a model id: model ids live in `lib/config.py`
+  as `OPENAI_MODEL_*` env vars. Both rules are enforced by tests
+  (`test_openai_clients_have_bounded_timeout`,
+  `test_no_hardcoded_openai_model_ids`). Since 2026-12 the defaults are
+  `gpt-6-luna` + `gpt-transcribe` (gpt-4o / gpt-4.1-mini shut down
+  2027-01-14, whisper-1 2027-02-26). `gpt-6-luna` is a reasoning model:
+  `max_completion_tokens` also covers hidden reasoning tokens, so keep
+  `OPENAI_REASONING_EFFORT=none` unless you raise the headroom.
 - **Telegram 400/403 → stamp `blocked_at` and skip.** Use the
   `_send_with_autoblock` / `_send_with_autoptout` pattern. Never raise
   on a Telegram refusal — it's an expected user signal, not an error.

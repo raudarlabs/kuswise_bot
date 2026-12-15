@@ -1,6 +1,6 @@
 """3-day meal plan generation (F-10).
 
-Calls GPT-4o in JSON mode to produce a structured plan with breakfast /
+Calls the text model in JSON mode to produce a structured plan with breakfast /
 lunch / dinner / snack for each of three days. Each slot is a dict with a
 dish name, short recipe, and macros — designed so the user can tap "Log
 this" and have the meal flow into ``save_meal`` unchanged.
@@ -14,11 +14,9 @@ Public surface:
 from __future__ import annotations
 
 import json
-from typing import Optional
 
-from openai import OpenAI
-
-from lib.config import OPENAI_API_KEY
+from lib.config import OPENAI_MODEL_TEXT
+from lib.openai_client import chat_completion
 
 
 # Canonical order — used by both prompt + UI rendering. Keys match the
@@ -117,16 +115,6 @@ def _user_message(
     )
 
 
-_client: Optional[OpenAI] = None
-
-
-def _get_client() -> OpenAI:
-    global _client
-    if _client is None:
-        _client = OpenAI(api_key=OPENAI_API_KEY)
-    return _client
-
-
 def generate_meal_plan(
     *,
     cal_target: int,
@@ -139,7 +127,7 @@ def generate_meal_plan(
     health_addendum: str = "",
     language:   str = "English",
 ) -> dict:
-    """Call GPT-4o JSON mode and return a normalized plan dict.
+    """Call the text model in JSON mode and return a normalized plan dict.
 
     Returns ``{"days": [...], "notes": "..."}``. Raises on parse / API
     failure — caller should catch + show a user-friendly error.
@@ -150,16 +138,15 @@ def generate_meal_plan(
         remaining=remaining, goal=goal,
         pantry=pantry, health_addendum=health_addendum,
     )
-    resp = _get_client().chat.completions.create(
-        model="gpt-4o",
-        max_tokens=1800,
+    raw = chat_completion(
+        model=OPENAI_MODEL_TEXT,
+        max_output_tokens=1800,
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": _build_system_prompt(language=language)},
             {"role": "user",   "content": user_msg},
         ],
-    )
-    raw = resp.choices[0].message.content or "{}"
+    ) or "{}"
     return normalize_plan(json.loads(raw))
 
 
