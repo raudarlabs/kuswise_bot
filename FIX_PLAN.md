@@ -31,7 +31,7 @@
 ## Этап 1 — стабилизация
 
 ### Падения и зависания
-- [ ] **S** 1.1 Опечатка `MENU__t` роняет кнопку устаревшего меню — [webhook.py:2485](api/webhook.py:2485) → `_t(...)`.
+- [x] **S** 1.1 *(сделано в фундаменте 2.0, теперь в `lib/handlers/menu.py`; ловит `ruff` F821 в CI)* Опечатка `MENU__t` роняет кнопку устаревшего меню — [webhook.py:2485](api/webhook.py:2485) → `_t(...)`.
 - [x] **S** 1.2 *(сделано вместе с этапом 0: все клиенты заменены общим)* У клиента `/plan` нет таймаута (по умолчанию 600 с) — [mealplan.py:126](lib/mealplan.py:126) → `timeout=45.0`.
 - [ ] **S** 1.3 `timeout=45` не ограничивает 45 секундами: SDK по умолчанию делает 2 повтора — [openai_vision.py:129](lib/openai_vision.py:129), [openai_chat.py:60](lib/openai_chat.py:60), [openai_nutrition.py:34](lib/openai_nutrition.py:34), [openai_voice.py:14](lib/openai_voice.py:14) → `max_retries=0` (или 1) и общий дедлайн на обработку. *Частично: `max_retries=1` в общем клиенте; общего дедлайна на обработку апдейта ещё нет.*
 - [ ] **S** 1.4 `int()` от `callback_data` без `try` — [webhook.py:3030](api/webhook.py:3030), [webhook.py:3048](api/webhook.py:3048), [webhook.py:2477](api/webhook.py:2477) → общий безопасный разбор id.

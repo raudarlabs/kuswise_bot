@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from openai import OpenAI
 
+from lib import hooks
 from lib.config import (
     OPENAI_API_KEY,
     OPENAI_MAX_RETRIES,
@@ -64,6 +65,13 @@ def _completion_budget(visible_tokens: int) -> int:
     return visible_tokens
 
 
+def guard(model: str, kind: str) -> None:
+    """Run the ``openai.before_call`` hooks (e.g. the global spend cap from
+    workstream C). A hook raises to block the call. ``kind`` is ``chat`` or
+    ``transcribe``."""
+    hooks.run_guards("openai.before_call", model=model, kind=kind)
+
+
 def chat_completion(
     *,
     model: str,
@@ -85,5 +93,6 @@ def chat_completion(
         kwargs["reasoning_effort"] = OPENAI_REASONING_EFFORT
     if response_format is not None:
         kwargs["response_format"] = response_format
+    guard(model, "chat")
     resp = get_client().chat.completions.create(**kwargs)
     return resp.choices[0].message.content or ""

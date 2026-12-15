@@ -153,3 +153,70 @@ def test_apply_all_runs_in_id_order(monkeypatch):
     monkeypatch.setattr(migrations, "discover", lambda: [(100, "m100_a"), (120, "m120_b")])
     migrations.apply_all(object())
     assert calls == ["m100_a", "m120_b"]
+
+
+# ---------- extension points ----------
+
+from lib import hooks  # noqa: E402
+
+
+@pytest.fixture
+def clean_hooks():
+    hooks._reset_for_tests()
+    yield
+    hooks._reset_for_tests()
+
+
+def test_hook_points_documented_in_module_docstring():
+    for point in hooks.POINTS:
+        assert f"``{point}``" in hooks.__doc__, f"{point} missing from the hooks table"
+
+
+def test_hooks_unknown_point_raises(clean_hooks):
+    with pytest.raises(KeyError):
+        hooks.register("no.such.point", lambda: None)
+
+
+def test_hooks_collect_isolates_failures(clean_hooks):
+    hooks.register("meal_card.extra_rows", lambda meal, profile: [["a"]])
+    hooks.register("meal_card.extra_rows", lambda meal, profile: 1 / 0)
+    hooks.register("meal_card.extra_rows", lambda meal, profile: None)
+    assert hooks.collect("meal_card.extra_rows", {}, {}) == [[["a"]]]
+
+
+def test_hooks_first_true_stops_at_first_handler(clean_hooks):
+    seen = []
+    hooks.register("photo.route", lambda ctx: seen.append(1) or False)
+    hooks.register("photo.route", lambda ctx: seen.append(2) or True)
+    hooks.register("photo.route", lambda ctx: seen.append(3) or True)
+    assert hooks.first_true("photo.route", {}) is True
+    assert seen == [1, 2]
+
+
+def test_openai_guard_blocks_chat_completion(clean_hooks, monkeypatch):
+    from lib import openai_client
+
+    class Blocked(Exception):
+        pass
+
+    def cap(model, kind):
+        raise Blocked(kind)
+
+    hooks.register("openai.before_call", cap)
+    called = []
+    monkeypatch.setattr(openai_client, "get_client", lambda: called.append(1))
+    with pytest.raises(Blocked):
+        openai_client.chat_completion(model="m", messages=[], max_output_tokens=10)
+    assert called == []
+
+
+def test_openai_guard_blocks_transcription(clean_hooks, monkeypatch):
+    from lib import openai_voice
+
+    def cap(model, kind):
+        raise RuntimeError(kind)
+
+    hooks.register("openai.before_call", cap)
+    monkeypatch.setattr(openai_voice, "get_client", lambda: pytest.fail("client must not be used"))
+    with pytest.raises(RuntimeError, match="transcribe"):
+        openai_voice.transcribe_voice(b"x")

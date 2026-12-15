@@ -306,7 +306,7 @@ def handle_menu_callback(conn, cb: dict, profile: dict) -> None:
     dishes = get_menu_ocr_result(conn, user_id) or []
     if not dishes or idx < 0 or idx >= len(dishes):
         answer_callback_query(cb_id)
-        send_message(chat_id, MENU__t("errors.pending_expired", profile))
+        send_message(chat_id, _t("errors.pending_expired", profile))
         return
 
     chosen = dishes[idx]

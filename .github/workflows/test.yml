@@ -15,4 +15,6 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: ruff check api lib
+      - run: bash scripts/check_i18n.sh
       - run: pytest -v tests/

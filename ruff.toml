@@ -1,0 +1,10 @@
+# Minimal lint gate for 2.0 parallel work (WORKSTREAMS.md): catch names that
+# do not exist (the class of bug behind FIX_PLAN 1.1) and redefinitions.
+# Widen the rule set deliberately, one rule at a time, with the fixes.
+target-version = "py311"
+extend-exclude = [".venv", "scripts"]
+
+[lint]
+select = ["F821", "F811", "F823"]
+# "# noqa: i18n" marks Cyrillic lines for scripts/check_i18n.sh, not ruff.
+external = ["i18n"]

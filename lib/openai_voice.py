@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from lib.config import OPENAI_MODEL_TRANSCRIBE
-from lib.openai_client import get_client
+from lib.openai_client import get_client, guard
 
 
 # Short UA-dish hint biases the transcriber toward common Ukrainian food
@@ -35,6 +35,7 @@ def _transcription_kwargs(model: str, locale: str) -> dict:
 
 def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", locale: str = "uk") -> str:
     """Transcribe Telegram OGG/Opus voice bytes in the user's language."""
+    guard(OPENAI_MODEL_TRANSCRIBE, "transcribe")
     resp = get_client().audio.transcriptions.create(
         model=OPENAI_MODEL_TRANSCRIBE,
         file=(filename, audio_bytes, "audio/ogg"),
