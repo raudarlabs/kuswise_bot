@@ -259,6 +259,13 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         if _payments.handle_command(conn, message, cmd, profile):
             return
 
+    # stream H: /memory "what I know about you"; False while the `memory`
+    # flag is off, so the command stays "unknown".
+    if cmd == "/memory":
+        from lib.handlers.ask import handle_memory_command
+        if handle_memory_command(conn, message, args, profile):
+            return
+
     if cmd == "/help":
         send_message(chat_id, help_message(i18n_mod.locale_of(profile)), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
