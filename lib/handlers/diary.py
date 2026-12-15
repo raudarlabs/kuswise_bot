@@ -49,6 +49,7 @@ from lib.database import (
     get_profile,
     profile_is_complete,
     recalc_daily_log,
+    safe_rollback,
     save_meal,
     set_awaiting_input,
     update_profile,
@@ -647,6 +648,16 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
     if not diary.is_food(analysis):
         draft.finish(_t("diary_e.not_food", locale))
         return None
+    # Stream K (N16): a known Ukrainian dish gets the recipe-calculated
+    # numbers of its variant (flag `image_router`; None = keep the model's).
+    try:
+        from lib import dishes
+        ref = dishes.apply_reference(analysis, conn, user_id)
+        if ref:
+            analysis = ref
+    except Exception as exc:
+        safe_rollback(conn)
+        error("dish_reference_failed", exc=exc, user_id=user_id)
 
     now = _now_utc()
     clock_type = diary.meal_type_for_hour(diary.local_dt(profile, now).hour)
@@ -670,6 +681,10 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
 
     _load_providers(CARD_PROVIDERS, user_id)
     meal = diary.get_meal(conn, meal_id, user_id) or {"id": meal_id, "user_id": user_id}
+    # What the dish-variant buttons (stream K) need without another lookup.
+    for key in ("_dish", "estimated_portion"):
+        if analysis.get(key) is not None and key not in meal:
+            meal[key] = analysis[key]
     resp = draft.finish(card_text(conn, meal, profile, asks, tip_key, locale),
                         reply_markup=card_markup(meal, profile, asks, locale))
     _remember_card(conn, meal_id, user_id, resp)
