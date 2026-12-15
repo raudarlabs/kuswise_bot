@@ -1,0 +1,274 @@
+{
+ "_meta": {
+  "version": 1,
+  "updated": "2026-12-16",
+  "description_uk": "Сезонні поради на кожен місяць (що в сезоні в Україні і що м'яко додати) та гайди «як пережити святковий стіл». Тон: м'який, без заборон і без медичних обіцянок.",
+  "description_en": "One seasonal tip per month (what is in season in Ukraine and a gentle 'add this' idea) plus holiday-table guides. Tone: gentle, no prohibitions, no medical promises.",
+  "style_rules": [
+   "Suggest adding, not removing.",
+   "No words like 'зрив', 'не можна', 'шкідлива їжа', 'cheat', 'forbidden', 'bad food'.",
+   "No medical or weight-loss promises."
+  ],
+  "season_note": "In-season lists describe the Ukrainian harvest and storage season; imported items are marked as such."
+ },
+ "months": [
+  {
+   "month": 1,
+   "in_season": {
+    "uk": ["квашена капуста", "буряк", "морква", "яблука зимових сортів", "гарбуз", "сушені гриби", "волоські горіхи", "цитрусові (імпорт)"],
+    "en": ["sauerkraut", "beetroot", "carrots", "winter apples", "pumpkin", "dried mushrooms", "walnuts", "citrus (imported)"]
+   },
+   "tip": {
+    "uk": "Січень — місяць запасів. Спробуйте додати до обіду кілька ложок квашеної капусти: легка кислинка, хрумкість і трохи клітковини до звичної тарілки.",
+    "en": "January runs on the pantry. Try adding a few spoonfuls of sauerkraut to lunch: a little tang, some crunch and a bit of fibre alongside your usual plate."
+   }
+  },
+  {
+   "month": 2,
+   "in_season": {
+    "uk": ["буряк", "морква", "капуста", "цибуля", "часник", "заморожені ягоди", "мікрозелень з підвіконня", "сухофрукти"],
+    "en": ["beetroot", "carrots", "cabbage", "onions", "garlic", "frozen berries", "windowsill microgreens", "dried fruit"]
+   },
+   "tip": {
+    "uk": "Свіжих ягід зараз мало, зате заморожені — майже як влітку. Жменя вишні чи смородини у вівсянку або сирник зробить сніданок яскравішим.",
+    "en": "Fresh berries are scarce, but frozen ones are nearly as good as summer. A handful of sour cherries or blackcurrants in oatmeal or with syrnyky brightens breakfast."
+   }
+  },
+  {
+   "month": 3,
+   "in_season": {
+    "uk": ["зелена цибуля", "тепличний шпинат", "редиска (тепличні)", "буряк", "морква", "капуста", "мікрозелень"],
+    "en": ["green onions", "greenhouse spinach", "greenhouse radishes", "beetroot", "carrots", "cabbage", "microgreens"]
+   },
+   "tip": {
+    "uk": "З'являється перша зелень. Спробуйте правило «жменя зелені до тарілки»: зелена цибуля в картоплю, кріп у суп, шпинат у яєчню.",
+    "en": "The first greens are arriving. Try a 'handful of greens per plate' habit: green onions on potatoes, dill in soup, spinach in scrambled eggs."
+   }
+  },
+  {
+   "month": 4,
+   "in_season": {
+    "uk": ["щавель", "черемша", "редиска", "зелена цибуля", "молода кропива", "шпинат", "рання спаржа (кінець місяця)"],
+    "en": ["sorrel", "wild garlic (ramsons)", "radishes", "green onions", "young nettles", "spinach", "early asparagus (late April)"]
+   },
+   "tip": {
+    "uk": "Час зеленого борщу! Щавель дає приємну кислинку, а з яйцем і ложкою сметани виходить ситний і легкий обід.",
+    "en": "Green borscht season! Sorrel gives a pleasant tang, and with an egg and a spoon of sour cream it makes a filling yet light lunch."
+   }
+  },
+  {
+   "month": 5,
+   "in_season": {
+    "uk": ["молода капуста", "редиска", "ранні огірки", "спаржа", "щавель", "шпинат", "зелень", "полуниця (кінець місяця)"],
+    "en": ["young cabbage", "radishes", "early cucumbers", "asparagus", "sorrel", "spinach", "fresh herbs", "strawberries (late May)"]
+   },
+   "tip": {
+    "uk": "Молода капуста ніжна й соковита. Салат з капусти, огірка і кропу з ложкою олії — простий спосіб додати свіжих овочів до будь-якої страви.",
+    "en": "Young cabbage is tender and juicy. A salad of cabbage, cucumber and dill with a spoon of oil is an easy way to add fresh vegetables to any meal."
+   }
+  },
+  {
+   "month": 6,
+   "in_season": {
+    "uk": ["полуниця", "черешня", "суниці", "молода картопля", "кабачки", "огірки", "зелений горошок", "кріп"],
+    "en": ["strawberries", "sweet cherries", "wild strawberries", "new potatoes", "zucchini", "cucumbers", "green peas", "dill"]
+   },
+   "tip": {
+    "uk": "Ягідний сезон у розпалі. Додайте свіжу полуницю до сирників чи сиру — смачно, яскраво і природно солодко.",
+    "en": "Berry season is in full swing. Add fresh strawberries to syrnyky or cottage cheese: tasty, colourful and naturally sweet."
+   }
+  },
+  {
+   "month": 7,
+   "in_season": {
+    "uk": ["вишня", "абрикоси", "малина", "смородина", "лохина", "помідори", "кабачки", "баклажани", "кукурудза"],
+    "en": ["sour cherries", "apricots", "raspberries", "currants", "blueberries", "tomatoes", "zucchini", "eggplant", "sweet corn"]
+   },
+   "tip": {
+    "uk": "У спеку добре заходить холодник на кефірі з огірком, буряком і зеленню. Освіжає, а заодно додає овочів і трохи білка.",
+    "en": "In the heat, a cold kefir soup (kholodnyk) with cucumber, beetroot and herbs hits the spot. Refreshing, with extra vegetables and a little protein."
+   }
+  },
+  {
+   "month": 8,
+   "in_season": {
+    "uk": ["кавуни", "дині", "помідори", "солодкий перець", "баклажани", "сливи", "персики", "груші", "кукурудза"],
+    "en": ["watermelons", "melons", "tomatoes", "bell peppers", "eggplant", "plums", "peaches", "pears", "sweet corn"]
+   },
+   "tip": {
+    "uk": "Найбільше овочів за рік. Коли розпалюєте мангал, покладіть поруч з м'ясом перець, баклажани й кабачки — вийде готовий гарнір.",
+    "en": "Peak vegetable month. When you light the grill, add peppers, eggplant and zucchini next to the meat: an instant side dish."
+   }
+  },
+  {
+   "month": 9,
+   "in_season": {
+    "uk": ["яблука", "груші", "виноград", "сливи", "гарбуз", "гриби", "буряк", "морква", "капуста"],
+    "en": ["apples", "pears", "grapes", "plums", "pumpkin", "mushrooms", "beetroot", "carrots", "cabbage"]
+   },
+   "tip": {
+    "uk": "Гарбуз повертається. Запечіть шматочки з ложкою олії та дрібкою кориці — вийде і гарнір, і перекус, і додаток до каші.",
+    "en": "Pumpkin is back. Roast chunks with a spoon of oil and a pinch of cinnamon: a side dish, a snack and a porridge topping in one."
+   }
+  },
+  {
+   "month": 10,
+   "in_season": {
+    "uk": ["гарбуз", "яблука", "айва", "журавлина", "волоські горіхи", "капуста", "буряк", "хурма (імпорт, з кінця місяця)"],
+    "en": ["pumpkin", "apples", "quince", "cranberries", "walnuts", "cabbage", "beetroot", "persimmon (imported, late October)"]
+   },
+   "tip": {
+    "uk": "Холоднішає — хочеться теплого. Пшоняна каша з гарбузом чи суп-пюре з гарбуза зігріють і додадуть овочів до сніданку або вечері.",
+    "en": "As it gets colder, warm food feels right. Millet porridge with pumpkin or a pumpkin soup warms you up and adds vegetables to breakfast or dinner."
+   }
+  },
+  {
+   "month": 11,
+   "in_season": {
+    "uk": ["квашена капуста (новий урожай)", "журавлина", "калина", "айва", "буряк", "морква", "горіхи", "хурма (імпорт)"],
+    "en": ["fresh-batch sauerkraut", "cranberries", "viburnum berries", "quince", "beetroot", "carrots", "nuts", "persimmon (imported)"]
+   },
+   "tip": {
+    "uk": "Сезон квашення і ягідних морсів. Теплий морс із журавлини чи калини — приємна альтернатива солодким напоям; солодкість легко регулювати самому.",
+    "en": "Season for fermenting and berry drinks. A warm cranberry or viburnum mors is a pleasant alternative to sugary drinks, and you control the sweetness."
+   }
+  },
+  {
+   "month": 12,
+   "in_season": {
+    "uk": ["цитрусові (імпорт)", "хурма", "гранати", "квашені овочі", "буряк", "морква", "сухофрукти", "горіхи", "мак"],
+    "en": ["citrus (imported)", "persimmon", "pomegranates", "fermented vegetables", "beetroot", "carrots", "dried fruit", "nuts", "poppy seeds"]
+   },
+   "tip": {
+    "uk": "Передсвятковий місяць. Вінегрет — гарна закуска на кожен день: буряк, квашена капуста і огірки дають колір, смак і клітковину, а готується він заздалегідь.",
+    "en": "The run-up to the holidays. Vinehret is a great everyday starter: beetroot, sauerkraut and pickles bring colour, flavour and fibre, and it can be made ahead."
+   }
+  }
+ ],
+ "holidays": [
+  {
+   "id": "sviatvechir_rizdvo",
+   "name": {"uk": "Святвечір і Різдво", "en": "Christmas Eve and Christmas"},
+   "date": {"rule": "fixed", "month": 12, "day": 24, "note_uk": "Святвечір 24 грудня, Різдво 25 грудня (новоюліанський календар, з 2023 року).", "note_en": "Christmas Eve on December 24, Christmas on December 25 (Revised Julian calendar, since 2023)."},
+   "guide": {
+    "uk": {
+     "title": "Як пережити святковий стіл: Святвечір і Різдво",
+     "intro": "Дванадцять страв — це про традицію і родину, а не про те, щоб спробувати все у великих порціях. Ось кілька м'яких ідей, щоб насолодитися вечором і добре почуватися вранці.",
+     "tips": [
+      "Покуштуйте кожну страву потроху — ложка куті, кілька вареників, трохи вінегрету. Так вийде відчути всі смаки традиції.",
+      "Пісні страви Святвечора здебільшого овочеві: борщ, вінегрет, квасоля, гриби. Почніть з них — вони ситні й легкі.",
+      "Кутя з маком, медом і горіхами досить калорійна, тому одна-дві ложки — саме те, щоб відчути смак свята.",
+      "Узвар — смачний напій до вечері; між келихами добре пити й звичайну воду.",
+      "Наступного дня просто поверніться до свого звичного ритму: прогулянка і звичайний сніданок допоможуть почуватися бадьоро."
+     ],
+     "closing": "Свята — це час для близьких. Записуйте, якщо хочеться, але головне — радість від вечора."
+    },
+    "en": {
+     "title": "Enjoying the holiday table: Christmas Eve and Christmas",
+     "intro": "The twelve dishes are about tradition and family, not about trying everything in big portions. A few gentle ideas to enjoy the evening and feel good the next morning.",
+     "tips": [
+      "Taste each dish a little at a time: a spoon of kutia, a few varenyky, some vinehret. That way you get every flavour of the tradition.",
+      "Christmas Eve dishes are mostly vegetable-based: borscht, vinehret, beans, mushrooms. Start with those; they are filling and light.",
+      "Kutia with poppy seeds, honey and walnuts is quite energy-dense, so one or two spoons are just right to taste the holiday.",
+      "Uzvar is a lovely drink with dinner; plain water between glasses is nice too.",
+      "The next day, simply return to your usual rhythm: a walk and your regular breakfast help you feel fresh."
+     ],
+     "closing": "The holidays are for the people you love. Log your meals if you like, but the joy of the evening comes first."
+    }
+   }
+  },
+  {
+   "id": "novyi_rik",
+   "name": {"uk": "Новий рік", "en": "New Year's Eve"},
+   "date": {"rule": "fixed", "month": 12, "day": 31, "note_uk": "Святкова вечеря 31 грудня.", "note_en": "Holiday dinner on December 31."},
+   "guide": {
+    "uk": {
+     "title": "Як пережити святковий стіл: Новий рік",
+     "intro": "Новорічна ніч довга, а стіл зазвичай щедрий. Кілька ідей, як насолодитися святом і зустріти перший ранок року з гарним самопочуттям.",
+     "tips": [
+      "Не пропускайте обід 31 грудня: якщо прийти до столу дуже голодним, складніше відчути, коли вже досить.",
+      "Покладіть на тарілку спершу овочі, нарізку чи вінегрет, а потім — олів'є, шубу чи гарячу страву. Тарілка буде різноманітною і ситною.",
+      "Салати з майонезом смачні й поживні; кілька ложок кожного — гарний спосіб покуштувати все.",
+      "Між тостами чергуйте ігристе з водою чи мінералкою — так легше вранці.",
+      "Танці, прогулянка до ялинки чи феєрверку — чудовий привід порухатися між стравами."
+     ],
+     "closing": "Перший день року — чудовий час повернутися до звичного режиму без жодного поспіху."
+    },
+    "en": {
+     "title": "Enjoying the holiday table: New Year's Eve",
+     "intro": "New Year's night is long and the table is usually generous. A few ideas to enjoy the celebration and greet the first morning of the year feeling good.",
+     "tips": [
+      "Have lunch on December 31: arriving at the table very hungry makes it harder to notice when you've had enough.",
+      "Fill your plate with vegetables, cold cuts or vinehret first, then add olivier, shuba or a hot dish. The plate ends up varied and satisfying.",
+      "Mayonnaise salads are tasty and filling; a few spoons of each is a nice way to try everything.",
+      "Alternate sparkling wine with water or mineral water between toasts; mornings feel easier.",
+      "Dancing or a walk to the Christmas tree or fireworks is a great reason to move between courses."
+     ],
+     "closing": "The first day of the year is a good time to ease back into your usual routine, no rush at all."
+    }
+   }
+  },
+  {
+   "id": "velykden",
+   "name": {"uk": "Великдень", "en": "Easter"},
+   "date": {"rule": "movable", "note_uk": "Рухома дата. Великдень 2027 — ймовірно 2 травня (за православною пасхалією); дату підтверджує потік П у PLATFORM_CHECKS.md.", "note_en": "Movable date. Easter 2027 is expected on May 2 (Orthodox paschalion); stream P confirms the date in PLATFORM_CHECKS.md.", "confirmed": false},
+   "guide": {
+    "uk": {
+     "title": "Як пережити святковий стіл: Великдень",
+     "intro": "Великодній кошик — паска, крашанки, ковбаса, сало, хрін. Після посту хочеться всього й одразу, тож кілька м'яких ідей допоможуть почуватися добре.",
+     "tips": [
+      "Почніть зі звичного сніданку на кшталт крашанки з овочами чи зеленню, а паску додайте до чаю — так смак свята буде, а насичення прийде поступово.",
+      "Скибочка паски (близько 100 г) — це приблизно як солодка булочка; одна-дві скибочки за день — гарна міра, щоб насолодитися.",
+      "Яйця — гарне джерело білка. Додайте до них редиску, зелену цибулю чи свіжий салат: весною зелень уже є.",
+      "Після посту м'ясо й сало варто вводити поступово, невеликими порціями — шлунку так комфортніше.",
+      "Великодня прогулянка після сніданку — гарна традиція, яку легко додати до свята."
+     ],
+     "closing": "Свято — це про світлий настрій. Насолоджуйтеся кожним смаком."
+    },
+    "en": {
+     "title": "Enjoying the holiday table: Easter",
+     "intro": "The Easter basket holds paska, dyed eggs, sausage, salo and horseradish. After Lent it's tempting to have everything at once, so a few gentle ideas can help you feel good.",
+     "tips": [
+      "Start with a familiar breakfast, such as an egg with vegetables or greens, and enjoy paska with tea. You get the taste of the holiday and feel full gradually.",
+      "A slice of paska (about 100 g) is roughly like a sweet bun; one or two slices a day is a comfortable way to enjoy it.",
+      "Eggs are a good source of protein. Pair them with radishes, green onions or a fresh salad: spring greens are already here.",
+      "After Lent, reintroduce meat and salo gradually and in small portions; it is more comfortable for the stomach.",
+      "An Easter walk after breakfast is a nice tradition that's easy to add to the day."
+     ],
+     "closing": "The holiday is about a bright mood. Enjoy every flavour."
+    }
+   }
+  },
+  {
+   "id": "den_narodzhennia_zastillia",
+   "name": {"uk": "День народження і застілля", "en": "Birthdays and big family dinners"},
+   "date": {"rule": "any", "note_uk": "Будь-яка дата: день народження, весілля, хрестини, ювілей.", "note_en": "Any date: birthday, wedding, christening, anniversary."},
+   "guide": {
+    "uk": {
+     "title": "Як пережити святковий стіл: день народження і застілля",
+     "intro": "Застілля в Україні — це довго, смачно і щедро. Ось кілька ідей, як отримати задоволення від свята і не відчувати важкості.",
+     "tips": [
+      "Перший раунд — на огляд: покладіть потроху того, що найбільше хочеться, а по добавку поверніться пізніше, якщо захочеться.",
+      "Шукайте на столі овочі, соління й салати без майонезу — вони гарно доповнюють м'ясні страви і шашлик.",
+      "Торт — частина свята. Шматочок разом з усіма і з чаєм — чудовий спосіб розділити момент з іменинником.",
+      "Пийте воду протягом вечора, особливо якщо на столі є алкоголь чи солоні закуски.",
+      "Розмови, танці, ігри з дітьми — свято не лише за столом, тож між стравами можна встати й порухатися."
+     ],
+     "closing": "Один святковий вечір — це просто гарний вечір. Наступного дня можна спокійно продовжувати свій звичний ритм."
+    },
+    "en": {
+     "title": "Enjoying the holiday table: birthdays and big family dinners",
+     "intro": "A Ukrainian family feast is long, delicious and generous. A few ideas to enjoy the celebration without feeling heavy.",
+     "tips": [
+      "Treat the first round as a preview: take a little of what you want most, and come back for seconds later if you feel like it.",
+      "Look for vegetables, pickles and salads without mayonnaise; they pair nicely with meat dishes and shashlyk.",
+      "Cake is part of the celebration. A slice together with everyone, with a cup of tea, is a lovely way to share the moment.",
+      "Drink water through the evening, especially if there is alcohol or salty snacks on the table.",
+      "Conversation, dancing, games with the kids: the party isn't only at the table, so get up and move between courses."
+     ],
+     "closing": "One festive evening is simply a nice evening. The next day you can calmly carry on with your usual rhythm."
+    }
+   }
+  }
+ ]
+}
