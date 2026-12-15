@@ -429,15 +429,8 @@ def handle_barcode_manual_input(
 
     send_message(
         chat_id,
-        _t(
-            "barcode.found_header", profile,
-            name=product["name"],
-            brand=product["brand"] or "—",
-            kcal=int(round(product["per_100g"]["calories"])),
-            p=int(round(product["per_100g"]["protein_g"])),
-            f=int(round(product["per_100g"]["fat_g"])),
-            c=int(round(product["per_100g"]["carbs_g"])),
-        ),
+        # Stream C (FIX_PLAN 2.13): OFF names are HTML-escaped here.
+        _t("barcode.found_header", profile, **off_mod.found_header_fields(product)),
         reply_markup=_portion_keyboard_for_product(product, locale=i18n_mod.locale_of(profile)),
     )
 

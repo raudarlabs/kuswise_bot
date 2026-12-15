@@ -33,6 +33,9 @@ The normalized dict shape:
 """
 from __future__ import annotations
 
+import html
+import math
+import os
 import re
 from typing import Optional
 
@@ -41,9 +44,18 @@ import httpx
 
 _OFF_URL_TEMPLATE = "https://world.openfoodfacts.org/api/v2/product/{ean}.json"
 _HTTP_TIMEOUT = 6.0  # OFF is usually fast; cap so a slow lookup doesn't block
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # a product JSON is ~10-100 KB
 
-# A small custom UA helps OFF triage abuse and gives us a less rate-limited path.
-_USER_AGENT = "kuswise-bot/1.0 (https://github.com/Aborsen/kuswise_bot)"
+# OFF asks API clients to identify themselves as "AppName/Version (contact)".
+# FIX_PLAN 2.19: the old value pointed at somebody else's GitHub repo.
+# Override with OFF_USER_AGENT (e.g. to add a contact e-mail).
+_USER_AGENT = os.environ.get("OFF_USER_AGENT") or "KusWise/2.0 (+https://t.me/kuswise_bot)"
+
+# Plausibility bounds per 100 g (FIX_PLAN 2.19). Pure fat is ~900 kcal and
+# 100 g; anything above is a data-entry error on the open database.
+_MAX_KCAL_100G = 950.0
+_MAX_G_100G = 100.0
+_KJ_PER_KCAL = 4.184
 
 
 def looks_like_ean(s: str | None) -> bool:
@@ -55,12 +67,40 @@ def looks_like_ean(s: str | None) -> bool:
 
 
 def _to_float(value) -> Optional[float]:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        f = float(value)
     except (TypeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
+
+
+def _grams(nutriments: dict, key: str) -> float:
+    """Grams per 100 g of ``key``, clamped to 0..100 (missing → 0)."""
+    v = _to_float(nutriments.get(key))
+    if v is None or v < 0:
+        return 0.0
+    return round(min(v, _MAX_G_100G), 1)
+
+
+def _kcal_per_100g(nutriments: dict) -> Optional[float]:
+    """kcal per 100 g, or None when OFF has no usable energy value.
+
+    FIX_PLAN 1.23: ``energy_100g`` is in kJ on OFF; it used to be read as
+    kcal (4.2x too high). Order: explicit kcal, then kJ fields / 4.184.
+    0 kcal is a real value (water, diet soda), checked with ``is None``.
+    """
+    kcal = _to_float(nutriments.get("energy-kcal_100g"))
+    if kcal is None:
+        for key in ("energy-kj_100g", "energy_100g"):
+            kj = _to_float(nutriments.get(key))
+            if kj is not None:
+                kcal = kj / _KJ_PER_KCAL
+                break
+    if kcal is None or kcal < 0 or kcal > _MAX_KCAL_100G:
+        return None
+    return kcal
 
 
 def _normalize(product: dict, ean: str) -> Optional[dict]:
@@ -70,34 +110,26 @@ def _normalize(product: dict, ean: str) -> Optional[dict]:
 
     nutriments = product.get("nutriments") or {}
 
-    # Calories: OFF returns either ``energy-kcal_100g`` (preferred) or
-    # ``energy-kj_100g`` (when only kJ is reported). Convert kJ → kcal at 4.184.
-    kcal = (
-        _to_float(nutriments.get("energy-kcal_100g"))
-        or _to_float(nutriments.get("energy_100g"))   # plain "energy" is kJ on OFF
-    )
+    if not isinstance(nutriments, dict):
+        return None
+    kcal = _kcal_per_100g(nutriments)
     if kcal is None:
-        kj = _to_float(nutriments.get("energy-kj_100g"))
-        if kj is not None:
-            kcal = kj / 4.184
-
-    if kcal is None or kcal <= 0:
         # No usable calorie data — caller falls back to GPT analysis.
         return None
 
-    name = (product.get("product_name") or product.get("generic_name") or "").strip()
+    name = str(product.get("product_name") or product.get("generic_name") or "").strip()
     if not name:
         # OFF sometimes only has localized names — try Ukrainian / English fallbacks.
-        name = (product.get("product_name_uk")
-                or product.get("product_name_ru")
-                or product.get("product_name_en")
-                or "").strip()
+        name = str(product.get("product_name_uk")
+                   or product.get("product_name_ru")
+                   or product.get("product_name_en")
+                   or "").strip()
     if not name:
         return None
 
-    brand = (product.get("brands") or "").split(",")[0].strip()
+    brand = str(product.get("brands") or "").split(",")[0].strip()
 
-    serving_size = product.get("serving_size") or ""
+    serving_size = str(product.get("serving_size") or "")
     serving_size_g = _parse_serving_size_grams(serving_size)
 
     return {
@@ -108,11 +140,11 @@ def _normalize(product: dict, ean: str) -> Optional[dict]:
         "product_url":   f"https://world.openfoodfacts.org/product/{ean}",
         "per_100g": {
             "calories":  round(kcal, 1),
-            "protein_g": round(_to_float(nutriments.get("proteins_100g"))     or 0, 1),
-            "carbs_g":   round(_to_float(nutriments.get("carbohydrates_100g")) or 0, 1),
-            "fat_g":     round(_to_float(nutriments.get("fat_100g"))           or 0, 1),
-            "fiber_g":   round(_to_float(nutriments.get("fiber_100g"))         or 0, 1),
-            "sugar_g":   round(_to_float(nutriments.get("sugars_100g"))        or 0, 1),
+            "protein_g": _grams(nutriments, "proteins_100g"),
+            "carbs_g":   _grams(nutriments, "carbohydrates_100g"),
+            "fat_g":     _grams(nutriments, "fat_100g"),
+            "fiber_g":   _grams(nutriments, "fiber_100g"),
+            "sugar_g":   _grams(nutriments, "sugars_100g"),
         },
         "serving_size_g": serving_size_g,
     }
@@ -153,7 +185,7 @@ def lookup_product(ean: str) -> Optional[dict]:
     except (httpx.HTTPError, httpx.TimeoutException):
         return None
 
-    if resp.status_code != 200:
+    if resp.status_code != 200 or len(resp.content) > _MAX_RESPONSE_BYTES:
         return None
 
     try:
@@ -166,6 +198,23 @@ def lookup_product(ean: str) -> Optional[dict]:
         return None
 
     return _normalize(data.get("product") or {}, ean.strip())
+
+
+def found_header_fields(product: dict) -> dict:
+    """Keyword arguments for the ``barcode.found_header`` message.
+
+    FIX_PLAN 2.13: name and brand come from Open Food Facts, which anyone
+    can edit, and the message is sent with ``parse_mode=HTML`` — escape them
+    so a product can't inject links or markup in the bot's name."""
+    per = product.get("per_100g") or {}
+    return {
+        "name":  html.escape(str(product.get("name") or ""), quote=False),
+        "brand": html.escape(str(product.get("brand") or ""), quote=False) or "—",
+        "kcal":  int(round(float(per.get("calories") or 0))),
+        "p":     int(round(float(per.get("protein_g") or 0))),
+        "f":     int(round(float(per.get("fat_g") or 0))),
+        "c":     int(round(float(per.get("carbs_g") or 0))),
+    }
 
 
 # ---------- Per-100g → portion math ----------

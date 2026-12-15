@@ -8,9 +8,10 @@ Receives a POST from the scanner Mini App with:
 Flow:
 
     1. Verify ``initData`` to recover the trusted user_id.
-    2. Apply the per-user OpenAI quota counter (this lookup is *cheap* — no
-       OpenAI call — but a flood of barcode scans still costs us; reuse the
-       existing meal_analysis quota so abuse is bounded).
+    0. Refuse bodies over 16 KB before reading them (FIX_PLAN 2.9).
+    2. Apply the per-user ``barcode`` quota from ``lib/quotas.py`` (no OpenAI
+       call, but a flood of scans still costs DB writes and OFF requests;
+       while billing is off it shares the old meal_analysis bucket, 50/day).
     3. Look up the EAN in Open Food Facts.
     4a. Hit:   stash a "pending barcode" analysis with per-100g nutriments,
               send a Telegram message with portion-picker buttons.
@@ -40,11 +41,11 @@ from lib.database import (
     init_db,
     get_profile,
     save_pending_analysis,
-    consume_quota,
 )
 from lib.initdata import verify_init_data
 from lib.log import setup_sentry, http_handler, error, info
-from lib.off import lookup_product
+from lib.off import found_header_fields, lookup_product
+from lib import quotas
 from lib.telegram_helpers import send_message
 from lib.i18n import t as _i18n_t, locale_of as _i18n_locale_of
 # BARCODE_* migrated to lib/i18n keys (F-2b Phase 3) — t("barcode.foo", locale=...)
@@ -53,9 +54,12 @@ from lib.i18n import t as _i18n_t, locale_of as _i18n_locale_of
 setup_sentry("barcode")
 
 
-# Daily cap on barcode scans per user (re-uses the meal_analysis bucket).
-_QUOTA_KIND = "meal_analysis"
-_QUOTA_LIMIT_PER_DAY = 50  # mirrors LIMIT_PHOTO_PER_DAY default
+# Daily cap on barcode scans per user: lib/quotas.py, action "barcode".
+_QUOTA_ACTION = "barcode"
+
+# The scanner posts an EAN and Telegram's initData (~1 KB). Anything much
+# bigger is not our client; refuse before reading or parsing (FIX_PLAN 2.9).
+MAX_BODY_BYTES = 16 * 1024
 
 _RESPONSE_OK    = {"ok": True}
 _RESPONSE_ERROR = {"ok": False, "error": "Internal error"}
@@ -112,11 +116,14 @@ def _portion_keyboard(serving_size_g: int | None, locale: str = "en") -> dict:
 class handler(BaseHTTPRequestHandler):
     @http_handler("barcode")
     def do_POST(self):
-        # Read body (form-encoded multipart from fetch).
+        # Size check first: nothing is read or parsed before it.
         try:
             length = int(self.headers.get("content-length") or 0)
         except ValueError:
-            length = 0
+            length = -1
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._respond(413, {"ok": False, "error": "Payload too large"})
+            return
         body = self.rfile.read(length) if length > 0 else b""
 
         ctype = (self.headers.get("content-type") or "").lower()
@@ -159,15 +166,11 @@ class handler(BaseHTTPRequestHandler):
                 return
 
             # Quota check — barcode lookups are cheap but a flood is still
-            # spam. Bucket alongside photo analysis at 50/day.
+            # spam. A DB error lets the scan through (no OpenAI cost).
             locale = _i18n_locale_of(profile)
-            try:
-                used = consume_quota(conn, user_id, _QUOTA_KIND)
-                if used > _QUOTA_LIMIT_PER_DAY:
-                    self._respond(429, _response_daily_limit(locale))
-                    return
-            except Exception as qx:
-                error("barcode_quota_failed", exc=qx, user_id=user_id)
+            if not quotas.consume(conn, user_id, _QUOTA_ACTION).allowed:
+                self._respond(429, _response_daily_limit(locale))
+                return
 
             try:
                 product = lookup_product(ean)
@@ -212,16 +215,7 @@ class handler(BaseHTTPRequestHandler):
             # Send the portion-picker message.
             send_message(
                 chat_id,
-                _i18n_t(
-                    "barcode.found_header",
-                    locale=locale,
-                    name=product["name"],
-                    brand=product["brand"] or "—",
-                    kcal=int(round(product["per_100g"]["calories"])),
-                    p=int(round(product["per_100g"]["protein_g"])),
-                    f=int(round(product["per_100g"]["fat_g"])),
-                    c=int(round(product["per_100g"]["carbs_g"])),
-                ),
+                _i18n_t("barcode.found_header", locale=locale, **found_header_fields(product)),
                 reply_markup=_portion_keyboard(product["serving_size_g"], locale=locale),
             )
             self._respond(200, _RESPONSE_OK)
