@@ -889,4 +889,92 @@ def test_meal_joining_a_morning_question_keeps_it_in_the_morning(monkeypatch):
     eaten = _kyiv(23, 0)
     plan = wb.plan_question(_Conn(), UID, 12, eaten, _profile(), now=eaten)
     assert plan.state == "morning" and r.scheduled[0]["due"] == morning
-    assert r.scheduled[0]["payload"] == {"meal_ids": [11, 12], "eaten_at": eaten.isoformat(), "morning": True}
+    payload = r.scheduled[0]["payload"]
+    assert payload["meal_ids"] == [11, 12] and payload["morning"] is True
+    assert payload["eaten"] == {"12": eaten.isoformat()}
+
+
+# ---------- merge with E / H (wave 2) ----------
+
+def _job_eaten(meal_eaten: dict, due):
+    return scheduler.Job(id=9, kind=wb.JOB_KIND, user_id=UID, due_at=due,
+                         expires_at=due + wb.ASK_EXPIRES_AFTER,
+                         payload={"meal_ids": sorted(meal_eaten), "morning": False,
+                                  "eaten": {str(k): v.isoformat() for k, v in meal_eaten.items()},
+                                  "eaten_at": max(meal_eaten.values()).isoformat()})
+
+
+def test_when_did_you_eat_retimes_the_question(monkeypatch):
+    # Card first shown at 13:00 (created_at), then "30 min ago" -> eaten 12:30.
+    r = _Rules(monkeypatch, pending=[_job_eaten({11: _kyiv(13)}, _kyiv(14))])
+    plan = wb.plan_question(_Conn(), UID, 11, _kyiv(12, 30), _profile(), now=_kyiv(13, 1))
+    assert plan.state == "scheduled" and r.scheduled[0]["due"] == _kyiv(13, 30)
+    assert r.scheduled[0]["payload"]["eaten"] == {"11": _kyiv(12, 30).isoformat()}
+
+
+def test_when_earlier_than_window_drops_the_meal(monkeypatch):
+    r = _Rules(monkeypatch, pending=[_job_eaten({11: _kyiv(13)}, _kyiv(14))])
+    cancelled = []
+    monkeypatch.setattr(wb.scheduler, "cancel", lambda conn, kind, user_id=None, dedupe_key=None: cancelled.append(dedupe_key))
+    plan = wb.plan_question(_Conn(), UID, 11, _kyiv(8), _profile(), now=_kyiv(13, 1))
+    assert plan.reason == "late" and cancelled == [f"wb:{UID}"] and not r.scheduled
+    # with another meal in the job, only this one leaves it
+    r2 = _Rules(monkeypatch, pending=[_job_eaten({10: _kyiv(12, 50), 11: _kyiv(13)}, _kyiv(14))])
+    wb.plan_question(_Conn(), UID, 11, _kyiv(8), _profile(), now=_kyiv(13, 1))
+    assert r2.scheduled[0]["payload"]["meal_ids"] == [10] and r2.scheduled[0]["due"] == _kyiv(14)
+
+
+def test_card_memo_follows_eaten_at(monkeypatch):
+    calls = []
+    monkeypatch.setattr(wb, "plan_question", lambda conn, uid, mid, eaten, profile, **kw: calls.append(eaten) or wb.Plan("none"))
+    monkeypatch.setattr(wb, "_open_conn", lambda: _Conn())
+    wb.card_footer({"id": 5, "created_at": _kyiv(13).isoformat()}, _profile())
+    wb.card_footer({"id": 5, "created_at": _kyiv(13).isoformat()}, _profile())
+    wb.card_footer({"id": 5, "created_at": _kyiv(13).isoformat(), "eaten_at": _kyiv(12, 30).isoformat()}, _profile())
+    assert calls == [_kyiv(13), _kyiv(12, 30)]
+
+
+def test_red_flags_use_the_shared_detector(monkeypatch):
+    from lib import memory
+    monkeypatch.setattr(memory, "alarm_symptoms", lambda text: text == "x-alarm")
+    assert wb.is_red_flag("x-alarm") and not wb.is_red_flag("кров у калі")  # noqa: i18n
+    lex = json.load(open(os.path.join(ROOT, "lib", "data", "wellbeing_lexicon_f.json"), encoding="utf-8"))
+    assert "red_flags" not in lex
+
+
+def test_notes_for_assistant(monkeypatch):
+    import lib.database as db
+    from datetime import date
+    monkeypatch.setattr(db, "get_profile", lambda conn, uid: _profile())
+    felt = _kyiv(14, 5)
+
+    def responder(sql, params):
+        if "FROM user_consents" in sql:
+            return {"one": ("granted",)}
+        if "FROM wellbeing_logs" in sql:
+            assert params[1] == _kyiv(0, 0, day=15) and params[2] == _kyiv(0, 0, day=17)
+            return {"all": [(felt, "bloat", 2, None, [11], False),
+                            (felt, "pain", None, "after soup", [], True)]}
+        return {}
+    notes = wb.notes_for_assistant(_Conn(responder), UID, date(2026, 12, 15), date(2026, 12, 16))
+    assert notes[0] == {"date": "2026-12-16", "time": "14:05", "symptom": "bloat", "text": "здуття",  # noqa: i18n
+                        "severity": 2, "meal_ids": [11], "red_flag": False}
+    assert notes[1]["text"] == "біль: after soup" and notes[1]["red_flag"] is True  # noqa: i18n
+    no = _Conn(lambda sql, p: pytest.fail("health data read without consent") if "wellbeing_logs" in sql else {})
+    assert wb.notes_for_assistant(no, UID, date(2026, 12, 15), date(2026, 12, 16)) == []
+
+
+def test_memory_tool_sees_the_reader():
+    from lib import memory
+    assert memory._wellbeing_reader() is wb.notes_for_assistant
+
+
+def test_tone_prompt_block(monkeypatch):
+    assert "gentle" in tone_mod.prompt_block(_Conn(), UID, _profile())
+    assert "calories" in tone_mod.prompt_block(_Conn(), UID, _profile(tone="no_numbers"))
+    assert "direct" in tone_mod.prompt_block(_Conn(), UID, _profile(tone="direct"))
+    assert "gentle" in tone_mod.prompt_block(_Conn(), UID, _profile(tone="direct", age=15))
+    for block in tone_mod._PROMPT_BLOCKS.values():
+        assert block.isascii() and block.count(".") <= 3
+    monkeypatch.setenv("FEATURES", "")
+    assert tone_mod.prompt_block(_Conn(), UID, _profile()) is None

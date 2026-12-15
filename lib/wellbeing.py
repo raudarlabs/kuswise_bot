@@ -161,12 +161,12 @@ def _symptom_rx() -> tuple[tuple[str, re.Pattern], ...]:
 
 
 def is_red_flag(text: str | None) -> bool:
-    """A danger sign in a wellbeing text (§7). Food names that contain a
-    red-flag word ("blood sausage", "blood orange") are removed first."""
+    """A danger sign in a wellbeing text (§7). One detector for the whole
+    bot: ``lib.memory.alarm_symptoms`` (stream H's /ask uses it too)."""
     if not text:
         return False
-    low = lexicon_regex("red_flag_food").sub(" ", text.lower())
-    return bool(lexicon_regex("red_flags").search(low))
+    from lib.memory import alarm_symptoms
+    return alarm_symptoms(text)
 
 
 def classify(text: str | None) -> str:
@@ -425,8 +425,8 @@ def recent_meal_ids(conn, user_id: int, now: Optional[datetime] = None) -> list[
 
 def meal_time(conn, user_id: int, meal_id: int) -> Optional[datetime]:
     with conn.cursor() as cur:
-        cur.execute("SELECT created_at FROM meals WHERE id = %s AND user_id = %s",
-                    (meal_id, user_id))
+        cur.execute("SELECT COALESCE(eaten_at, created_at) FROM meals "
+                    "WHERE id = %s AND user_id = %s", (meal_id, user_id))
         row = cur.fetchone()
     return parse_time(row[0]) if row else None
 
@@ -466,7 +466,9 @@ def plan_question(conn, user_id: int, meal_id: int, eaten_at: Optional[datetime]
     ``delay_min`` and ``explicit`` come from a tapped delay button: the
     chosen delay wins over the remembered one, and a pause after ignored
     questions is lifted. Idempotent for a card shown twice: a meal already in
-    the pending job keeps the job as it is.
+    the pending job keeps the job as it is, unless its ``eaten_at`` changed
+    (stream E's "when did you eat?", N21): then the job is re-timed, or the
+    meal leaves it when it now counts as logged too late.
     """
     from lib.privacy import STATUS_DECLINED, STATUS_REVOKED, consent_status
 
@@ -479,24 +481,38 @@ def plan_question(conn, user_id: int, meal_id: int, eaten_at: Optional[datetime]
         delay_min = prefs.delay_min
     if consent_status(conn, user_id) in (STATUS_DECLINED, STATUS_REVOKED):
         return Plan("none", "consent", delay_min=delay_min)
-    if now - eaten_at > MAX_LATE_LOG:
-        return Plan("none", "late", delay_min=delay_min)
     if asked_meal_ids(conn, user_id, [meal_id]):
         return Plan("none", "asked", delay_min=delay_min)
 
     pend_jobs = scheduler.pending(conn, user_id, JOB_KIND)
     pend = pend_jobs[0] if pend_jobs else None
-    pend_ids = [int(x) for x in ((pend.payload or {}).get("meal_ids") or [])] if pend else []
+    payload = (pend.payload or {}) if pend else {}
+    pend_ids = [int(x) for x in (payload.get("meal_ids") or [])]
+    eaten_map = {str(k): v for k, v in (payload.get("eaten") or {}).items()}
+    retimed = False
     if pend and meal_id in pend_ids and not explicit:
-        state = "morning" if (pend.payload or {}).get("morning") else (
-            "merged" if len(pend_ids) > 1 else "scheduled")
-        return Plan(state, due_at=pend.due_at, delay_min=delay_min, meal_ids=pend_ids)
+        stored = parse_time(eaten_map.get(str(meal_id)))
+        if stored is None or abs(stored - eaten_at) <= timedelta(minutes=1):
+            state = "morning" if payload.get("morning") else (
+                "merged" if len(pend_ids) > 1 else "scheduled")
+            return Plan(state, due_at=pend.due_at, delay_min=delay_min, meal_ids=pend_ids)
+        retimed = True
+    if now - eaten_at > MAX_LATE_LOG:
+        if retimed:
+            _drop_meal(conn, user_id, pend, meal_id, now)
+        return Plan("none", "late", delay_min=delay_min)
     if not explicit and pend is None and ignored_streak(conn, user_id):
         return Plan("none", "paused", delay_min=delay_min)
 
-    due = max(eaten_at + timedelta(minutes=delay_min), now + MIN_LEAD)
+    ids = sorted(set(pend_ids) | {int(meal_id)})
+    eaten_map = {k: v for k, v in eaten_map.items() if k.isdigit() and int(k) in ids}
+    eaten_map[str(meal_id)] = eaten_at.isoformat()
+    times = [t for t in (parse_time(v) for v in eaten_map.values()) if t]
+    legacy = parse_time(payload.get("eaten_at")) if pend and len(eaten_map) < len(ids) else None
+    latest = max(times + ([legacy] if legacy and not retimed else []))
+    due = max(latest + timedelta(minutes=delay_min), now + MIN_LEAD)
     morning = False
-    if pend and not explicit and pend.due_at and pend.due_at > due:
+    if pend and not explicit and not retimed and pend.due_at and pend.due_at > due:
         # The pending question is later anyway (e.g. already moved to the
         # morning): the new meal joins it.
         due = pend.due_at
@@ -504,28 +520,43 @@ def plan_question(conn, user_id: int, meal_id: int, eaten_at: Optional[datetime]
     local_due = due.astimezone(_tz(profile))
     if is_night(local_due):
         candidate = next_morning(local_due)
-        if candidate - eaten_at > MORNING_MAX_AFTER_MEAL:
+        if candidate - latest > MORNING_MAX_AFTER_MEAL:
+            if retimed:
+                _drop_meal(conn, user_id, pend, meal_id, now)
             return Plan("none", "night", delay_min=delay_min)
         due, morning = candidate.astimezone(timezone.utc), True
         local_due = candidate
     if asks_on_day(conn, user_id, local_due) >= MAX_ASKS_PER_DAY:
         return Plan("none", "limit", delay_min=delay_min)
 
-    ids = sorted(set(pend_ids) | {int(meal_id)})
-    latest = max(eaten_at, parse_time((pend.payload or {}).get("eaten_at")) or eaten_at) if pend else eaten_at
     scheduler.schedule(
         conn, JOB_KIND, user_id, due,
-        {"meal_ids": ids, "eaten_at": latest.isoformat(), "morning": morning},
+        {"meal_ids": ids, "eaten_at": latest.isoformat(), "eaten": eaten_map,
+         "morning": morning},
         dedupe_key=f"wb:{user_id}", expires_at=due + ASK_EXPIRES_AFTER, now=now)
     state = "morning" if morning else ("merged" if len(ids) > 1 else "scheduled")
     return Plan(state, due_at=due, delay_min=delay_min, meal_ids=ids)
+
+
+def _drop_meal(conn, user_id: int, pend, meal_id: int, now: datetime) -> None:
+    """Take ``meal_id`` out of the pending question (its time moved too far
+    back); cancel the question if it was the only meal."""
+    payload = dict(pend.payload or {})
+    ids = [int(x) for x in (payload.get("meal_ids") or []) if int(x) != meal_id]
+    if not ids:
+        scheduler.cancel(conn, JOB_KIND, user_id=user_id, dedupe_key=f"wb:{user_id}")
+        return
+    payload["meal_ids"] = ids
+    payload["eaten"] = {k: v for k, v in (payload.get("eaten") or {}).items() if k != str(meal_id)}
+    scheduler.schedule(conn, JOB_KIND, user_id, pend.due_at, payload,
+                       dedupe_key=f"wb:{user_id}", expires_at=pend.expires_at, now=now)
 
 
 # ---------- meal card hooks (stream E calls them) ----------
 
 _CARD_MEMO_TTL_S = 120.0
 _CARD_MEMO_MAX = 256
-_card_memo: dict[tuple[int, int], tuple[Plan, float]] = {}
+_card_memo: dict[tuple[int, int, str], tuple[Plan, float]] = {}
 
 
 def _card_memo_clear(user_id: Optional[int] = None) -> None:
@@ -553,11 +584,11 @@ def card_plan(meal: dict | None, profile: dict | None, conn=None) -> Optional[Pl
     uid, mid = _meal_ids_of(meal, profile)
     if not uid or not mid or not is_active(uid):
         return None
-    key = (uid, mid)
+    eaten = parse_time((meal or {}).get("eaten_at")) or parse_time((meal or {}).get("created_at"))
+    key = (uid, mid, eaten.isoformat() if eaten else "")
     hit = _card_memo.get(key)
     if hit and time.monotonic() - hit[1] < _CARD_MEMO_TTL_S:
         return hit[0]
-    eaten = parse_time((meal or {}).get("eaten_at")) or parse_time((meal or {}).get("created_at"))
     own = conn is None
     try:
         if own:
@@ -729,6 +760,50 @@ def run_ask(conn, job) -> None:
             cur.execute("UPDATE wellbeing_asks SET message_id = %s WHERE id = %s",
                         (int(msg_id), ask_id))
         conn.commit()
+
+
+# ---------- reader for the assistant (stream H's /ask tool) ----------
+
+ASSISTANT_NOTES_MAX = 200
+
+
+def notes_for_assistant(conn, user_id: int, date_from, date_to) -> list[dict]:
+    """Wellbeing marks between two user-local dates (inclusive), oldest
+    first, for /ask's ``wellbeing_log`` tool. Empty without health consent
+    (the data is not ours to read then). Keys: ``date``, ``time``,
+    ``symptom``, ``text``, ``severity`` (1–3 or None), ``meal_ids``,
+    ``red_flag``."""
+    from lib.privacy import has_health_consent
+    if not user_id or not has_health_consent(conn, user_id):
+        return []
+    from lib.database import get_profile
+    profile = get_profile(conn, user_id) or {}
+    tz = _tz(profile)
+    start = datetime(date_from.year, date_from.month, date_from.day, tzinfo=tz)
+    end = datetime(date_to.year, date_to.month, date_to.day, tzinfo=tz) + timedelta(days=1)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT felt_at, symptom, severity, note, meal_ids, red_flag FROM wellbeing_logs "
+            "WHERE user_id = %s AND felt_at >= %s AND felt_at < %s "
+            "ORDER BY felt_at LIMIT %s",
+            (user_id, start.astimezone(timezone.utc), end.astimezone(timezone.utc),
+             ASSISTANT_NOTES_MAX))
+        rows = cur.fetchall()
+    out = []
+    for felt_at, symptom, severity, note, meal_ids, red_flag in rows:
+        felt = parse_time(felt_at)
+        local = felt.astimezone(tz) if felt else None
+        label = symptom_label(symptom, profile)
+        out.append({
+            "date": local.date().isoformat() if local else "",
+            "time": local.strftime("%H:%M") if local else "",
+            "symptom": symptom,
+            "text": f"{label}: {note}" if note else label,
+            "severity": int(severity) if severity else None,
+            "meal_ids": [int(x) for x in (meal_ids or [])],
+            "red_flag": bool(red_flag),
+        })
+    return out
 
 
 # ---------- texts for other streams ----------

@@ -239,6 +239,34 @@ def treat_question(profile: dict | None, text: str | None, conn=None) -> str | N
     return i18n_mod.t("tone.treat_question", locale=i18n_mod.locale_of(profile))
 
 
+# One or two English lines for the assistant's system prompt (stream H,
+# /ask). Section 7 holds in every tone, so it is restated for direct.
+_PROMPT_BLOCKS: dict[str, str] = {
+    SOFT: ("Tone: gentle, warm friend. Encourage, never pressure; no judgement "
+           "about food."),
+    NEUTRAL: "Tone: neutral and factual. Short, plain answers without emotional "
+             "language or judgement.",
+    DIRECT: ("Tone: direct coach, chosen by the user. Be frank and brief and "
+             "remind them of their own goal, but never shame, never call food "
+             "bad or forbidden."),
+    NO_NUMBERS: ("Tone: gentle. 'No numbers' mode: do not mention calories, "
+                 "macros, grams or body weight; talk about foods, variety, "
+                 "plants and how the user feels."),
+}
+
+
+def prompt_block(conn, user_id: int, profile: dict | None) -> str | None:
+    """Tone instructions for an LLM system prompt (stream H's /ask).
+    None when the feature is off for the user (the assistant keeps its own
+    soft default)."""
+    from lib import flags
+    if not user_id or not flags.is_enabled("wellbeing", user_id):
+        return None
+    p = dict(profile or {})
+    p.setdefault("user_id", user_id)
+    return _PROMPT_BLOCKS[get_tone(p, conn)]
+
+
 def phrase(key: str, profile: dict | None, conn=None, **kw: Any) -> str:
     """``<key>.soft`` / ``.neutral`` / ``.direct`` for the user's voice."""
     return i18n_mod.t(f"{key}.{voice(profile, conn)}", locale=i18n_mod.locale_of(profile), **kw)
