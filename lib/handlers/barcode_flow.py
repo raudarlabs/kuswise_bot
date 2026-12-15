@@ -232,6 +232,12 @@ def _save_barcode_meal(
     }
     analysis = off_mod.product_to_analysis(product, grams, locale=i18n_mod.locale_of(profile))
 
+    # FIX_PLAN 1.10: claim the pending row BEFORE saving. pop is a single
+    # DELETE … RETURNING, so of two fast taps on a portion chip only one
+    # gets the row; the other stops here instead of saving a second meal.
+    if pop_pending_analysis(conn, user_id) is None:
+        return
+
     meal_id = save_meal(
         conn, user_id, pending["meal_type"], analysis,
         photo_file_id="", raw_response=pending.get("raw_response", ""),
@@ -246,7 +252,6 @@ def _save_barcode_meal(
     except Exception as _alias_exc:
         error("upsert_alias_failed", exc=_alias_exc, user_id=user_id)
 
-    pop_pending_analysis(conn, user_id)
     set_awaiting_input(conn, user_id, None)
 
     today_log = get_today_log(conn, user_id)

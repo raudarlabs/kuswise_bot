@@ -1,12 +1,15 @@
 """Direct Telegram Bot API calls via httpx (no aiogram — serverless-friendly)."""
+import html as _html
 import os
 import re
+import time
 from urllib.parse import urlsplit
 
 import httpx
 
 from lib.config import TELEGRAM_BOT_TOKEN, VERCEL_URL
 from lib.i18n import t as _i18n_t
+from lib.log import redact, warn
 
 BASE_URL = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 FILE_URL = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}"
@@ -68,20 +71,173 @@ def _scan_url(locale: str = "en") -> str:
     return _build_miniapp_url("/api/scan", locale=locale)
 
 
+# ---------- Bot API transport ----------
+#
+# FIX_PLAN 1.5 / 1.6 / 1.8 / 2.6. Every Bot API call goes through `_call`:
+#   - one shared httpx.Client (connection reuse inside a warm function);
+#   - one retry on 429 when `retry_after` is short enough to wait for;
+#   - transport errors come back as {"ok": False, "error": ...} with the
+#     bot token redacted (the URL embeds it);
+# `send_message` / `edit_message_text` / `send_photo` additionally:
+#   - split (send) or trim (edit) text over Telegram's 4096-char limit;
+#   - on 400 "can't parse entities" resend once as plain text, so an
+#     unescaped `<` in AI or user text never means "no reply at all".
+
+MAX_MESSAGE_CHARS = 4096
+MAX_CAPTION_CHARS = 1024
+# Longest 429 back-off we are willing to sleep inside a request. Longer
+# waits return the 429 to the caller instead of stalling the function.
+RETRY_AFTER_MAX_S = 5
+
+_client: httpx.Client | None = None
+
+
+def _http() -> httpx.Client:
+    global _client
+    if _client is None:
+        _client = httpx.Client(timeout=10)
+    return _client
+
+
+def _call(method: str, *, json: dict | None = None, data: dict | None = None,
+          files: dict | None = None, timeout: float = 10) -> dict:
+    """POST one Bot API method; never raises."""
+    url = f"{BASE_URL}/{method}"
+    for attempt in (0, 1):
+        try:
+            resp = _http().post(url, json=json, data=data, files=files, timeout=timeout)
+            body = resp.json()
+        except Exception as e:
+            return {"ok": False, "error": redact(f"{type(e).__name__}: {e}")}
+        if not isinstance(body, dict):
+            return {"ok": False, "error": "non-object response"}
+        if body.get("ok") is False and body.get("error_code") == 429 and attempt == 0:
+            retry_after = (body.get("parameters") or {}).get("retry_after") or 1
+            try:
+                retry_after = float(retry_after)
+            except (TypeError, ValueError):
+                retry_after = 1.0
+            if retry_after <= RETRY_AFTER_MAX_S:
+                time.sleep(retry_after)
+                continue
+        return body
+    return body  # pragma: no cover — loop always returns
+
+
+def _description(resp) -> str:
+    if not isinstance(resp, dict):
+        return ""
+    return str(resp.get("description") or "").lower()
+
+
+def is_parse_error(resp) -> bool:
+    """400 caused by our HTML (unescaped `<`, unclosed tag, cut tag)."""
+    return (
+        isinstance(resp, dict)
+        and resp.get("ok") is False
+        and resp.get("error_code") == 400
+        and "can't parse entities" in _description(resp)
+    )
+
+
+# 400 descriptions that really mean "this user can't be messaged". Any other
+# 400 (bad markup, message too long, bad keyboard) is OUR bug, not a signal
+# that the user left — FIX_PLAN 1.6.
+_UNREACHABLE_400_MARKERS = (
+    "chat not found",
+    "user not found",
+    "user is deactivated",
+    "bot was blocked",
+    "bot was kicked",
+    "peer_id_invalid",
+    "bot can't initiate conversation",
+)
+
+
+def is_blocked_response(resp) -> bool:
+    """True only when Telegram says the user can't receive messages: any 403,
+    or a 400 whose description is one of the "unreachable" cases. Use this
+    (not a bare `error_code in (400, 403)`) before stamping `blocked_at`."""
+    if not isinstance(resp, dict) or resp.get("ok") is not False:
+        return False
+    code = resp.get("error_code")
+    if code == 403:
+        return True
+    if code == 400:
+        desc = _description(resp)
+        return any(marker in desc for marker in _UNREACHABLE_400_MARKERS)
+    return False
+
+
+_TG_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|tg-spoiler|tg-emoji|"
+    r"span|blockquote)(?:\s[^<>]*)?>",
+    re.IGNORECASE,
+)
+
+
+def html_to_plain(text: str) -> str:
+    """Drop the Telegram-HTML tags we use and unescape entities, for the
+    plain-text resend after a parse error."""
+    return _html.unescape(_TG_TAG_RE.sub("", text or ""))
+
+
+def split_message(text: str, limit: int = MAX_MESSAGE_CHARS) -> list[str]:
+    """Split ``text`` into chunks of at most ``limit`` chars, preferring
+    paragraph, then line, then word boundaries."""
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    rest = text
+    while len(rest) > limit:
+        window = rest[:limit]
+        cut = window.rfind("\n\n")
+        if cut < limit // 2:
+            cut = window.rfind("\n")
+        if cut < limit // 2:
+            cut = window.rfind(" ")
+        if cut <= 0:
+            cut = limit
+        chunks.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip("\n ")
+    if rest:
+        chunks.append(rest)
+    return [c for c in chunks if c] or [text[:limit]]
+
+
+def _send_text(method: str, payload: dict) -> dict:
+    """Send with HTML; on a parse error resend once as plain text."""
+    resp = _call(method, json=payload)
+    if is_parse_error(resp):
+        plain = dict(payload)
+        plain.pop("parse_mode", None)
+        plain["text"] = html_to_plain(payload.get("text", ""))[:MAX_MESSAGE_CHARS]
+        warn("telegram_parse_error_plain_resend", method=method,
+             description=_description(resp)[:200])
+        resp = _call(method, json=plain)
+    return resp
+
+
 def send_message(chat_id: int, text: str, reply_markup: dict | None = None) -> dict:
-    payload: dict = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    if reply_markup is not None:
-        payload["reply_markup"] = reply_markup
-    try:
-        resp = httpx.post(f"{BASE_URL}/sendMessage", json=payload, timeout=10)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    """sendMessage with HTML. Text over 4096 chars goes out as several
+    messages; the keyboard rides on the last one. Returns the response of
+    the first failed chunk, otherwise of the last chunk."""
+    chunks = split_message(text or "")
+    resp: dict = {"ok": False, "error": "empty"}
+    for i, chunk in enumerate(chunks):
+        payload: dict = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None and i == len(chunks) - 1:
+            payload["reply_markup"] = reply_markup
+        resp = _send_text("sendMessage", payload)
+        if not (isinstance(resp, dict) and resp.get("ok")):
+            return resp
+    return resp
 
 
 def send_photo(
@@ -96,31 +252,32 @@ def send_photo(
     ``photo_bytes`` is the raw PNG/JPEG payload. We upload as a multipart
     form so we never need to round-trip through Telegram's file_id cache.
     """
-    files = {
-        "photo": (filename, photo_bytes, "image/png"),
-    }
-    data: dict = {"chat_id": str(chat_id), "parse_mode": "HTML"}
-    if caption is not None:
-        data["caption"] = caption[:1024]  # Telegram caption hard limit
-    if reply_markup is not None:
-        import json as _json
-        data["reply_markup"] = _json.dumps(reply_markup)
-    try:
-        resp = httpx.post(f"{BASE_URL}/sendPhoto", data=data, files=files, timeout=20)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    import json as _json
+
+    def _data(parse_html: bool) -> dict:
+        d: dict = {"chat_id": str(chat_id)}
+        if parse_html:
+            d["parse_mode"] = "HTML"
+        if caption is not None:
+            cap = caption if parse_html else html_to_plain(caption)
+            d["caption"] = cap[:MAX_CAPTION_CHARS]  # Telegram caption hard limit
+        if reply_markup is not None:
+            d["reply_markup"] = _json.dumps(reply_markup)
+        return d
+
+    files = {"photo": (filename, photo_bytes, "image/png")}
+    resp = _call("sendPhoto", data=_data(True), files=files, timeout=20)
+    if is_parse_error(resp):
+        files = {"photo": (filename, photo_bytes, "image/png")}
+        resp = _call("sendPhoto", data=_data(False), files=files, timeout=20)
+    return resp
 
 
 def answer_callback_query(callback_query_id: str, text: str | None = None) -> dict:
     payload: dict = {"callback_query_id": callback_query_id}
     if text:
-        payload["text"] = text
-    try:
-        resp = httpx.post(f"{BASE_URL}/answerCallbackQuery", json=payload, timeout=10)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+        payload["text"] = text[:200]  # Telegram toast limit
+    return _call("answerCallbackQuery", json=payload)
 
 
 def edit_message_text(
@@ -129,6 +286,9 @@ def edit_message_text(
     text: str,
     reply_markup: dict | None = None,
 ) -> dict:
+    text = text or ""
+    if len(text) > MAX_MESSAGE_CHARS:
+        text = text[: MAX_MESSAGE_CHARS - 1] + "…"
     payload: dict = {
         "chat_id": chat_id,
         "message_id": message_id,
@@ -137,24 +297,12 @@ def edit_message_text(
     }
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
-    try:
-        resp = httpx.post(f"{BASE_URL}/editMessageText", json=payload, timeout=10)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return _send_text("editMessageText", payload)
 
 
 def send_chat_action(chat_id: int, action: str = "typing") -> dict:
     """Show a transient chat indicator (e.g. 'typing…') — expires after ~5 s."""
-    try:
-        resp = httpx.post(
-            f"{BASE_URL}/sendChatAction",
-            json={"chat_id": chat_id, "action": action},
-            timeout=10,
-        )
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return _call("sendChatAction", json={"chat_id": chat_id, "action": action})
 
 
 def edit_message_reply_markup(chat_id: int, message_id: int, reply_markup: dict) -> dict:
@@ -163,21 +311,35 @@ def edit_message_reply_markup(chat_id: int, message_id: int, reply_markup: dict)
         "message_id": message_id,
         "reply_markup": reply_markup,
     }
-    try:
-        resp = httpx.post(f"{BASE_URL}/editMessageReplyMarkup", json=payload, timeout=10)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return _call("editMessageReplyMarkup", json=payload)
+
+
+class TelegramFileError(RuntimeError):
+    """getFile / file download failed. The message never contains the URL
+    (it embeds the bot token) — FIX_PLAN 2.6."""
 
 
 def get_file_bytes(file_id: str) -> bytes:
-    """Fetch the binary contents of a Telegram-hosted file."""
-    meta = httpx.get(f"{BASE_URL}/getFile", params={"file_id": file_id}, timeout=10).json()
-    if not meta.get("ok"):
-        raise RuntimeError(f"getFile failed: {meta}")
-    file_path = meta["result"]["file_path"]
-    resp = httpx.get(f"{FILE_URL}/{file_path}", timeout=30)
-    resp.raise_for_status()
+    """Fetch the binary contents of a Telegram-hosted file.
+
+    Raises TelegramFileError with a token-free message. `from None` drops
+    the httpx exception chain, whose request object carries the URL."""
+    try:
+        meta = _http().get(f"{BASE_URL}/getFile", params={"file_id": file_id}, timeout=10).json()
+    except Exception as e:
+        raise TelegramFileError(redact(f"getFile request failed: {type(e).__name__}")) from None
+    if not isinstance(meta, dict) or not meta.get("ok"):
+        desc = meta.get("description") if isinstance(meta, dict) else None
+        raise TelegramFileError(redact(f"getFile failed: {desc or 'unknown error'}"))
+    file_path = (meta.get("result") or {}).get("file_path")
+    if not file_path:
+        raise TelegramFileError("getFile returned no file_path")
+    try:
+        resp = _http().get(f"{FILE_URL}/{file_path}", timeout=30)
+    except Exception as e:
+        raise TelegramFileError(redact(f"file download failed: {type(e).__name__}")) from None
+    if resp.status_code != 200:
+        raise TelegramFileError(f"file download failed: HTTP {resp.status_code}")
     return resp.content
 
 
@@ -722,11 +884,7 @@ def set_chat_menu_button(chat_id: int | None = None, locale: str = "en") -> dict
     }
     if chat_id is not None:
         payload["chat_id"] = chat_id
-    try:
-        resp = httpx.post(f"{BASE_URL}/setChatMenuButton", json=payload, timeout=10)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return _call("setChatMenuButton", json=payload)
 
 
 def set_my_commands(
@@ -745,8 +903,4 @@ def set_my_commands(
         payload["language_code"] = language_code
     if scope:
         payload["scope"] = scope
-    try:
-        resp = httpx.post(f"{BASE_URL}/setMyCommands", json=payload, timeout=10)
-        return resp.json()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return _call("setMyCommands", json=payload)

@@ -1,0 +1,1764 @@
+{
+ "_meta": {
+  "version": 1,
+  "updated": "2026-12-16",
+  "currency": "UAH",
+  "region": "Київ (ціни онлайн-каталогів; у магазинах інших міст можуть відрізнятися)",
+  "disclaimer_uk": "Ціни орієнтовні: перевірено вручну на публічних сторінках АТБ і Сільпо. Оновлюються раз на місяць.",
+  "disclaimer_en": "Prices are approximate: checked by hand on public ATB and Silpo pages. Updated monthly.",
+  "units": {
+   "kg": "кг",
+   "l": "л",
+   "pcs": "шт.",
+   "10pcs": "десяток"
+  },
+  "fields": {
+   "price_uah": "Regular shelf price per unit (kg, l, pcs = one pack/bunch, 10pcs = a pack of ten eggs). Computed as package_price_uah / package_size.",
+   "promo_price_uah": "Promotional price per unit on the check date, if the item was discounted. Budget planning should use price_uah.",
+   "package_size": "Package size in the item's unit (0.1 = Silpo price per 100 g of a weighed item)."
+  },
+  "update_procedure": "Monthly: open each source_url in a browser, read the regular price (the crossed-out price when a promo is shown), update package_price_uah, price_uah, promo_price_uah and checked_on. No automated scraping.",
+  "sources": [
+   {
+    "name": "АТБ-маркет, онлайн-каталог",
+    "url": "https://www.atbmarket.com/catalog"
+   },
+   {
+    "name": "Сільпо, онлайн-супермаркет",
+    "url": "https://silpo.ua/"
+   }
+  ]
+ },
+ "items": [
+  {
+   "id": "potato",
+   "name": {
+    "uk": "Картопля",
+    "en": "Potatoes"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 15.59,
+   "store": "ATB",
+   "product": "Картопля",
+   "package_size": 1,
+   "package_price_uah": 15.59,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "cabbage",
+   "name": {
+    "uk": "Капуста білоголова",
+    "en": "White cabbage"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 16.95,
+   "store": "ATB",
+   "product": "Капуста",
+   "package_size": 1,
+   "package_price_uah": 16.95,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "beet",
+   "name": {
+    "uk": "Буряк",
+    "en": "Beetroot"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 20.89,
+   "store": "ATB",
+   "product": "Буряк 1 гат",
+   "package_size": 1,
+   "package_price_uah": 20.89,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "carrot",
+   "name": {
+    "uk": "Морква",
+    "en": "Carrots"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 21.95,
+   "store": "ATB",
+   "product": "Морква",
+   "package_size": 1,
+   "package_price_uah": 21.95,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "onion",
+   "name": {
+    "uk": "Цибуля ріпчаста",
+    "en": "Onions"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 25.89,
+   "store": "ATB",
+   "product": "Цибуля Ріпчаста",
+   "package_size": 1,
+   "package_price_uah": 25.89,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "garlic",
+   "name": {
+    "uk": "Часник",
+    "en": "Garlic"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 159.89,
+   "store": "ATB",
+   "product": "Часник імпорт",
+   "package_size": 1,
+   "package_price_uah": 159.89,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "tomato",
+   "name": {
+    "uk": "Помідори тепличні",
+    "en": "Tomatoes (greenhouse)"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 158.89,
+   "store": "ATB",
+   "product": "Томати тепличні",
+   "package_size": 1,
+   "package_price_uah": 158.89,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 145.89
+  },
+  {
+   "id": "cucumber",
+   "name": {
+    "uk": "Огірки",
+    "en": "Cucumbers"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 155.89,
+   "store": "ATB",
+   "product": "Огірки",
+   "package_size": 1,
+   "package_price_uah": 155.89,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "bell_pepper",
+   "name": {
+    "uk": "Перець солодкий червоний",
+    "en": "Red bell pepper"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 209.75,
+   "store": "ATB",
+   "product": "Перець солодкий червоний",
+   "package_size": 1,
+   "package_price_uah": 209.75,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pumpkin",
+   "name": {
+    "uk": "Гарбуз (баттернат)",
+    "en": "Butternut squash"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 13.89,
+   "store": "ATB",
+   "product": "Гарбуз Баттернат 1 гат",
+   "package_size": 1,
+   "package_price_uah": 13.89,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "napa_cabbage",
+   "name": {
+    "uk": "Капуста пекінська",
+    "en": "Napa cabbage"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 22.95,
+   "store": "ATB",
+   "product": "Капуста Пекінська",
+   "package_size": 1,
+   "package_price_uah": 22.95,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "radish_black",
+   "name": {
+    "uk": "Редька",
+    "en": "Radish (Red Meat)"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 29.95,
+   "store": "ATB",
+   "product": "Редька Ред Мит 1 гат",
+   "package_size": 1,
+   "package_price_uah": 29.95,
+   "source_url": "https://www.atbmarket.com/catalog/289-ovochi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "zucchini",
+   "name": {
+    "uk": "Кабачок",
+    "en": "Zucchini"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 194.0,
+   "store": "Silpo",
+   "product": "Кабачок (ваговий, ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 19.4,
+   "source_url": "https://silpo.ua/search?find=%D0%BA%D0%B0%D0%B1%D0%B0%D1%87%D0%BE%D0%BA",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "broccoli",
+   "name": {
+    "uk": "Броколі",
+    "en": "Broccoli"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 254.0,
+   "store": "Silpo",
+   "product": "Капуста броколі імпорт (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 25.4,
+   "source_url": "https://silpo.ua/search?find=%D0%B1%D1%80%D0%BE%D0%BA%D0%BE%D0%BB%D1%96",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 226.1
+  },
+  {
+   "id": "mushrooms",
+   "name": {
+    "uk": "Печериці",
+    "en": "White mushrooms"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 155.55,
+   "store": "ATB",
+   "product": "Гриби Печериці",
+   "package_size": 1,
+   "package_price_uah": 155.55,
+   "source_url": "https://www.atbmarket.com/catalog/298-gribi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "dill",
+   "name": {
+    "uk": "Кріп",
+    "en": "Dill"
+   },
+   "category": "vegetables",
+   "unit": "pcs",
+   "price_uah": 44.9,
+   "store": "ATB",
+   "product": "Кріп 70 г",
+   "package_size": 1,
+   "package_price_uah": 44.9,
+   "source_url": "https://www.atbmarket.com/catalog/390-zelen",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "parsley",
+   "name": {
+    "uk": "Петрушка",
+    "en": "Parsley"
+   },
+   "category": "vegetables",
+   "unit": "pcs",
+   "price_uah": 16.9,
+   "store": "ATB",
+   "product": "Петрушка 30 г",
+   "package_size": 1,
+   "package_price_uah": 16.9,
+   "source_url": "https://www.atbmarket.com/catalog/390-zelen",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "green_onion",
+   "name": {
+    "uk": "Цибуля зелена",
+    "en": "Green onion"
+   },
+   "category": "vegetables",
+   "unit": "pcs",
+   "price_uah": 56.9,
+   "store": "ATB",
+   "product": "Цибуля зелена 100 г",
+   "package_size": 1,
+   "package_price_uah": 56.9,
+   "source_url": "https://www.atbmarket.com/catalog/390-zelen",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "frozen_veg_mix",
+   "name": {
+    "uk": "Овочева суміш заморожена",
+    "en": "Frozen vegetable mix"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 247.5,
+   "store": "Silpo",
+   "product": "Суміш овочева Рудь Каліфорнійська 400 г",
+   "package_size": 0.4,
+   "package_price_uah": 99.0,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D1%83%D0%BC%D1%96%D1%88%20%D0%BE%D0%B2%D0%BE%D1%87%D0%B5%D0%B2%D0%B0%20%D0%B7%D0%B0%D0%BC%D0%BE%D1%80%D0%BE%D0%B6%D0%B5%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "sauerkraut",
+   "name": {
+    "uk": "Квашена капуста з морквою",
+    "en": "Sauerkraut with carrot"
+   },
+   "category": "vegetables",
+   "unit": "kg",
+   "price_uah": 174.0,
+   "store": "Silpo",
+   "product": "Капуста квашена з морквою (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 17.4,
+   "source_url": "https://silpo.ua/search?find=%D0%BA%D0%B2%D0%B0%D1%88%D0%B5%D0%BD%D0%B0%20%D0%BA%D0%B0%D0%BF%D1%83%D1%81%D1%82%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "tomato_paste",
+   "name": {
+    "uk": "Томатна паста 25%",
+    "en": "Tomato paste 25%"
+   },
+   "category": "canned",
+   "unit": "kg",
+   "price_uah": 226.85,
+   "store": "Silpo",
+   "product": "Паста томатна Верес 25% 130 г",
+   "package_size": 0.13,
+   "package_price_uah": 29.49,
+   "source_url": "https://silpo.ua/search?find=%D1%82%D0%BE%D0%BC%D0%B0%D1%82%D0%BD%D0%B0%20%D0%BF%D0%B0%D1%81%D1%82%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "green_peas_canned",
+   "name": {
+    "uk": "Горошок зелений консервований",
+    "en": "Canned green peas"
+   },
+   "category": "canned",
+   "unit": "pcs",
+   "price_uah": 57.5,
+   "store": "ATB",
+   "product": "Горошок 420 г Своя лінія зелений",
+   "package_size": 1,
+   "package_price_uah": 57.5,
+   "source_url": "https://www.atbmarket.com/catalog/ovoceva-ta-fruktova-konservacia",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 39.9
+  },
+  {
+   "id": "corn_canned",
+   "name": {
+    "uk": "Кукурудза консервована",
+    "en": "Canned sweet corn"
+   },
+   "category": "canned",
+   "unit": "pcs",
+   "price_uah": 57.5,
+   "store": "ATB",
+   "product": "Кукурудза 340 г Своя лінія цукрова",
+   "package_size": 1,
+   "package_price_uah": 57.5,
+   "source_url": "https://www.atbmarket.com/catalog/ovoceva-ta-fruktova-konservacia",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 39.9
+  },
+  {
+   "id": "apple",
+   "name": {
+    "uk": "Яблука",
+    "en": "Apples"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 24.8,
+   "store": "ATB",
+   "product": "Яблуко Гала",
+   "package_size": 1,
+   "package_price_uah": 24.8,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pear",
+   "name": {
+    "uk": "Груші",
+    "en": "Pears"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 68.9,
+   "store": "ATB",
+   "product": "Груша",
+   "package_size": 1,
+   "package_price_uah": 68.9,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "banana",
+   "name": {
+    "uk": "Банани",
+    "en": "Bananas"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 79.9,
+   "store": "ATB",
+   "product": "Банан",
+   "package_size": 1,
+   "package_price_uah": 79.9,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 69.9
+  },
+  {
+   "id": "mandarin",
+   "name": {
+    "uk": "Мандарини",
+    "en": "Mandarins"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 85.95,
+   "store": "ATB",
+   "product": "Мандарини",
+   "package_size": 1,
+   "package_price_uah": 85.95,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "orange",
+   "name": {
+    "uk": "Апельсини",
+    "en": "Oranges"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 85.95,
+   "store": "ATB",
+   "product": "Апельсин",
+   "package_size": 1,
+   "package_price_uah": 85.95,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "lemon",
+   "name": {
+    "uk": "Лимони",
+    "en": "Lemons"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 84.95,
+   "store": "ATB",
+   "product": "Лимон",
+   "package_size": 1,
+   "package_price_uah": 84.95,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "kiwi",
+   "name": {
+    "uk": "Ківі",
+    "en": "Kiwi"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 109.89,
+   "store": "ATB",
+   "product": "Ківі",
+   "package_size": 1,
+   "package_price_uah": 109.89,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 99.95
+  },
+  {
+   "id": "persimmon",
+   "name": {
+    "uk": "Хурма",
+    "en": "Persimmon"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 129.95,
+   "store": "ATB",
+   "product": "Хурма Піраміда 1 гат",
+   "package_size": 1,
+   "package_price_uah": 129.95,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 114.95
+  },
+  {
+   "id": "pomegranate",
+   "name": {
+    "uk": "Гранат",
+    "en": "Pomegranate"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 129.95,
+   "store": "ATB",
+   "product": "Гранат",
+   "package_size": 1,
+   "package_price_uah": 129.95,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "grapes",
+   "name": {
+    "uk": "Виноград",
+    "en": "Grapes"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 109.95,
+   "store": "ATB",
+   "product": "Виноград синій",
+   "package_size": 1,
+   "package_price_uah": 109.95,
+   "source_url": "https://www.atbmarket.com/catalog/288-frukti-yagodi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "cherries_frozen",
+   "name": {
+    "uk": "Вишня заморожена без кісточки",
+    "en": "Frozen pitted sour cherries"
+   },
+   "category": "fruit",
+   "unit": "kg",
+   "price_uah": 747.5,
+   "store": "Silpo",
+   "product": "Вишня без кісточки «Премія» заморожена 400 г",
+   "package_size": 0.4,
+   "package_price_uah": 299.0,
+   "source_url": "https://silpo.ua/search?find=%D0%B2%D0%B8%D1%88%D0%BD%D1%8F%20%D0%B7%D0%B0%D0%BC%D0%BE%D1%80%D0%BE%D0%B6%D0%B5%D0%BD%D0%B0",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 522.5
+  },
+  {
+   "id": "raisins",
+   "name": {
+    "uk": "Родзинки",
+    "en": "Raisins"
+   },
+   "category": "dried_fruit_nuts",
+   "unit": "kg",
+   "price_uah": 238.4,
+   "store": "ATB",
+   "product": "Виноград сушений 125 г Розумний вибір кишмиш",
+   "package_size": 0.125,
+   "package_price_uah": 29.8,
+   "source_url": "https://www.atbmarket.com/catalog/446-gorikhi-sukhofrukti",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 166.4
+  },
+  {
+   "id": "dried_apricots",
+   "name": {
+    "uk": "Курага",
+    "en": "Dried apricots"
+   },
+   "category": "dried_fruit_nuts",
+   "unit": "kg",
+   "price_uah": 942.5,
+   "store": "ATB",
+   "product": "Абрикоси сушені 200 г Своя лінія",
+   "package_size": 0.2,
+   "package_price_uah": 188.5,
+   "source_url": "https://www.atbmarket.com/catalog/446-gorikhi-sukhofrukti",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 797.5
+  },
+  {
+   "id": "dates",
+   "name": {
+    "uk": "Фініки",
+    "en": "Dates"
+   },
+   "category": "dried_fruit_nuts",
+   "unit": "kg",
+   "price_uah": 334.0,
+   "store": "ATB",
+   "product": "Фініки 200 г Своя лінія сушені",
+   "package_size": 0.2,
+   "package_price_uah": 66.8,
+   "source_url": "https://www.atbmarket.com/catalog/446-gorikhi-sukhofrukti",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "prunes",
+   "name": {
+    "uk": "Чорнослив",
+    "en": "Prunes"
+   },
+   "category": "dried_fruit_nuts",
+   "unit": "kg",
+   "price_uah": 635.0,
+   "store": "Silpo",
+   "product": "Чорнослив «Премія» 200 г",
+   "package_size": 0.2,
+   "package_price_uah": 127.0,
+   "source_url": "https://silpo.ua/search?find=%D1%87%D0%BE%D1%80%D0%BD%D0%BE%D1%81%D0%BB%D0%B8%D0%B2",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "walnuts",
+   "name": {
+    "uk": "Волоські горіхи (ядра)",
+    "en": "Walnut kernels"
+   },
+   "category": "dried_fruit_nuts",
+   "unit": "kg",
+   "price_uah": 660.0,
+   "store": "Silpo",
+   "product": "Горіх волоський ядра «Повна Чаша» 150 г",
+   "package_size": 0.15,
+   "package_price_uah": 99.0,
+   "source_url": "https://silpo.ua/search?find=%D1%8F%D0%B4%D1%80%D0%BE%20%D0%B2%D0%BE%D0%BB%D0%BE%D1%81%D1%8C%D0%BA%D0%BE%D0%B3%D0%BE%20%D0%B3%D0%BE%D1%80%D1%96%D1%85%D0%B0",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 600.6
+  },
+  {
+   "id": "buckwheat",
+   "name": {
+    "uk": "Гречка",
+    "en": "Buckwheat groats"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 97.9,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір гречана",
+   "package_size": 1,
+   "package_price_uah": 97.9,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "rice_long",
+   "name": {
+    "uk": "Рис довгозернистий",
+    "en": "Long-grain rice"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 54.9,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір рис довгозернистий",
+   "package_size": 1,
+   "package_price_uah": 54.9,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "rice_round",
+   "name": {
+    "uk": "Рис круглозернистий",
+    "en": "Round-grain rice"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 54.9,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір рис круглозернистий",
+   "package_size": 1,
+   "package_price_uah": 54.9,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "millet",
+   "name": {
+    "uk": "Пшоно",
+    "en": "Millet"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 50.9,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір пшоно",
+   "package_size": 1,
+   "package_price_uah": 50.9,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 47.0
+  },
+  {
+   "id": "wheat_groats",
+   "name": {
+    "uk": "Пшенична крупа",
+    "en": "Wheat groats"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 19.8,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір пшенична",
+   "package_size": 1,
+   "package_price_uah": 19.8,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pearl_barley",
+   "name": {
+    "uk": "Перлова крупа",
+    "en": "Pearl barley"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 24.5,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір перлова",
+   "package_size": 1,
+   "package_price_uah": 24.5,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "barley_groats",
+   "name": {
+    "uk": "Ячна крупа",
+    "en": "Barley groats"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 22.3,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір Ячна",
+   "package_size": 1,
+   "package_price_uah": 22.3,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "corn_grits",
+   "name": {
+    "uk": "Кукурудзяна крупа",
+    "en": "Corn grits"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 47.37,
+   "store": "ATB",
+   "product": "Крупа 0,8 кг Attuale Кукурудзяна",
+   "package_size": 0.8,
+   "package_price_uah": 37.9,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 42.37
+  },
+  {
+   "id": "bulgur",
+   "name": {
+    "uk": "Булгур",
+    "en": "Bulgur"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 103.6,
+   "store": "ATB",
+   "product": "Суміш 500 г Trapeza Булгур середній",
+   "package_size": 0.5,
+   "package_price_uah": 51.8,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "oats",
+   "name": {
+    "uk": "Вівсяні пластівці",
+    "en": "Rolled oats"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 128.72,
+   "store": "Silpo",
+   "product": "Пластівці «Сквирянка» вівсяні ніжні 400 г",
+   "package_size": 0.4,
+   "package_price_uah": 51.49,
+   "source_url": "https://silpo.ua/search?find=%D0%B2%D1%96%D0%B2%D1%81%D1%8F%D0%BD%D1%96%20%D0%BF%D0%BB%D0%B0%D1%81%D1%82%D1%96%D0%B2%D1%86%D1%96",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "semolina",
+   "name": {
+    "uk": "Манна крупа",
+    "en": "Semolina"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 73.72,
+   "store": "Silpo",
+   "product": "Крупа манна «Сто пудів» 400 г",
+   "package_size": 0.4,
+   "package_price_uah": 29.49,
+   "source_url": "https://silpo.ua/search?find=%D0%BC%D0%B0%D0%BD%D0%BD%D0%B0%20%D0%BA%D1%80%D1%83%D0%BF%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "flour",
+   "name": {
+    "uk": "Борошно пшеничне",
+    "en": "Wheat flour"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 21.2,
+   "store": "ATB",
+   "product": "Борошно 1 кг Розумний вибір пшеничне",
+   "package_size": 1,
+   "package_price_uah": 21.2,
+   "source_url": "https://www.atbmarket.com/catalog/341-boroshno",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pasta",
+   "name": {
+    "uk": "Макарони (спагеті)",
+    "en": "Pasta (spaghetti)"
+   },
+   "category": "grains",
+   "unit": "kg",
+   "price_uah": 129.5,
+   "store": "ATB",
+   "product": "Мак. вир. 400 г La Pasta Спагеті",
+   "package_size": 0.4,
+   "package_price_uah": 51.8,
+   "source_url": "https://www.atbmarket.com/catalog/348-makaronni-virobi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "split_peas",
+   "name": {
+    "uk": "Горох колотий",
+    "en": "Split peas"
+   },
+   "category": "legumes",
+   "unit": "kg",
+   "price_uah": 22.9,
+   "store": "ATB",
+   "product": "Крупа 1 кг Розумний вибір горох",
+   "package_size": 1,
+   "package_price_uah": 22.9,
+   "source_url": "https://www.atbmarket.com/catalog/395-krupi",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "beans_white",
+   "name": {
+    "uk": "Квасоля біла суха",
+    "en": "Dry white beans"
+   },
+   "category": "legumes",
+   "unit": "kg",
+   "price_uah": 189.98,
+   "store": "Silpo",
+   "product": "Квасоля сушена біла 500 г",
+   "package_size": 0.5,
+   "package_price_uah": 94.99,
+   "source_url": "https://silpo.ua/search?find=%D0%BA%D0%B2%D0%B0%D1%81%D0%BE%D0%BB%D1%8F",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 170.98
+  },
+  {
+   "id": "lentils_red",
+   "name": {
+    "uk": "Сочевиця червона",
+    "en": "Red lentils"
+   },
+   "category": "legumes",
+   "unit": "kg",
+   "price_uah": 169.97,
+   "store": "Silpo",
+   "product": "Сочевиця «Сто пудов» червона люкс 350 г",
+   "package_size": 0.35,
+   "package_price_uah": 59.49,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%BE%D1%87%D0%B5%D0%B2%D0%B8%D1%86%D1%8F",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chickpeas",
+   "name": {
+    "uk": "Нут",
+    "en": "Chickpeas"
+   },
+   "category": "legumes",
+   "unit": "kg",
+   "price_uah": 128.87,
+   "store": "Silpo",
+   "product": "Нут Аромікс сушений 450 г",
+   "package_size": 0.45,
+   "package_price_uah": 57.99,
+   "source_url": "https://silpo.ua/search?find=%D0%BD%D1%83%D1%82",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "sugar",
+   "name": {
+    "uk": "Цукор",
+    "en": "Sugar"
+   },
+   "category": "pantry",
+   "unit": "kg",
+   "price_uah": 35.9,
+   "store": "ATB",
+   "product": "Цукор 1 кг",
+   "package_size": 1,
+   "package_price_uah": 35.9,
+   "source_url": "https://www.atbmarket.com/catalog/312-tsukor",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 29.9
+  },
+  {
+   "id": "sunflower_oil",
+   "name": {
+    "uk": "Олія соняшникова рафінована",
+    "en": "Refined sunflower oil"
+   },
+   "category": "pantry",
+   "unit": "l",
+   "price_uah": 97.6,
+   "store": "ATB",
+   "product": "Олія 0,9 л Своя лінія соняшникова рафінована",
+   "package_size": 0.9,
+   "package_price_uah": 87.84,
+   "source_url": "https://www.atbmarket.com/catalog/olia-ta-ocet",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "honey",
+   "name": {
+    "uk": "Мед соняшниковий",
+    "en": "Sunflower honey"
+   },
+   "category": "pantry",
+   "unit": "kg",
+   "price_uah": 422.5,
+   "store": "Silpo",
+   "product": "Мед Beehive соняшниковий 400 г",
+   "package_size": 0.4,
+   "package_price_uah": 169.0,
+   "source_url": "https://silpo.ua/search?find=%D0%BC%D0%B5%D0%B4",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 297.5
+  },
+  {
+   "id": "mayonnaise",
+   "name": {
+    "uk": "Майонез 72%",
+    "en": "Mayonnaise 72%"
+   },
+   "category": "pantry",
+   "unit": "kg",
+   "price_uah": 228.3,
+   "store": "Silpo",
+   "product": "Майонез «Торчин» «Європейський» 72% 300 г",
+   "package_size": 0.3,
+   "package_price_uah": 68.49,
+   "source_url": "https://silpo.ua/search?find=%D0%BC%D0%B0%D0%B9%D0%BE%D0%BD%D0%B5%D0%B7",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "milk_2_5",
+   "name": {
+    "uk": "Молоко 2,5%",
+    "en": "Milk 2.5%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 64.38,
+   "store": "ATB",
+   "product": "Молоко 0,8 кг Своя лінія 2,5%",
+   "package_size": 0.8,
+   "package_price_uah": 51.5,
+   "source_url": "https://www.atbmarket.com/catalog/398-moloko",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 57.37
+  },
+  {
+   "id": "milk_3_2",
+   "name": {
+    "uk": "Молоко 3,2%",
+    "en": "Milk 3.2%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 66.56,
+   "store": "ATB",
+   "product": "Молоко 0,9 кг Молокія 3,2%",
+   "package_size": 0.9,
+   "package_price_uah": 59.9,
+   "source_url": "https://www.atbmarket.com/catalog/398-moloko",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 58.33
+  },
+  {
+   "id": "kefir_1",
+   "name": {
+    "uk": "Кефір 1%",
+    "en": "Kefir 1%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 75.75,
+   "store": "ATB",
+   "product": "Кефір 0,87 кг ПростоНаше 1%",
+   "package_size": 0.87,
+   "package_price_uah": 65.9,
+   "source_url": "https://www.atbmarket.com/catalog/316-kislomolochni-napoi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 66.55
+  },
+  {
+   "id": "kefir_2_5",
+   "name": {
+    "uk": "Кефір 2,5%",
+    "en": "Kefir 2.5%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 80.75,
+   "store": "ATB",
+   "product": "Кефір 400 г Молокія 2,5%",
+   "package_size": 0.4,
+   "package_price_uah": 32.3,
+   "source_url": "https://www.atbmarket.com/catalog/316-kislomolochni-napoi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 70.5
+  },
+  {
+   "id": "ryazhanka",
+   "name": {
+    "uk": "Ряжанка 3,2%",
+    "en": "Ryazhanka (baked fermented milk) 3.2%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 107.47,
+   "store": "ATB",
+   "product": "Ряжанка 0,75 кг ПростоНаше 3,2%",
+   "package_size": 0.75,
+   "package_price_uah": 80.6,
+   "source_url": "https://www.atbmarket.com/catalog/316-kislomolochni-napoi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 93.6
+  },
+  {
+   "id": "sour_cream_15",
+   "name": {
+    "uk": "Сметана 15%",
+    "en": "Sour cream 15%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 132.25,
+   "store": "ATB",
+   "product": "Сметана 400 г Щоденний збір 15%",
+   "package_size": 0.4,
+   "package_price_uah": 52.9,
+   "source_url": "https://www.atbmarket.com/catalog/329-smetana",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 110.75
+  },
+  {
+   "id": "sour_cream_20",
+   "name": {
+    "uk": "Сметана 20%",
+    "en": "Sour cream 20%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 266.33,
+   "store": "ATB",
+   "product": "Сметана 300 г President 20%",
+   "package_size": 0.3,
+   "package_price_uah": 79.9,
+   "source_url": "https://www.atbmarket.com/catalog/329-smetana",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "cottage_0",
+   "name": {
+    "uk": "Сир кисломолочний 0%",
+    "en": "Cottage cheese 0%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 227.22,
+   "store": "ATB",
+   "product": "Сир кисломолочний 180 г День у День 0%",
+   "package_size": 0.18,
+   "package_price_uah": 40.9,
+   "source_url": "https://www.atbmarket.com/catalog/379-sir-kislomolochniy",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 177.22
+  },
+  {
+   "id": "cottage_5",
+   "name": {
+    "uk": "Сир кисломолочний 5%",
+    "en": "Cottage cheese 5%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 238.33,
+   "store": "ATB",
+   "product": "Сир кисломолочний 180 г День у День 5%",
+   "package_size": 0.18,
+   "package_price_uah": 42.9,
+   "source_url": "https://www.atbmarket.com/catalog/379-sir-kislomolochniy",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 188.33
+  },
+  {
+   "id": "cottage_9",
+   "name": {
+    "uk": "Сир кисломолочний 9%",
+    "en": "Cottage cheese 9%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 336.5,
+   "store": "ATB",
+   "product": "Сир кисломолочний 200 г Молокія 9%",
+   "package_size": 0.2,
+   "package_price_uah": 67.3,
+   "source_url": "https://www.atbmarket.com/catalog/379-sir-kislomolochniy",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 266.0
+  },
+  {
+   "id": "yogurt_plain",
+   "name": {
+    "uk": "Йогурт натуральний",
+    "en": "Plain yogurt"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 383.28,
+   "store": "Silpo",
+   "product": "Йогурт Lekker натуральний 3,4-4,5% 180 г",
+   "package_size": 0.18,
+   "package_price_uah": 68.99,
+   "source_url": "https://silpo.ua/search?find=%D0%B9%D0%BE%D0%B3%D1%83%D1%80%D1%82%20%D0%BD%D0%B0%D1%82%D1%83%D1%80%D0%B0%D0%BB%D1%8C%D0%BD%D0%B8%D0%B9",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 222.17
+  },
+  {
+   "id": "butter_72",
+   "name": {
+    "uk": "Масло вершкове 72,6%",
+    "en": "Butter 72.6%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 512.25,
+   "store": "ATB",
+   "product": "Масло 400 г Своя Лінія селянське 72,6%",
+   "package_size": 0.4,
+   "package_price_uah": 204.9,
+   "source_url": "https://www.atbmarket.com/catalog/414-maslo-i-margarin",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 377.25
+  },
+  {
+   "id": "butter_82",
+   "name": {
+    "uk": "Масло вершкове 82%",
+    "en": "Butter 82%"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 626.67,
+   "store": "ATB",
+   "product": "Масло 180 г Дари Карпат екстра 82%",
+   "package_size": 0.18,
+   "package_price_uah": 112.8,
+   "source_url": "https://www.atbmarket.com/catalog/414-maslo-i-margarin",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 516.11
+  },
+  {
+   "id": "hard_cheese",
+   "name": {
+    "uk": "Сир твердий 50%",
+    "en": "Hard cheese 50% fat in dry matter"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 695.33,
+   "store": "ATB",
+   "product": "Сир твердий 150 г Комо Вершковий 50%",
+   "package_size": 0.15,
+   "package_price_uah": 104.3,
+   "source_url": "https://www.atbmarket.com/catalog/433-siri-tverdi",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 466.0
+  },
+  {
+   "id": "brynza",
+   "name": {
+    "uk": "Бринза",
+    "en": "Brynza (brined cheese)"
+   },
+   "category": "dairy",
+   "unit": "kg",
+   "price_uah": 499.94,
+   "store": "Silpo",
+   "product": "Сир Ферма Бринза розсільний 35% 180 г",
+   "package_size": 0.18,
+   "package_price_uah": 89.99,
+   "source_url": "https://silpo.ua/search?find=%D0%B1%D1%80%D0%B8%D0%BD%D0%B7%D0%B0",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 349.44
+  },
+  {
+   "id": "eggs",
+   "name": {
+    "uk": "Яйця курячі, 1 категорія",
+    "en": "Chicken eggs, grade 1"
+   },
+   "category": "eggs",
+   "unit": "10pcs",
+   "price_uah": 57.9,
+   "store": "ATB",
+   "product": "Яйце куряче 10 шт Своя лінія 1 категорія",
+   "package_size": 1,
+   "package_price_uah": 57.9,
+   "source_url": "https://www.atbmarket.com/catalog/381-yaytsya-kuryachi-perepelini",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chicken_whole",
+   "name": {
+    "uk": "Курка (тушка)",
+    "en": "Whole chicken"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 135.59,
+   "store": "ATB",
+   "product": "Тушка куряча Наша Ряба охолоджена",
+   "package_size": 1,
+   "package_price_uah": 135.59,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chicken_breast",
+   "name": {
+    "uk": "Куряче філе",
+    "en": "Chicken breast fillet"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 259.89,
+   "store": "ATB",
+   "product": "Філе курчат-бройлерів Чебатурочка охолоджене",
+   "package_size": 1,
+   "package_price_uah": 259.89,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chicken_thigh_fillet",
+   "name": {
+    "uk": "Філе курячого стегна",
+    "en": "Chicken thigh fillet"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 296.65,
+   "store": "ATB",
+   "product": "Філе стегна куряче Супер Філео охолоджене",
+   "package_size": 1,
+   "package_price_uah": 296.65,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 199.89
+  },
+  {
+   "id": "chicken_thigh",
+   "name": {
+    "uk": "Куряче стегно з кісткою",
+    "en": "Chicken thigh, bone-in"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 219.0,
+   "store": "Silpo",
+   "product": "Стегно куряче Епікур охолоджене (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 21.9,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D1%82%D0%B5%D0%B3%D0%BD%D0%BE%20%D0%BA%D1%83%D1%80%D1%8F%D1%87%D0%B5",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 174.0
+  },
+  {
+   "id": "chicken_drumstick",
+   "name": {
+    "uk": "Куряча гомілка",
+    "en": "Chicken drumsticks"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 123.49,
+   "store": "ATB",
+   "product": "Гомілка курчат-бройлерів Чебатурочка охолоджена",
+   "package_size": 1,
+   "package_price_uah": 123.49,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chicken_wings",
+   "name": {
+    "uk": "Курячі крила",
+    "en": "Chicken wings"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 153.79,
+   "store": "ATB",
+   "product": "Крило куряче Наша Ряба охолоджене",
+   "package_size": 1,
+   "package_price_uah": 153.79,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chicken_liver",
+   "name": {
+    "uk": "Печінка куряча",
+    "en": "Chicken liver"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 157.71,
+   "store": "ATB",
+   "product": "Печінка куряча Наша Ряба охолоджена 700 г",
+   "package_size": 0.7,
+   "package_price_uah": 110.4,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "chicken_mince",
+   "name": {
+    "uk": "Фарш курячий",
+    "en": "Ground chicken"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 219.2,
+   "store": "ATB",
+   "product": "Фарш Вінницькі курчата Курячий охолоджений 500 г",
+   "package_size": 0.5,
+   "package_price_uah": 109.6,
+   "source_url": "https://www.atbmarket.com/catalog/maso",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 173.8
+  },
+  {
+   "id": "pork_shoulder",
+   "name": {
+    "uk": "Свинина (лопатка)",
+    "en": "Pork shoulder"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 243.99,
+   "store": "ATB",
+   "product": "Лопаткова частина Глобино свиняча охолоджена",
+   "package_size": 1,
+   "package_price_uah": 243.99,
+   "source_url": "https://www.atbmarket.com/catalog/344-m-yaso-okholodzhene",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pork_ham",
+   "name": {
+    "uk": "Свинина (биток без кістки)",
+    "en": "Pork leg, boneless"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 317.9,
+   "store": "Silpo",
+   "product": "Свинина, биток без кістки охолоджений (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 31.79,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%B2%D0%B8%D0%BD%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pork_belly",
+   "name": {
+    "uk": "Свиняча грудинка",
+    "en": "Pork belly"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 239.0,
+   "store": "Silpo",
+   "product": "Свинина, грудинка охолоджена (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 23.9,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%B2%D0%B8%D0%BD%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pork_goulash",
+   "name": {
+    "uk": "Свинина (гуляш)",
+    "en": "Pork goulash cuts"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 224.0,
+   "store": "Silpo",
+   "product": "Свинина, гуляш охолоджений фасований (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 22.4,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%B2%D0%B8%D0%BD%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pork_shank",
+   "name": {
+    "uk": "Свиняча рулька",
+    "en": "Pork knuckle"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 134.0,
+   "store": "Silpo",
+   "product": "Свинина, рулька охолоджена (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 13.4,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%B2%D0%B8%D0%BD%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pork_mince",
+   "name": {
+    "uk": "Фарш свинячий",
+    "en": "Ground pork"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 209.0,
+   "store": "Silpo",
+   "product": "Фарш свинячий охолоджений ваговий (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 20.9,
+   "source_url": "https://silpo.ua/search?find=%D1%84%D0%B0%D1%80%D1%88%20%D1%81%D0%B2%D0%B8%D0%BD%D1%8F%D1%87%D0%B8%D0%B9",
+   "checked_on": "2026-12-16",
+   "promo_price_uah": 169.0
+  },
+  {
+   "id": "mixed_mince",
+   "name": {
+    "uk": "Фарш свинно-яловичий",
+    "en": "Ground pork and beef"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 328.9,
+   "store": "Silpo",
+   "product": "Фарш домашній яловичина та свинина (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 32.89,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%B2%D0%B8%D0%BD%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "salo",
+   "name": {
+    "uk": "Сало свиняче",
+    "en": "Salo (pork fat)"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 369.0,
+   "store": "Silpo",
+   "product": "Свиняче сало «Фермерське» (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 36.9,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%B0%D0%BB%D0%BE",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "beef_shoulder",
+   "name": {
+    "uk": "Яловичина (лопатка)",
+    "en": "Beef shoulder"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 434.0,
+   "store": "Silpo",
+   "product": "Яловичина, лопатка охолоджена (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 43.4,
+   "source_url": "https://silpo.ua/search?find=%D1%8F%D0%BB%D0%BE%D0%B2%D0%B8%D1%87%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "beef_brisket",
+   "name": {
+    "uk": "Яловичина (грудина)",
+    "en": "Beef brisket"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 254.0,
+   "store": "Silpo",
+   "product": "Яловичина, грудина охолоджена (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 25.4,
+   "source_url": "https://silpo.ua/search?find=%D1%8F%D0%BB%D0%BE%D0%B2%D0%B8%D1%87%D0%B8%D0%BD%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "boiled_sausage",
+   "name": {
+    "uk": "Ковбаса варена (лікарська)",
+    "en": "Boiled sausage (doktorskaya-type)"
+   },
+   "category": "meat",
+   "unit": "kg",
+   "price_uah": 559.0,
+   "store": "Silpo",
+   "product": "Ковбаса «Алан» «Лікарська» варена (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 55.9,
+   "source_url": "https://silpo.ua/search?find=%D0%BA%D0%BE%D0%B2%D0%B1%D0%B0%D1%81%D0%B0%20%D0%B2%D0%B0%D1%80%D0%B5%D0%BD%D0%B0%20%D0%BB%D1%96%D0%BA%D0%B0%D1%80%D1%81%D1%8C%D0%BA%D0%B0",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "hake_fillet",
+   "name": {
+    "uk": "Хек (філе, заморожений)",
+    "en": "Hake fillet, frozen"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 339.89,
+   "store": "ATB",
+   "product": "Хек День у День філе с/м",
+   "package_size": 1,
+   "package_price_uah": 339.89,
+   "source_url": "https://www.atbmarket.com/catalog/riba",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pangasius_fillet",
+   "name": {
+    "uk": "Пангасіус (філе, заморожений)",
+    "en": "Pangasius fillet, frozen"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 257.79,
+   "store": "ATB",
+   "product": "Пангасіус Norven філе б/ш с/м",
+   "package_size": 1,
+   "package_price_uah": 257.79,
+   "source_url": "https://www.atbmarket.com/catalog/riba",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "pollock",
+   "name": {
+    "uk": "Минтай заморожений",
+    "en": "Alaska pollock, frozen"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 314.0,
+   "store": "Silpo",
+   "product": "Минтай північноамериканський свіжоморожений (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 31.4,
+   "source_url": "https://silpo.ua/search?find=%D0%BC%D0%B8%D0%BD%D1%82%D0%B0%D0%B9",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "mackerel",
+   "name": {
+    "uk": "Скумбрія заморожена",
+    "en": "Mackerel, frozen"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 515.9,
+   "store": "Silpo",
+   "product": "Скумбрія свіжоморожена (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 51.59,
+   "source_url": "https://silpo.ua/search?find=%D1%81%D0%BA%D1%83%D0%BC%D0%B1%D1%80%D1%96%D1%8F",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "herring_salted",
+   "name": {
+    "uk": "Оселедець слабосолений",
+    "en": "Lightly salted herring"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 329.0,
+   "store": "Silpo",
+   "product": "Оселедець слабосолений (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 32.9,
+   "source_url": "https://silpo.ua/search?find=%D0%BE%D1%81%D0%B5%D0%BB%D0%B5%D0%B4%D0%B5%D1%86%D1%8C",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "carp",
+   "name": {
+    "uk": "Короп охолоджений",
+    "en": "Carp, chilled"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 329.0,
+   "store": "Silpo",
+   "product": "Короп охолоджений (ціна за 100 г)",
+   "package_size": 0.1,
+   "package_price_uah": 32.9,
+   "source_url": "https://silpo.ua/search?find=%D0%BA%D0%BE%D1%80%D0%BE%D0%BF",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "baltic_herring",
+   "name": {
+    "uk": "Салака",
+    "en": "Baltic herring"
+   },
+   "category": "fish",
+   "unit": "kg",
+   "price_uah": 181.14,
+   "store": "ATB",
+   "product": "Салака 0,7 кг",
+   "package_size": 0.7,
+   "package_price_uah": 126.8,
+   "source_url": "https://www.atbmarket.com/catalog/riba",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "rye_bread",
+   "name": {
+    "uk": "Хліб житньо-пшеничний",
+    "en": "Rye-wheat bread"
+   },
+   "category": "bread",
+   "unit": "kg",
+   "price_uah": 72.4,
+   "store": "ATB",
+   "product": "Хліб 0,5 кг Кулиничі Житній заварний класичний",
+   "package_size": 0.5,
+   "package_price_uah": 36.2,
+   "source_url": "https://www.atbmarket.com/catalog/331-khlib",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "wheat_bread",
+   "name": {
+    "uk": "Хліб пшеничний",
+    "en": "Wheat bread"
+   },
+   "category": "bread",
+   "unit": "kg",
+   "price_uah": 61.5,
+   "store": "ATB",
+   "product": "Хліб 0,6 кг Кулиничі пшеничний подовий",
+   "package_size": 0.6,
+   "package_price_uah": 36.9,
+   "source_url": "https://www.atbmarket.com/catalog/331-khlib",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "whole_grain_bread",
+   "name": {
+    "uk": "Хліб цільнозерновий",
+    "en": "Whole-grain bread"
+   },
+   "category": "bread",
+   "unit": "kg",
+   "price_uah": 65.6,
+   "store": "ATB",
+   "product": "Хліб 0,5 кг Агробізнес Цільнозерновий на черені",
+   "package_size": 0.5,
+   "package_price_uah": 32.8,
+   "source_url": "https://www.atbmarket.com/catalog/331-khlib",
+   "checked_on": "2026-12-16"
+  },
+  {
+   "id": "baton",
+   "name": {
+    "uk": "Батон",
+    "en": "White loaf (baton)"
+   },
+   "category": "bread",
+   "unit": "kg",
+   "price_uah": 66.25,
+   "store": "ATB",
+   "product": "Батон 400 г Агробізнес Нарізний",
+   "package_size": 0.4,
+   "package_price_uah": 26.5,
+   "source_url": "https://www.atbmarket.com/catalog/333-baton",
+   "checked_on": "2026-12-16"
+  }
+ ]
+}

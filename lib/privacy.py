@@ -1,0 +1,579 @@
+"""Privacy core (stream G): what we keep about a user, how to export it,
+delete it, and when it expires.
+
+The texts in ``legal/`` promise four things this module makes true:
+
+* ``/delete`` removes every row about the user, except payment records,
+  which stay for accounting (``RETAINED_TABLES``);
+* ``/export`` hands the user all of it as one JSON file;
+* health data is stored only with consent, and withdrawing consent deletes it;
+* the full model answer is cleared after ``AI_RAW_RETENTION_DAYS`` and
+  accounts idle for ``INACTIVE_MONTHS`` are warned, then deleted.
+
+Registry
+--------
+Every table holding per-user rows must appear in exactly one of:
+
+``USER_TABLES``     deleted by ``/delete`` and exported by ``/export``;
+``HEALTH_TABLES``   same, and also deleted when health consent is withdrawn;
+``RETAINED_TABLES`` kept after ``/delete`` (payments), still exported.
+
+``tests/test_stream_g.py`` parses the schema (legacy ``init_db`` plus every
+``lib/migrations/m*.py``) and fails when a table with a user-id column is in
+none of them. Streams adding tables add one line here::
+
+    HEALTH_TABLES["wellbeing_logs"] = "user_id"   # stream F
+    USER_TABLES["memory_facts"] = "user_id"       # stream H
+    RETAINED_TABLES["payments"] = ("user_id", "accounting, 3 years")  # D
+
+Tables without a per-user column that still mention users go to
+``NON_USER_TABLES`` with a note on how they are handled.
+
+Callers: ``lib/handlers/privacy.py`` (commands, consent buttons), stream F
+(``has_health_consent`` before saving a wellbeing note), stream B's cron
+(``purge_expired`` once a day).
+"""
+from __future__ import annotations
+
+import html as _html
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+from lib import flags
+
+FLAG = "privacy_cmds"
+
+# ---------- Retention: proposals from legal/README.md §2 ----------
+# AWAITING OWNER DECISION (legal/README.md §6.2). The same numbers are
+# substituted into the /privacy text, so changing one here changes both the
+# behaviour and the promise.
+AI_RAW_RETENTION_DAYS = 90        # meals.ai_raw_response -> NULL after this
+INACTIVE_MONTHS = 24              # idle this long -> warning
+INACTIVE_GRACE_DAYS = 30          # ... then deleted this long after the warning
+PAYMENTS_RETENTION_YEARS = 3      # promised in texts; purge belongs to stream D
+PURGE_BATCH = 200                 # users warned / deleted per purge run
+
+# Version of the health-consent text the user agreed to. Bump when the text
+# in legal/*/health_consent.md (and the i18n keys) changes materially.
+HEALTH_CONSENT_VERSION = "2026-12-16-draft"
+
+# Values for the {placeholders} of the /privacy and /terms texts.
+# AWAITING OWNER DECISION: entries marked TBD are not decided yet
+# (legal/README.md §2, §6). They render visibly so a tester notices.
+LEGAL_VALUES: dict[str, Any] = {
+    "inactive_months": INACTIVE_MONTHS,
+    "ai_raw_days": AI_RAW_RETENTION_DAYS,
+    "payments_years": PAYMENTS_RETENTION_YEARS,
+    "price_month": 250,               # plan §11, not approved
+    "price_year": 1990,               # plan §11, not approved
+    "trial_days": 7,                  # plan §11, not approved
+    "operator_name": "[TBD operator_name]",
+    "support_contact": "[TBD support_contact]",
+    "governing_law": "[TBD governing_law]",
+    "privacy_full_url": "[TBD privacy_full_url]",
+    "terms_full_url": "[TBD terms_full_url]",
+}
+
+
+def legal_values() -> dict[str, Any]:
+    return dict(LEGAL_VALUES)
+
+
+# ---------- Registry: table -> user-id column ----------
+
+# Deleted by /delete, exported by /export. Order is the delete order;
+# ``users`` is handled last, separately.
+USER_TABLES: dict[str, str] = {
+    "pending_photos": "user_id",
+    "pending_analyses": "user_id",
+    "chat_sessions": "user_id",
+    "daily_recommendations": "user_id",
+    "daily_logs": "user_id",
+    "meals": "user_id",
+    "water_logs": "user_id",
+    "water_prefs": "user_id",
+    "weight_history": "user_id",
+    "usage_quota": "user_id",
+    "user_streaks": "user_id",
+    "corrections": "user_id",
+    "user_food_aliases": "user_id",
+    "menu_ocr_results": "user_id",
+    "meal_plans": "user_id",
+    "saved_recipes": "user_id",
+    "user_profiles": "user_id",
+    "user_consents": "user_id",
+    "user_activity": "user_id",
+}
+
+# Special-category (health) data: deleted by /delete AND by withdrawing
+# health consent. Stream F adds its wellbeing tables here.
+HEALTH_TABLES: dict[str, str] = {
+    "user_health_profile": "user_id",
+}
+
+# Columns of otherwise-kept tables that are derived from health data and
+# are cleared when consent is withdrawn: the allergen / Crohn warnings and
+# the full model answer were computed from the user's allergens and
+# conditions, so they would reveal them.
+HEALTH_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
+    # table: (user column, columns to NULL)
+    "meals": ("user_id", ("allergen_warnings", "crohn_warnings", "ai_raw_response")),
+}
+
+# Kept after /delete: (user column, why). Exported, never deleted here.
+# Stream D adds its payment tables, e.g.
+#   RETAINED_TABLES["star_payments"] = ("user_id", "accounting, refunds")
+RETAINED_TABLES: dict[str, tuple[str, str]] = {}
+
+# The account root. Deleted last.
+ROOT_TABLE = ("users", "user_id")
+
+# Tables with no per-user column, and how user ids inside them are handled.
+NON_USER_TABLES: dict[str, str] = {
+    "schema_meta": "schema version only",
+    "cron_runs": "user ids inside result_json / error are scrubbed by delete_user_data",
+    "processed_updates": "Telegram update_id only (stream A dedupe), pruned after 2 days",
+}
+
+
+def deletable_tables() -> list[tuple[str, str]]:
+    """(table, column) in delete order: health, then the rest, then users."""
+    return list(HEALTH_TABLES.items()) + list(USER_TABLES.items()) + [ROOT_TABLE]
+
+
+def exportable_tables() -> list[tuple[str, str]]:
+    """(table, column) included in /export: everything we hold about the user."""
+    return ([ROOT_TABLE] + list(USER_TABLES.items()) + list(HEALTH_TABLES.items())
+            + [(t, c) for t, (c, _) in RETAINED_TABLES.items()])
+
+
+def is_enabled(user_id: int | None) -> bool:
+    return flags.is_enabled(FLAG, user_id)
+
+
+# ---------- Small DB helpers ----------
+
+def _table_exists(cur, table: str) -> bool:
+    """True if ``table`` exists. Registry entries from streams that are not
+    merged yet (or a DB not migrated yet) must not abort the transaction."""
+    cur.execute("SELECT to_regclass(%s)", (table,))
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------- Consent ----------
+
+HEALTH = "health"
+STATUS_PROMPTED = "prompted"
+STATUS_GRANTED = "granted"
+STATUS_DECLINED = "declined"
+STATUS_REVOKED = "revoked"
+
+
+def consent_status(conn, user_id: int, kind: str = HEALTH) -> str | None:
+    """``prompted`` / ``granted`` / ``declined`` / ``revoked``, or None if
+    the user was never asked."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT status FROM user_consents WHERE user_id = %s AND kind = %s",
+            (user_id, kind),
+        )
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def has_health_consent(conn, user_id: int) -> bool:
+    """Public check for every writer of health data (stream F before a
+    wellbeing note, the /health input). Without it, do not store."""
+    return consent_status(conn, user_id, HEALTH) == STATUS_GRANTED
+
+
+def set_consent(conn, user_id: int, status: str, kind: str = HEALTH,
+                commit: bool = True) -> None:
+    """Record a decision (granted / declined / revoked) with the text version."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO user_consents (user_id, kind, status, text_version, decided_at)
+               VALUES (%s, %s, %s, %s, now())
+               ON CONFLICT (user_id, kind) DO UPDATE SET
+                   status = EXCLUDED.status,
+                   text_version = EXCLUDED.text_version,
+                   decided_at = EXCLUDED.decided_at""",
+            (user_id, kind, status, HEALTH_CONSENT_VERSION),
+        )
+    if commit:
+        conn.commit()
+
+
+def mark_consent_prompted(conn, user_id: int, kind: str = HEALTH) -> bool:
+    """Stamp that the consent question was shown. Returns False if the user
+    already has a row (asked before or decided), so callers ask only once."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO user_consents (user_id, kind, status, prompted_at)
+               VALUES (%s, %s, %s, now())
+               ON CONFLICT (user_id, kind) DO NOTHING""",
+            (user_id, kind, STATUS_PROMPTED),
+        )
+        inserted = cur.rowcount > 0
+    conn.commit()
+    return inserted
+
+
+def has_health_data(conn, user_id: int) -> bool:
+    """True if the pre-2.0 health profile holds anything."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT 1 FROM user_health_profile
+               WHERE user_id = %s
+                 AND (cardinality(allergens) > 0 OR cardinality(conditions) > 0
+                      OR notes <> '')""",
+            (user_id,),
+        )
+        return cur.fetchone() is not None
+
+
+def needs_existing_health_prompt(conn, user_id: int) -> bool:
+    """True for a pre-2.0 user whose health profile holds data and who was
+    never asked about consent. One round trip: this runs per message."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT EXISTS (
+                   SELECT 1 FROM user_health_profile
+                   WHERE user_id = %s
+                     AND (cardinality(allergens) > 0 OR cardinality(conditions) > 0
+                          OR notes <> ''))
+               AND NOT EXISTS (
+                   SELECT 1 FROM user_consents WHERE user_id = %s AND kind = %s)""",
+            (user_id, user_id, HEALTH),
+        )
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def delete_health_data(conn, user_id: int, commit: bool = True) -> dict[str, int]:
+    """Delete every health row of the user and clear health-derived columns.
+    The diary itself stays. Also drops the /ask conversation (it may have
+    discussed symptoms; it expires in an hour anyway)."""
+    counts: dict[str, int] = {}
+    with conn.cursor() as cur:
+        for table, col in HEALTH_TABLES.items():
+            if not _table_exists(cur, table):
+                continue
+            cur.execute(f"DELETE FROM {table} WHERE {col} = %s", (user_id,))
+            counts[table] = cur.rowcount
+        for table, (col, cols) in HEALTH_COLUMNS.items():
+            if not _table_exists(cur, table):
+                continue
+            sets = ", ".join(f"{c} = NULL" for c in cols)
+            cur.execute(f"UPDATE {table} SET {sets} WHERE {col} = %s", (user_id,))
+            counts[f"{table}.health_columns"] = cur.rowcount
+        cur.execute("DELETE FROM chat_sessions WHERE user_id = %s", (user_id,))
+        counts["chat_sessions"] = cur.rowcount
+    if commit:
+        conn.commit()
+    return counts
+
+
+def revoke_health_consent(conn, user_id: int) -> dict[str, int]:
+    """Withdraw consent and delete the data in one transaction."""
+    try:
+        counts = delete_health_data(conn, user_id, commit=False)
+        set_consent(conn, user_id, STATUS_REVOKED, commit=False)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return counts
+
+
+def decline_health_consent(conn, user_id: int, delete_existing: bool = False) -> None:
+    """Record "not now". ``delete_existing`` is for pre-2.0 users who chose
+    "delete my health data" instead of agreeing."""
+    try:
+        if delete_existing:
+            delete_health_data(conn, user_id, commit=False)
+        set_consent(conn, user_id, STATUS_DECLINED, commit=False)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def grant_health_consent(conn, user_id: int) -> None:
+    set_consent(conn, user_id, STATUS_GRANTED)
+
+
+# ---------- Delete ----------
+
+def _scrub_cron_runs(cur, user_id: int) -> int:
+    """Crons store per-user errors as ``{"user_id": ..., "error": ...}`` in
+    ``cron_runs.result_json`` (FIX_PLAN 3.2). Replace the id with null so the
+    observability rows survive without pointing at a deleted person."""
+    if not _table_exists(cur, "cron_runs"):
+        return 0
+    needle = str(int(user_id))
+    cur.execute(
+        "SELECT id, result_json, error FROM cron_runs "
+        "WHERE result_json LIKE %s OR error LIKE %s",
+        (f"%{needle}%", f"%{needle}%"),
+    )
+    rows = cur.fetchall()
+    changed = 0
+    for run_id, result_json, err in rows:
+        new_json = _scrub_json_text(result_json, int(user_id))
+        new_err = _scrub_text(err, int(user_id))
+        if new_json != result_json or new_err != err:
+            cur.execute(
+                "UPDATE cron_runs SET result_json = %s, error = %s WHERE id = %s",
+                (new_json, new_err, run_id),
+            )
+            changed += 1
+    return changed
+
+
+def _scrub_json_text(raw: str | None, user_id: int) -> str | None:
+    if not raw:
+        return raw
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return _scrub_text(raw, user_id)
+
+    def walk(v):
+        if isinstance(v, dict):
+            return {k: (None if k.endswith("user_id") and _same_id(x, user_id) else walk(x))
+                    for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v if not _same_id(x, user_id)]
+        if isinstance(v, str):
+            return _scrub_text(v, user_id)
+        return v
+
+    return json.dumps(walk(data), ensure_ascii=False)
+
+
+def _scrub_text(text: str | None, user_id: int) -> str | None:
+    """Replace the id as a whole number only (not inside a longer id)."""
+    if not text:
+        return text
+    return re.sub(rf"(?<!\d){int(user_id)}(?!\d)", "[deleted]", text)
+
+
+def _same_id(value, user_id: int) -> bool:
+    try:
+        return not isinstance(value, bool) and int(value) == user_id
+    except (TypeError, ValueError):
+        return False
+
+
+def delete_user_data(conn, user_id: int) -> dict[str, int]:
+    """Delete everything about ``user_id`` except ``RETAINED_TABLES``, in one
+    transaction. Returns rows deleted per table. Raises (after rollback) on
+    a DB error, so the caller can tell the user it did not happen."""
+    counts: dict[str, int] = {}
+    try:
+        with conn.cursor() as cur:
+            for table, col in deletable_tables():
+                if not _table_exists(cur, table):
+                    continue
+                cur.execute(f"DELETE FROM {table} WHERE {col} = %s", (user_id,))
+                counts[table] = cur.rowcount
+            counts["cron_runs.scrubbed"] = _scrub_cron_runs(cur, user_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return counts
+
+
+# ---------- Export ----------
+
+EXPORT_FORMAT = "kuswise-export/1"
+
+
+def export_user_data(conn, user_id: int) -> dict[str, Any]:
+    """Everything we hold about the user, as plain JSON-able data."""
+    tables: dict[str, list[dict[str, Any]]] = {}
+    with conn.cursor() as cur:
+        for table, col in exportable_tables():
+            if not _table_exists(cur, table):
+                continue
+            cur.execute(f"SELECT * FROM {table} WHERE {col} = %s", (user_id,))
+            names = [d[0] for d in (cur.description or [])]
+            rows = [dict(zip(names, r)) for r in cur.fetchall()]
+            if rows:
+                tables[table] = rows
+    return {
+        "format": EXPORT_FORMAT,
+        "exported_at": _now().isoformat(),
+        "user_id": user_id,
+        "retained_after_delete": sorted(RETAINED_TABLES),
+        "tables": tables,
+    }
+
+
+def _json_default(v):
+    if isinstance(v, datetime):
+        return v.isoformat()
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return None
+    return str(v)
+
+
+def export_json_bytes(data: dict[str, Any]) -> bytes:
+    return json.dumps(data, ensure_ascii=False, indent=2, default=_json_default).encode("utf-8")
+
+
+# ---------- Activity + retention ----------
+
+def touch_activity(conn, user_id: int) -> None:
+    """Refresh the user's last activity (at most one write per hour) and
+    cancel a pending inactivity warning."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO user_activity (user_id, last_seen_at)
+               VALUES (%s, now())
+               ON CONFLICT (user_id) DO UPDATE SET
+                   last_seen_at = now(), inactive_warned_at = NULL
+               WHERE user_activity.last_seen_at < now() - interval '1 hour'
+                  OR user_activity.inactive_warned_at IS NOT NULL""",
+            (user_id,),
+        )
+    conn.commit()
+
+
+def _default_warn(conn, user_id: int) -> str:
+    """Send the inactivity warning. ``sent`` / ``blocked`` / ``failed``."""
+    from lib import i18n
+    from lib.database import get_profile, set_blocked
+    from lib.telegram_helpers import send_message
+
+    profile = get_profile(conn, user_id)
+    text = i18n.t("privacy.inactive_warning", locale=i18n.locale_of(profile),
+                  months=INACTIVE_MONTHS, days=INACTIVE_GRACE_DAYS)
+    resp = send_message(user_id, text)
+    if isinstance(resp, dict) and resp.get("ok") is False:
+        if resp.get("error_code") in (400, 403):
+            try:
+                set_blocked(conn, user_id, True)
+            except Exception:
+                conn.rollback()
+            return "blocked"
+        return "failed"
+    return "sent"
+
+
+def purge_expired(conn, *, dry_run: bool = False,
+                  warn: Callable[[Any, int], str] | None = None,
+                  now: datetime | None = None) -> dict[str, Any]:
+    """Apply the retention rules. Meant for a daily cron (stream B).
+
+    1. ``meals.ai_raw_response`` older than ``AI_RAW_RETENTION_DAYS`` -> NULL.
+    2. Every user gets a ``user_activity`` row (missing ones start "now", so
+       the clock never runs backwards for users from before this table).
+    3. Idle ``INACTIVE_MONTHS`` and not warned -> warning message, stamp.
+    4. Warned ``INACTIVE_GRACE_DAYS`` ago and not back since -> full delete.
+
+    Runs only when the ``privacy_cmds`` flag is ``on`` for everyone: deleting
+    accounts must not start before the texts are published. Returns counters
+    for ``cron_runs.result_json`` (ids are not included).
+    """
+    if flags.mode(FLAG) != "on":
+        return {"ok": True, "skipped": "flag_off"}
+    warn = warn or _default_warn
+    now = now or _now()
+    raw_cutoff = (now - timedelta(days=AI_RAW_RETENTION_DAYS)).isoformat()
+    result: dict[str, Any] = {"ok": True, "dry_run": dry_run}
+
+    with conn.cursor() as cur:
+        if dry_run:
+            cur.execute(
+                "SELECT count(*) FROM meals WHERE ai_raw_response IS NOT NULL "
+                "AND created_at < %s", (raw_cutoff,))
+            result["ai_raw_cleared"] = (cur.fetchone() or [0])[0]
+        else:
+            cur.execute(
+                "UPDATE meals SET ai_raw_response = NULL "
+                "WHERE ai_raw_response IS NOT NULL AND created_at < %s", (raw_cutoff,))
+            result["ai_raw_cleared"] = cur.rowcount
+            cur.execute(
+                "INSERT INTO user_activity (user_id, last_seen_at) "
+                "SELECT user_id, %s FROM users ON CONFLICT (user_id) DO NOTHING", (now,))
+            result["activity_seeded"] = cur.rowcount
+    conn.commit()
+
+    warn_before = now - _months(INACTIVE_MONTHS)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT user_id FROM user_activity "
+            "WHERE inactive_warned_at IS NULL AND last_seen_at < %s "
+            "ORDER BY last_seen_at LIMIT %s", (warn_before, PURGE_BATCH))
+        to_warn = [r[0] for r in cur.fetchall()]
+    warned = {"sent": 0, "blocked": 0, "failed": 0}
+    for uid in to_warn:
+        if dry_run:
+            continue
+        try:
+            outcome = warn(conn, uid)
+        except Exception:
+            outcome = "failed"
+        warned[outcome] = warned.get(outcome, 0) + 1
+        if outcome == "failed":
+            continue  # retry tomorrow; the grace period starts only once warned
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE user_activity SET inactive_warned_at = %s WHERE user_id = %s",
+                (now, uid))
+        conn.commit()
+    result["inactive_to_warn"] = len(to_warn)
+    result["inactive_warned"] = warned
+
+    delete_before = now - timedelta(days=INACTIVE_GRACE_DAYS)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT user_id FROM user_activity "
+            "WHERE inactive_warned_at IS NOT NULL AND inactive_warned_at < %s "
+            "AND last_seen_at < inactive_warned_at "
+            "ORDER BY inactive_warned_at LIMIT %s", (delete_before, PURGE_BATCH))
+        to_delete = [r[0] for r in cur.fetchall()]
+    deleted = errors = 0
+    for uid in to_delete:
+        if dry_run:
+            continue
+        try:
+            delete_user_data(conn, uid)
+            deleted += 1
+        except Exception:
+            errors += 1
+    result["inactive_to_delete"] = len(to_delete)
+    result["inactive_deleted"] = deleted
+    result["inactive_delete_errors"] = errors
+    return result
+
+
+def _months(n: int) -> timedelta:
+    # Retention is "about N months"; 30.44 days per month is precise enough.
+    return timedelta(days=round(n * 30.44))
+
+
+# ---------- Admin channel (FIX_PLAN 3.5) ----------
+
+_GOAL_LABELS = {"lose": "🔥 Lose", "maintain": "⚖️ Maintain", "gain": "💪 Gain"}
+
+
+def admin_new_user_text(profile: dict) -> str:
+    """New-user post for ADMIN_NOTIFY_CHAT_ID: id and goal only. Name,
+    @username, weight, height, age and sex stay out of the channel; look
+    them up in the admin panel when needed."""
+    profile = profile or {}
+    goal = profile.get("goal") or ""
+    goal_lbl = _GOAL_LABELS.get(goal) or (_html.escape(str(goal)) if goal else "—")
+    uid = _html.escape(str(profile.get("user_id") or "—"))
+    return f"🆕 <b>New user onboarded</b>\nid <code>{uid}</code> · 🎯 Goal: {goal_lbl}"

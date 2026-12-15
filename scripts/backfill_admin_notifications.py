@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""One-shot: post the missed admin-channel notifications for the 7 users
-finalised today by `backfill_finish_onboarding.py`.
+"""One-shot: post missed admin-channel notifications for given users.
 
 Why this exists
 ---------------
 The earlier finish-line backfill (commit 4978600) replicated the
 user-side welcome message but never called `_notify_admin_new_user`.
-Hence: the 7 users got their "🎉 All set!" messages, but the
+Hence: those users got their "🎉 All set!" messages, but the
 ADMIN_NOTIFY_CHAT_ID channel never saw their notifications.
 
-This script targets those 7 user_ids specifically and posts the
-standard `format_new_user_notification` for each, then stamps the new
+This script takes the user ids on the command line and posts the
+standard id + goal notification (`lib.privacy.admin_new_user_text`,
+FIX_PLAN 3.5) for each, then stamps the
 `admin_notified_at` column so re-runs are no-ops. Going forward the
 column is populated by `_finalize_onboarding` on the normal happy
 path, so this script is a one-time bridge.
 
 Usage::
 
-    .venv/bin/python scripts/backfill_admin_notifications.py
-    .venv/bin/python scripts/backfill_admin_notifications.py --dry-run
+    .venv/bin/python scripts/backfill_admin_notifications.py --user-ids 1,2,3
+    .venv/bin/python scripts/backfill_admin_notifications.py --user-ids 1,2,3 --dry-run
 
 Reads ``TELEGRAM_BOT_TOKEN``, ``ADMIN_NOTIFY_CHAT_ID``, and
 ``DATABASE_URL`` from env / ``.env``.
@@ -44,52 +44,22 @@ except ImportError:
 
 from lib.config import ADMIN_NOTIFY_CHAT_ID
 from lib.database import get_conn, get_profile, update_profile
-from lib.formatters import format_new_user_notification
+from lib.privacy import admin_new_user_text
 from lib.telegram_helpers import send_message
 
 
-# The 7 users finalised by backfill_finish_onboarding.py on 2026-05-27
-# whose admin-channel notification never fired. Hard-coded rather than
-# computed from a query because the cohort is closed — anyone newer goes
-# through the normal `_finalize_onboarding` path which stamps
-# `admin_notified_at` correctly.
-_BACKFILL_USER_IDS = [
-    100000019,   # Olimp🏆     @user_redacted_2   site_banner_home_uk  uk  2330 kcal
-    100000020,   # Анютка       @user_redacted_1        (organic)            en  2970 kcal
-    100000029,   # Veronika    @user_redacted_5     site_banner_home_uk  uk  2231 kcal
-    100000034,   # Trueyoung   @user_redacted_3     (organic)            uk  3098 kcal
-    100000001,  # Nina        —             (organic)            uk  2231 kcal
-    100000002,  # Богдан       @user_redacted_4       (organic)            uk  4006 kcal
-    100000016,  # Оля          @user_redacted_6   (organic)            uk  2408 kcal
-]
+# Target ids come from the command line (--user-ids). Real user ids and
+# names are never kept in this file (FIX_PLAN 3.6): the 2026-05-27 cohort
+# this script was written for is closed and lives only in git history.
 
-# Inter-send delay — 7 messages, Telegram cap is 30 msg/s. Matches
+
+def _parse_ids(raw: str) -> list[int]:
+    return [int(x) for x in raw.replace(" ", "").split(",") if x]
+
+
+# Inter-send delay — Telegram cap is 30 msg/s. Matches
 # pacing of the morning + finish-line backfill scripts.
 _SEND_DELAY_S = 0.04
-
-
-def _fetch_username(conn, user_id: int) -> str:
-    """Telegram handle without the @ prefix. Empty when the user
-    didn't set one."""
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT username FROM users WHERE user_id = %s",
-                        (user_id,))
-            row = cur.fetchone()
-        return (row[0] if row else "") or ""
-    except Exception:
-        return ""
-
-
-def _fetch_first_name(conn, user_id: int) -> str:
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT first_name FROM users WHERE user_id = %s",
-                        (user_id,))
-            row = cur.fetchone()
-        return (row[0] if row else "") or ""
-    except Exception:
-        return ""
 
 
 def _post_one(conn, user_id: int, dry_run: bool) -> str:
@@ -103,12 +73,8 @@ def _post_one(conn, user_id: int, dry_run: bool) -> str:
         return (f"⏭ uid={user_id:>10} already notified at "
                 f"{profile['admin_notified_at']}")
 
-    username = _fetch_username(conn, user_id)
-    first_name = _fetch_first_name(conn, user_id)
-
     if dry_run:
-        return (f"DRY uid={user_id:>10} ({profile.get('lang')}) would "
-                f"post {first_name!r} @{username!r}")
+        return f"DRY uid={user_id:>10} ({profile.get('lang')}) would post"
 
     if not ADMIN_NOTIFY_CHAT_ID:
         return f"! uid={user_id:>10} skipped (ADMIN_NOTIFY_CHAT_ID unset)"
@@ -117,7 +83,7 @@ def _post_one(conn, user_id: int, dry_run: bool) -> str:
     except (TypeError, ValueError):
         return f"! uid={user_id:>10} skipped (invalid ADMIN_NOTIFY_CHAT_ID)"
 
-    text = format_new_user_notification(profile, username, first_name)
+    text = admin_new_user_text(profile)
     resp = send_message(chat_id, text)
     if not (isinstance(resp, dict) and resp.get("ok")):
         return (f"⚠ uid={user_id:>10} send failed: "
@@ -126,7 +92,7 @@ def _post_one(conn, user_id: int, dry_run: bool) -> str:
     # Mark notified so re-runs are no-ops.
     update_profile(conn, user_id,
                    admin_notified_at=datetime.now(timezone.utc).isoformat())
-    return f"✓ uid={user_id:>10} ({profile.get('lang')}) posted {first_name!r}"
+    return f"✓ uid={user_id:>10} ({profile.get('lang')}) posted"
 
 
 def main() -> None:
@@ -136,12 +102,14 @@ def main() -> None:
         help="Print what would be posted without actually sending or "
              "stamping the DB.",
     )
+    parser.add_argument("--user-ids", required=True,
+                        help="Comma-separated Telegram user ids.")
     args = parser.parse_args()
 
     conn = get_conn()
     posted = 0
     try:
-        for uid in _BACKFILL_USER_IDS:
+        for uid in _parse_ids(args.user_ids):
             outcome = _post_one(conn, uid, dry_run=args.dry_run)
             print(outcome, flush=True)
             if outcome.startswith("✓"):

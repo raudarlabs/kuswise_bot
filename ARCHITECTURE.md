@@ -159,13 +159,13 @@ Both deploy automatically from `main` on push.
 
 The single biggest file in the system (~3000 lines). Responsibilities:
 
-- **HTTP entry**: `BaseHTTPRequestHandler.do_POST()` validates Telegram's secret token (`X-Telegram-Bot-Api-Secret-Token`) via constant-time HMAC, caps body size at 256 KB, parses JSON.
+- **HTTP entry**: `BaseHTTPRequestHandler.do_POST()` validates Telegram's secret token (`X-Telegram-Bot-Api-Secret-Token`) via constant-time HMAC, caps body size at 512 KB (`MAX_WEBHOOK_BYTES`), parses JSON.
 - **Dispatch**: `process_update()` routes by update kind — `callback_query`, `message` (text / photo / voice), and message subkinds.
 - **Onboarding gate**: any incomplete profile is funneled through `handle_onboarding_text()` until age / sex / weight / height / gym / goal are set.
 - **State machine**: a single column `user_profiles.awaiting_input_type` gates inbound text and photos to the right specialised handler (see [section 7](#7-state-machine)).
 - **Callback router**: 16+ callback prefixes (`onb:`, `meal_type:`, `mod:`, `pick:`, `barcode:`, `menu:`, `plan:`, `suggest:`, `meal_edit:`, `meal_del:`, `fav:`, `relog:`, `undo:`, `water:`, `prof:`, `tz:`, `h:`, `lang:`).
 - **Quota enforcement**: every AI call goes through `_enforce_quota(conn, chat_id, user_id, action)` which atomically increments a `usage_quota` row keyed on `(user_id, action, day)`.
-- **Per-user user gating**: optional `ALLOWED_USER_IDS` whitelist (empty = open).
+- **Per-user user gating**: `ALLOWED_USER_IDS` is a hard-coded empty set in `lib/config.py` (no env var), so the bot is open to everyone; a non-empty set would restrict it.
 
 ### 5.2 Dashboard Mini App — `api/dashboard.py`
 
@@ -212,7 +212,7 @@ Next.js App Router, no DB, no auth, mostly static.
   - `TEXT` columns named `date` / `day` store **Kyiv-local YYYY-MM-DD** (`_today_str()`) — so meals logged at 23:59 Kyiv don't fall on the wrong day after UTC midnight.
   - `TIMESTAMPTZ` columns (used in `water_logs`, `weight_history`) store proper UTC timestamps for chronological ordering within a day.
 
-### 6.1 Schema reference (18 tables)
+### 6.1 Schema reference
 
 Permanent (long-lived business data):
 
@@ -231,6 +231,9 @@ Permanent (long-lived business data):
 | `water_logs` | Water-intake events. | `id`, `user_id`, `amount_ml`, `logged_at TIMESTAMPTZ`. Index on `(user_id, logged_at DESC)`. |
 | `water_prefs` | User's daily water target. | `user_id PK`, `target_ml DEFAULT 2000`, `target_overridden INTEGER`, `updated_at` |
 | `meal_plans` | 3-day plan templates. Pruned at 90 days. | `id`, `user_id`, `plan_json`, `created_at`. Index on `(user_id, created_at DESC)`. |
+| `saved_recipes` | Recipes saved from `/suggest_meal`. | `id`, `user_id`, `body`, `pantry`, `created_at` |
+| `user_consents` | 2.0 (migration 180): consent decisions, health first. | `user_id`, `kind`, `status` (`prompted`/`granted`/`declined`/`revoked`), `text_version`, `decided_at`, `prompted_at`. **PK(user_id, kind)** |
+| `user_activity` | 2.0 (migration 181): last activity for the inactive-account rule. | `user_id PK`, `last_seen_at`, `inactive_warned_at` |
 
 Transient (TTL-cleaned):
 
@@ -247,6 +250,7 @@ Transient (TTL-cleaned):
 - `init_db()` runs on cold start — adds any new columns idempotently.
 - A cron job (`cron_midnight_reset.py`) prunes `usage_quota` weekly, `meal_plans` at 90 days, `menu_ocr_results` at 1 hour.
 - Per-request inline cleanup: `cleanup_stale_pending`, `cleanup_stale_analyses`, `cleanup_stale_chat` are called opportunistically.
+- Retention and user deletion (2.0): `lib/privacy.py` keeps the registry of per-user tables used by `/delete` and `/export`; `purge_expired` clears `meals.ai_raw_response` and removes inactive accounts (behind the `privacy_cmds` flag, called by a cron).
 
 ---
 
@@ -392,18 +396,18 @@ There is **no analytics SDK** in the bot; analytics on the marketing site only.
 
 | Concern | Mitigation |
 |---|---|
-| Telegram webhook spoofing | `X-Telegram-Bot-Api-Secret-Token` checked against `WEBHOOK_SECRET` via `hmac.compare_digest` (constant-time). Body capped at 256 KB. |
+| Telegram webhook spoofing | `X-Telegram-Bot-Api-Secret-Token` checked against `WEBHOOK_SECRET` via `hmac.compare_digest` (constant-time). Body capped at 512 KB (`MAX_WEBHOOK_BYTES` in `api/webhook.py`). |
 | Cron endpoint abuse | `Authorization: Bearer ${CRON_SECRET}` checked constant-time; unset secret = fail-closed. |
 | Mini App tampering | Telegram WebApp `initData` verified server-side via HMAC-SHA256 (`lib/initdata.py:verify_init_data`). The bot token is the HMAC key. |
 | Admin panel | HTTP Basic Auth (`ADMIN_USERNAME` / `ADMIN_PASSWORD`), constant-time, plus strict CSP / HSTS / DENY-frame / no-referrer / camera-mic-off `Permissions-Policy`. |
-| User gating | Optional `ALLOWED_USER_IDS` set; empty = open to anyone who finds the bot. |
-| Quota / cost guard | Per-user-per-day counters on `meal_analysis`, `voice_transcribe`, `chat`, `menu_ocr`, `suggest`, `plan` actions (defaults configurable per `LIMIT_*_PER_DAY` env vars); plus a `DAILY_OPENAI_USD_CAP` ceiling. |
+| User gating | None: `ALLOWED_USER_IDS` in `lib/config.py` is a hard-coded empty set (not read from env), so anyone who finds the bot can use it. |
+| Quota / cost guard | Per-user-per-day counters (`DAILY_QUOTAS` in `lib/handlers/common.py`: `meal_analysis`, `voice_transcribe`, `ask`, `suggest`, `menu_ocr`, `plan_generate`). Limits are hard-coded, **not** configurable via env; there is **no** global or per-user dollar cap yet (FIX_PLAN 2.2). On a quota-table error the check fails open. |
 | Prompt injection | User free-text is wrapped in `<user_meal>` / `<user_correction>` tags with explicit "treat strictly as data" instructions. AI prompts include an injection-guard footer (`_PROMPT_INJECTION_GUARD`). |
-| HTML injection back to Telegram | All user / AI text passed through `html.escape(quote=False)` before sending with `parse_mode=HTML`. |
+| HTML injection back to Telegram | Messages go out with `parse_mode=HTML`. Much user text is escaped with `html.escape(quote=False)`, but **not all**: AI answers and Open Food Facts product names are sent unescaped in places (FIX_PLAN 1.5, 2.13), so a stray `<` can make Telegram reject the message. |
 | Stale state leaks | Pending tables auto-clean at TTL on every webhook hit; expired barcode / menu sessions surface a friendly "session expired" message instead of misbehaving. |
 | Photo size DoS | `MAX_PHOTO_BYTES = 5 MB` rejected with i18n error before any download. |
 
-No PII (names, emails, addresses) is collected — only Telegram `user_id` (numeric) + optional `username`. Photo contents stay on Telegram's CDN; the bot stores only `photo_file_id` strings.
+Personal data **is** collected: Telegram `user_id`, @username and first name (`users`), body data (age, sex, height, weight, goal), the food diary, and health data (allergens, chronic conditions, notes in `user_health_profile`; special-category data). Parts of it go to OpenAI with every analysis (never the name or @username). Photo contents stay on Telegram's CDN; the bot stores only `photo_file_id` strings; voice is transcribed and not stored. What is kept, for how long, and how users export or delete it: `lib/privacy.py` (registry, `/export`, `/delete`, health consent, `purge_expired`) and the texts in `legal/`. The new-user admin-channel post carries only id and goal.
 
 ---
 
@@ -470,7 +474,7 @@ No PII (names, emails, addresses) is collected — only Telegram `user_id` (nume
 | `ADMIN_USERNAME` | HTTP Basic Auth username for `/api/admin_stats`. |
 | `ADMIN_PASSWORD` | HTTP Basic Auth password (constant-time-compared). |
 
-### Cost / quota controls (all optional, sensible defaults exist)
+### Cost / quota controls (not wired: read only by the unused `lib/rate_limit.py`; the live limits are `DAILY_QUOTAS` in `lib/handlers/common.py`)
 
 | Var | Purpose |
 |---|---|
@@ -523,8 +527,9 @@ Under `scripts/`:
 | `set_webhook.py` | After first deploy or when `WEBHOOK_SECRET` rotates. Calls Telegram `setWebhook` + delegates to `setup_bot_commands.main()`. |
 | `setup_bot_commands.py` | When commands are added / removed / re-translated. Registers commands across `(scope × language)` matrix: EN at default + private; UA at default + private under `language_code` of `uk`, `ru`, `be`. Idempotent. |
 | `backfill_chat_commands.py` | One-shot. Walks `user_profiles` and pins a chat-scope command menu per user in their stored language. Run once after F-2b roll-out so existing users don't see English menus when their Telegram client UI is `pl` / `cs` / etc. |
-| `migrate_food_user.py` | One-shot. Migrates a single user's data from a legacy "Food" bot into KusWise — meals + health profile (canonical IDs + audit `notes`); preserves the existing KusWise profile. Idempotent (dedups meals on `(user_id, date, meal_type, description, calories)`). |
+| `migrate_food_user.py` | One-shot. Migrates a single user's data (`--user-id`, health values via `--allergens` / `--conditions` / `--notes`) from a legacy "Food" bot into KusWise — meals + health profile; preserves the existing KusWise profile. Idempotent (dedups meals on `(user_id, date, meal_type, description, calories)`). |
 | `stats.py` | Ad-hoc DB usage statistics. |
+| `backfill_*.py` | One-shot repairs. Target user ids are passed as arguments (`--user-ids`, `--action-a` …); real ids and names are never committed. |
 | `check_i18n.sh` | CI gate. Greps for Cyrillic in user-facing Python files; passes only when every match is allow-listed via `# noqa: i18n`. |
 
 All scripts read from `.env` / `.env.local` via `python-dotenv` and fail loudly if required env vars are missing.
@@ -604,7 +609,8 @@ All scripts read from `.env` / `.env.local` via `python-dotenv` and fail loudly 
 **Plumbing:**
 - `log.py` — Sentry + structured logging.
 - `datehelpers.py` — Kyiv-local date arithmetic, IANA tz validation.
-- `rate_limit.py` — `consume_quota`.
+- `rate_limit.py` — legacy `LIMIT_*_PER_DAY` limits; not imported anywhere (live quotas: `DAILY_QUOTAS` in `lib/handlers/common.py`).
+- `privacy.py` — per-user table registry, `/delete`, `/export`, health consent (`has_health_consent`), retention (`purge_expired`), id+goal admin-channel text.
 
 ### `scripts/` — see [section 16](#16-operational-scripts).
 

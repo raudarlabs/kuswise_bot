@@ -77,9 +77,11 @@ them as invariants, not suggestions.
   2027-01-14, whisper-1 2027-02-26). `gpt-6-luna` is a reasoning model:
   `max_completion_tokens` also covers hidden reasoning tokens, so keep
   `OPENAI_REASONING_EFFORT=none` unless you raise the headroom.
-- **Telegram 400/403 → stamp `blocked_at` and skip.** Use the
-  `_send_with_autoblock` / `_send_with_autoptout` pattern. Never raise
-  on a Telegram refusal — it's an expected user signal, not an error.
+- **Telegram "user unreachable" → stamp `blocked_at` and skip.** Decide
+  with `lib.telegram_helpers.is_blocked_response(resp)` (403, or a 400
+  such as "chat not found"), never a bare `error_code in (400, 403)`:
+  most 400s are our own bug (bad HTML, too long) and must not mark the
+  user as gone (FIX_PLAN 1.6). Never raise on a Telegram refusal.
 
 ### Module hygiene
 
@@ -198,10 +200,10 @@ in the cohort query with `<col> IS NULL` or `<col> < NOW() - INTERVAL ...`.
 ```python
 def _send_with_autoblock(conn, user_id: int, text: str) -> str:
     resp = send_message(user_id, text)
+    if is_blocked_response(resp):
+        set_blocked(conn, user_id, True)
+        return "blocked"
     if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
-            set_blocked(conn, user_id, True)
-            return "blocked"
         return "failed"
     return "sent"
 ```

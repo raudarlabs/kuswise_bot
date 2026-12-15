@@ -15,6 +15,9 @@ point                       called by  provided by contract
 ``meal_card.extra_rows``    E          F, K        ``fn(meal: dict, profile: dict)
                                                    -> list[list[button dict]]``;
                                                    rows appended to the card
+``meal_card.footer``        E          F           ``fn(meal: dict, profile: dict)
+                                                   -> str | None``; text lines
+                                                   appended under the card
 ``photo.route``             E          K           ``fn(update_ctx: dict) -> bool``;
                                                    True = photo handled, stop
 ``openai.before_call``      openai_    C           ``fn(model: str, kind: str)``;
@@ -36,6 +39,7 @@ from typing import Any, Callable
 
 POINTS: frozenset[str] = frozenset({
     "meal_card.extra_rows",
+    "meal_card.footer",
     "photo.route",
     "openai.before_call",
     "summary.sections",

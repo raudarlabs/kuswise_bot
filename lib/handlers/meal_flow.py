@@ -456,13 +456,15 @@ def handle_moderation_callback(conn, cb: dict, profile: dict) -> None:
     if action in ("accept", "accept_fav"):
         as_favorite = (action == "accept_fav")
         toast_key = "favorite.added" if as_favorite else "toast.saved_kg"
-        answer_callback_query(cb_id, _t(toast_key, profile))
         pending = pop_pending_analysis(conn, user_id)
         if not pending:
+            answer_callback_query(cb_id)
             send_message(chat_id, _t("errors.pending_expired", profile))
             return
         analysis = pending["analysis"]
         meal_id = save_meal(conn, user_id, pending["meal_type"], analysis, pending["photo_file_id"] or "", pending["raw_response"])
+        # FIX_PLAN 1.10: "Saved" only once the meal really is saved.
+        answer_callback_query(cb_id, _t(toast_key, profile))
         # ⭐ Save-as-favorite path: stamp the new row immediately. Best-
         # effort — if the favorite flip fails we still keep the meal.
         if as_favorite:

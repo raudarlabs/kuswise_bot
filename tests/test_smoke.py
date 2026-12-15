@@ -4261,13 +4261,13 @@ def test_nudge_mid_onboarding_kicker_localized():
 
 
 def test_backfill_stuck_users_cohort_counts():
-    """The three-cohort script must hardcode exactly the lists the
-    audit identified: 13 lang_confirm + 12 mid_flow + 1 tz_custom."""
+    """Cohorts come from the command line, not from hard-coded real ids
+    (FIX_PLAN 3.6, stream G)."""
     import importlib
     mod = importlib.import_module("scripts.backfill_stuck_users_today")
-    assert len(mod._ACTION_A_LANG_CONFIRM) == 13
-    assert len(mod._ACTION_B_MID_FLOW) == 12
-    assert len(mod._ACTION_C_TZ_CUSTOM) == 1
+    assert not hasattr(mod, "_ACTION_A_LANG_CONFIRM")
+    assert mod._parse_ids("1, 2,3") == [1, 2, 3]
+    assert mod._parse_ids("") == []
 
 
 def test_backfill_stuck_users_step_prompt_routing():
@@ -4352,18 +4352,12 @@ def test_notify_admin_new_user_returns_bool_for_caller_to_stamp():
 
 
 def test_backfill_admin_notifications_script_targets_7_user_ids():
-    """The bridge script must hardcode exactly the 7 user_ids that
-    `backfill_finish_onboarding.py` finalised on 2026-05-27 (the
-    closed cohort whose admin notifications never fired). Anyone
-    newer goes through the normal `_finalize_onboarding` path."""
+    """The bridge script takes target ids on the command line; real user
+    ids are not kept in the repo (FIX_PLAN 3.6, stream G)."""
     import importlib
     mod = importlib.import_module("scripts.backfill_admin_notifications")
-    assert len(mod._BACKFILL_USER_IDS) == 7
-    # Same 7 user_ids the finish-line backfill processed.
-    assert set(mod._BACKFILL_USER_IDS) == {
-        100000019, 100000020, 100000029, 100000034,
-        100000001, 100000002, 100000016,
-    }
+    assert not hasattr(mod, "_BACKFILL_USER_IDS")
+    assert mod._parse_ids("11,22") == [11, 22]
 
 
 def test_backfill_admin_notifications_skips_already_notified(monkeypatch):
@@ -4396,8 +4390,6 @@ def test_backfill_admin_notifications_posts_and_stamps(monkeypatch):
                            "admin_notified_at": None, "goal": "lose",
                            "sex": "male", "daily_calorie_target": 2000},
     )
-    monkeypatch.setattr(mod, "_fetch_username", lambda c, u: "testuser")
-    monkeypatch.setattr(mod, "_fetch_first_name", lambda c, u: "Test")
     monkeypatch.setattr(mod, "ADMIN_NOTIFY_CHAT_ID", "-1001234567890")
     sent: list = []
     monkeypatch.setattr(mod, "send_message",

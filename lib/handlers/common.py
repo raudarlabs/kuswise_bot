@@ -23,6 +23,8 @@ from lib.config import (
 )
 from lib import config as config_mod
 from lib.database import (
+    safe_rollback,
+    set_pending_preview_message,
     consume_quota,
     get_conn,
     init_db,
@@ -245,7 +247,10 @@ def _enforce_quota(conn, chat_id: int, user_id: int, action: str) -> bool:
     try:
         new_count = consume_quota(conn, user_id, action)
     except Exception as e:
-        print("quota check error:", e, flush=True)
+        # FIX_PLAN 1.9: roll back, or the "fail open" path leaves the
+        # connection aborted and the very next query of this request fails.
+        safe_rollback(conn)
+        error("quota_check_failed", exc=e, user_id=user_id, action=action)
         return True
     if new_count > limit:
         # Locale resolved per-call from profile so cron contexts work too.
@@ -330,6 +335,37 @@ def _reject_cb(cb: dict) -> None:
     if chat_id:
         send_message(chat_id, i18n_mod.t("auth.not_authorized", locale="en"))
     answer_callback_query(cb["id"], i18n_mod.t("auth.unavailable_short", locale="en"))
+
+
+def cb_int(data: str, index: int) -> int | None:
+    """FIX_PLAN 1.4: the ``index``-th ``:``-separated field of a
+    callback_data string as an int, or None when it is missing or not a
+    number (old client, forged or truncated data). Use instead of a bare
+    ``int(data.split(":")[n])`` in callback handlers."""
+    try:
+        return int((data or "").split(":")[index])
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
+def escape_ai(text: str | None) -> str:
+    """FIX_PLAN 1.5: escape model / user text before it goes into an HTML
+    message (`<`, `>`, `&`). Template markup from i18n stays outside."""
+    return _html.escape(text or "", quote=False)
+
+
+def _remember_preview(conn, user_id: int, resp) -> None:
+    """Store the preview's message_id on the pending analysis so the router
+    can refuse ✅ / ✏️ / ❌ taps on an older preview (FIX_PLAN 1.10)."""
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        return
+    message_id = (resp.get("result") or {}).get("message_id")
+    if not message_id:
+        return
+    try:
+        set_pending_preview_message(conn, user_id, message_id)
+    except Exception as exc:
+        error("remember_preview_failed", exc=exc, user_id=user_id)
 
 
 def _parse_int(text: str) -> int | None:
@@ -424,22 +460,24 @@ def _send_analysis_preview(
             candidates=candidates,
             replaces_meal_id=replaces_meal_id,
         )
-        send_message(
+        resp = send_message(
             chat_id,
             format_alternates_intro(meal_type, candidates, locale=i18n_mod.locale_of(profile)),
             reply_markup=alternates_keyboard(candidates, locale=i18n_mod.locale_of(profile)),
         )
+        _remember_preview(conn, user_id, resp)
         return
     save_pending_analysis(
         conn, user_id, meal_type, analysis,
         photo_file_id, text_description, raw,
         replaces_meal_id=replaces_meal_id,
     )
-    send_message(
+    resp = send_message(
         chat_id,
         format_meal_preview(meal_type, analysis, locale=i18n_mod.locale_of(profile)),
         reply_markup=moderation_keyboard(locale=i18n_mod.locale_of(profile)),
     )
+    _remember_preview(conn, user_id, resp)
 
 
 # ---------- Favorites / Recent / Undo callbacks ----------
