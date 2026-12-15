@@ -248,10 +248,21 @@ def run_good_morning() -> dict:
             error("billing_notifications_failed", exc=e)
             billing_counts = {"error": type(e).__name__}
 
+        # stream I: seasonal tip of the month / holiday-table guide (4.9),
+        # at most one a day, switchable off; no-op while `insights` is off.
+        try:
+            from lib.seasonal import send_due_seasonal
+            seasonal_counts = send_due_seasonal(conn, budget)
+        except Exception as e:
+            safe_rollback(conn)
+            error("seasonal_tips_failed", exc=e)
+            seasonal_counts = {"error": type(e).__name__}
+
         result = {
             "ok": True,
             "sent": sent,
             "billing_notifications": billing_counts,
+            "seasonal": seasonal_counts,  # stream I
             "activation_sent_demo": counters["activation_sent_demo"],
             "activation_sent_d4":   counters["activation_sent_d4"],
             "activation_sent_d7":   counters["activation_sent_d7"],
