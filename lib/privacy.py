@@ -105,6 +105,7 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "diary_prefs": "user_id",  # stream E (migration 200)
     "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
     "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
     "billing_support": "user_id",     # stream D: /paysupport requests

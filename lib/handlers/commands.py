@@ -148,6 +148,7 @@ from lib.formatters import (
     format_meal_plan_day,
     # FRIDGE_*, SUGGEST_VARIATION_HINT migrated to lib/i18n (F-2b Phase 3 — fridge.*)
     format_meals_list,
+    format_day_plain,
     format_profile,
     format_recommendation,
     # Bulk error/prompt/weight constants migrated to lib/i18n (F-2b Chunk 3).
@@ -208,6 +209,8 @@ from lib.handlers.ask import (  # noqa: F401
 from lib.handlers.plan import (  # noqa: F401
     _run_suggest_meal,
 )
+from lib import diary as diary_mod
+from lib.handlers import diary as diary_handlers
 
 
 
@@ -259,12 +262,22 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         if _payments.handle_command(conn, message, cmd, profile):
             return
 
+    v2 = diary_mod.enabled(user_id)
+
     if cmd == "/help":
-        send_message(chat_id, help_message(i18n_mod.locale_of(profile)), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        help_text = _t("diary_e.help", profile) if v2 else help_message(i18n_mod.locale_of(profile))
+        send_message(chat_id, help_text, reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
 
     if cmd == "/profile":
-        send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile)), reply_markup=profile_edit_keyboard(locale=i18n_mod.locale_of(profile)))
+        kb = profile_edit_keyboard(locale=i18n_mod.locale_of(profile))
+        if v2:
+            # diary_v2: "why I use KusWise" can be changed later (N1).
+            kb = {"inline_keyboard": [
+                [{"text": _t("diary_e.btn_change_purpose", profile),
+                  "callback_data": f"{diary_handlers.ONB_PREFIX}repurpose"}],
+            ] + list(kb.get("inline_keyboard") or [])}
+        send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile)), reply_markup=kb)
         return
 
     if cmd == "/today" or cmd == "/meals":
@@ -275,6 +288,16 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         # backwards compat and slash-menu autocomplete.
         log = get_today_log(conn, user_id)
         meals = get_meals_for_day(conn, user_id, log["date"])
+        if v2 and not diary_mod.shows_calorie_target(diary_mod.get_prefs(conn, user_id), profile):
+            # diary_v2, purpose not about weight: the day without a
+            # calorie target (calories are the engine, not the headline).
+            locale = i18n_mod.locale_of(profile)
+            body = format_day_plain(log, locale=locale)
+            if meals:
+                body = format_meals_list(meals, locale=locale) + "\n\n" + body
+            send_message(chat_id, body, reply_markup=meals_list_keyboard(meals, locale=locale)
+                         if meals else main_menu_keyboard(locale=locale))
+            return
         streak_row = None
         try:
             streak_row = get_streak(conn, user_id)
@@ -559,6 +582,13 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
                  "callback_data": f"rec:del:{r['id']}"},
             ])
         send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb_rows})
+        return
+
+    # diary_v2 menu (3.8): /report (stream I) and /premium (stream D) are
+    # in the 8-command menu before their handlers exist. Their own blocks,
+    # placed earlier in this function when they land, take precedence.
+    if cmd in ("/report", "/premium"):
+        diary_handlers.stub_command(chat_id, cmd, profile)
         return
 
     send_message(chat_id, _t("errors.unknown_command", profile))
