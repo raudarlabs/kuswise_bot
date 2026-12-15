@@ -105,6 +105,9 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "dish_choices": "user_id",          # stream K: remembered dish variants
+    "image_route_pending": "user_id",   # stream K: routed photo awaiting a tap
+    "plan_prefs": "user_id",            # stream K: /plan budget settings
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing

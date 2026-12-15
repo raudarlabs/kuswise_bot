@@ -475,3 +475,119 @@ def handle_barcode_grams_input(
         return
 
     _save_barcode_meal(conn, chat_id, user_id, first_name, profile, pending, float(grams))
+
+
+# ---------- Stream K (N15, plan 3.7): barcode from a chat photo ----------
+
+def _found_header_fields(product: dict) -> dict:
+    """Fields for ``barcode.found_header`` with Open Food Facts text escaped
+    for parse_mode=HTML. Uses stream C's ``off.found_header_fields`` once it
+    is merged, the same escaping locally until then."""
+    shared = getattr(off_mod, "found_header_fields", None)
+    if callable(shared):
+        return shared(product)
+    per = product.get("per_100g") or {}
+    return {
+        "name": _html.escape(str(product.get("name") or ""), quote=False),
+        "brand": _html.escape(str(product.get("brand") or ""), quote=False) or "—",
+        "kcal": int(round(float(per.get("calories") or 0))),
+        "p": int(round(float(per.get("protein_g") or 0))),
+        "f": int(round(float(per.get("fat_g") or 0))),
+        "c": int(round(float(per.get("carbs_g") or 0))),
+    }
+
+
+def _photo_fallback_keyboard(profile: dict) -> dict:
+    """"Analyse as food" + "type the digits" under a failed barcode photo."""
+    from lib.handlers.recognition import food_fallback_button
+    return {"inline_keyboard": [
+        [food_fallback_button(profile)],
+        [{"text": _t("recognition_k.btn_type_digits", profile), "callback_data": "barcode:manual"}],
+    ]}
+
+
+def handle_barcode_photo(
+    conn,
+    message: dict,
+    profile: dict,
+    digits_hint: str | None = None,
+    image_bytes: bytes | None = None,
+) -> None:
+    """A photo of a barcode sent in chat (no Mini App): read the digits,
+    look the product up on Open Food Facts and open the usual portion
+    picker (``barcode:g:*``). Called by ``lib.image_router``.
+
+    ``digits_hint`` is the code the cheap classifier already read from the
+    thumbnail; it is used only when its check digit is valid, otherwise the
+    full-size photo is read once more at high detail. Counts one
+    ``meal_analysis`` like the typed-EAN path.
+    """
+    from lib import image_router
+    from lib.handlers.common import MAX_PHOTO_BYTES
+    from lib.handlers.recognition import remember_photo
+
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    photos = message.get("photo") or []
+    largest = photos[-1] if photos else {}
+    if not largest.get("file_id"):
+        return
+    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
+        return
+
+    ean = image_router.clean_barcode(digits_hint)
+    if ean is None:
+        if int(largest.get("file_size") or 0) > MAX_PHOTO_BYTES:
+            send_message(chat_id, _t("errors.photo_too_large", profile))
+            return
+        send_chat_action(chat_id, "typing")
+        send_message(chat_id, _t("recognition_k.barcode_reading", profile))
+        try:
+            ean = image_router.read_barcode(image_bytes or get_file_bytes(largest["file_id"]))
+        except Exception as e:
+            error("barcode_photo_read_failed", exc=e, user_id=user_id)
+            ean = None
+    if ean is None:
+        remember_photo(conn, message)
+        send_message(chat_id, _t("recognition_k.barcode_unreadable", profile),
+                     reply_markup=_photo_fallback_keyboard(profile))
+        return
+
+    try:
+        product = off_mod.lookup_product(ean)
+    except Exception as e:
+        error("off_lookup_failed", exc=e, ean=ean, user_id=user_id)
+        send_message(chat_id, _t("barcode.lookup_failed", profile),
+                     reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        return
+    if product is None:
+        remember_photo(conn, message)
+        send_message(chat_id, _t("recognition_k.barcode_not_found", profile, ean=ean),
+                     reply_markup=_photo_fallback_keyboard(profile))
+        return
+
+    meal_type = _meal_type_by_local_hour(profile)
+    pseudo = {
+        "_pending_kind":  "barcode",
+        "ean":            product["ean"],
+        "name":           product["name"],
+        "brand":          product["brand"],
+        "per_100g":       product["per_100g"],
+        "serving_size_g": product["serving_size_g"],
+    }
+    try:
+        save_pending_analysis(
+            conn, user_id, meal_type, pseudo,
+            photo_file_id=None, text_description=None,
+            raw_response=json.dumps(product, ensure_ascii=False),
+        )
+    except Exception as e:
+        error("barcode_save_pending_failed", exc=e, user_id=user_id)
+        send_message(chat_id, _t("barcode.lookup_failed", profile))
+        return
+
+    send_message(
+        chat_id,
+        _t("barcode.found_header", profile, **_found_header_fields(product)),
+        reply_markup=_portion_keyboard_for_product(product, locale=i18n_mod.locale_of(profile)),
+    )
