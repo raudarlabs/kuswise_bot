@@ -293,6 +293,8 @@ from lib.handlers.meal_flow import (  # noqa: E402,F401
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
+# stream D: Telegram Stars payments (lib/handlers/payments.py)
+from lib.handlers import payments as _payments  # noqa: E402
 
 
 MAX_WEBHOOK_BYTES = 512 * 1024
@@ -370,6 +372,10 @@ class handler(BaseHTTPRequestHandler):
 # ---------- Main dispatcher ----------
 
 def process_update(update: dict) -> None:
+    # stream D: pre_checkout_query must be answered within 10 s, so it (and
+    # BotSubscriptionUpdated) is handled before init_db and the cleanups.
+    if _payments.handle_early_update(update):
+        return
     conn = get_conn()
     try:
         init_db(conn)
@@ -387,6 +393,12 @@ def process_update(update: dict) -> None:
 
         message = update.get("message") or update.get("edited_message")
         if not message:
+            return
+
+        # stream D: successful_payment / refunded_payment (+ /paysupport
+        # replies) — before the allow-list and onboarding gates: money
+        # Telegram took is recorded whoever sent it.
+        if update.get("message") and _payments.handle_payment_message(conn, message):
             return
 
         user = message.get("from", {})
@@ -804,6 +816,8 @@ def handle_callback(conn, cb: dict) -> None:
         handle_ai_menu_callback(conn, cb, profile)
     elif data.startswith("rec:"):
         handle_recipes_callback(conn, cb, profile)
+    elif data.startswith("pay:"):  # stream D
+        _payments.handle_callback(conn, cb, profile)
     elif data == "noop":
         answer_callback_query(cb["id"])
     else:
