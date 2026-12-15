@@ -114,6 +114,14 @@ def _safe_user_description(description: str) -> str:
 
 
 
+# Meal analysis replies must be one JSON object (stream C, FIX_PLAN 2.14).
+# JSON mode, not a strict schema: the health addendum may ask for extra
+# top-level fields, which a strict schema (additionalProperties: false)
+# would forbid. The values themselves are checked by
+# lib.security.validate_analysis.
+MEAL_RESPONSE_FORMAT: dict = {"type": "json_object"}
+
+
 def _strip_fences(text: str) -> str:
     t = text.strip()
     if t.startswith("```"):
@@ -184,6 +192,7 @@ def analyze_photo(
         model=OPENAI_MODEL_VISION,
         max_output_tokens=1500,
         messages=messages,
+        response_format=MEAL_RESPONSE_FORMAT,
     )
     try:
         return json.loads(_strip_fences(raw)), raw
@@ -200,6 +209,7 @@ def analyze_photo(
         model=OPENAI_MODEL_VISION,
         max_output_tokens=1500,
         messages=messages,
+        response_format=MEAL_RESPONSE_FORMAT,
     )
     return json.loads(_strip_fences(raw2)), raw2
 
@@ -300,6 +310,7 @@ def analyze_text(
         model=OPENAI_MODEL_TEXT,
         max_output_tokens=1500,
         messages=messages,
+        response_format=MEAL_RESPONSE_FORMAT,
     )
     try:
         return json.loads(_strip_fences(raw)), raw
@@ -315,6 +326,7 @@ def analyze_text(
         model=OPENAI_MODEL_TEXT,
         max_output_tokens=1500,
         messages=messages,
+        response_format=MEAL_RESPONSE_FORMAT,
     )
     return json.loads(_strip_fences(raw2)), raw2
 
