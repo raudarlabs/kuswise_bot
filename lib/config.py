@@ -496,6 +496,7 @@ COST_RATES = {
     "plan_generate":    0.010,   # 3-day plan
     "image_route":      0.0005,  # stream K: photo router, low-detail thumbnail
     "insight":          0.001,   # stream I: AI day / weekly review (text)
+    "guest_query":      0.005,   # stream J: @KusWise in other chats (photo or text)
 }
 
 

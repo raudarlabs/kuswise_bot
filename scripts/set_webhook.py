@@ -44,6 +44,7 @@ ALLOWED_UPDATES = [
     "pre_checkout_query",
     "subscription",
     "my_chat_member",
+    "guest_message",  # stream J: @KusWise in other chats (guest mode, N28)
 ]
 
 

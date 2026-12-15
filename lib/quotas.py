@@ -56,6 +56,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "share_recap":       5,  # dashboard "share results" PNG — FIX_PLAN 2.5
         "image_route":      60,  # stream K: photo router, one low-detail vision call
         "insight":           3,  # stream I: AI day / weekly review
+        "guest_query":       5,  # stream J: @KusWise in other chats (N28)
     },
     "free": {
         "meal_photo":        3,
@@ -70,6 +71,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "barcode":          30,  # no OpenAI call, flood protection only
         "image_route":      60,  # stream K: photo router (cheap; flood protection)
         "insight":           0,  # stream I: AI reviews are Premium
+        "guest_query":       5,  # stream J: @KusWise in other chats (N28)
     },
     "premium": {
         "meal_photo":       40,
@@ -84,6 +86,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "barcode":          60,
         "image_route":     100,  # stream K: photo router
         "insight":           3,  # stream I: AI day / weekly review
+        "guest_query":      20,  # stream J: @KusWise in other chats (N28)
     },
 }
 
@@ -98,7 +101,7 @@ _LEGACY_BUCKETS: dict[str, str] = {
 # Refused when the quota table is unreachable (FIX_PLAN 2.2).
 EXPENSIVE_ACTIONS: frozenset[str] = frozenset({
     "meal_photo", "voice_transcribe", "menu_ocr", "plan_generate",
-    "pantry_photo", "share_recap",
+    "pantry_photo", "share_recap", "guest_query",
 })
 
 # Actions that don't call OpenAI skip the global spend-cap check.

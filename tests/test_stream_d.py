@@ -733,7 +733,7 @@ def test_set_webhook_allows_payment_updates():
     allowed = eval(m.group(1))  # literal list
     for kind in ("message", "callback_query", "pre_checkout_query", "subscription", "my_chat_member"):
         assert kind in allowed
-    assert "guest_message" not in allowed  # stream J adds it
+    # guest_message: added by stream J, checked in tests/test_stream_j.py
     assert '"allowed_updates": ALLOWED_UPDATES' in src
 
 

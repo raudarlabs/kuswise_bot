@@ -119,6 +119,7 @@ USER_TABLES: dict[str, str] = {
     "insight_weekly": "user_id",      # stream I: goal of the week (N10)
     "insight_prefs": "user_id",       # stream I: seasonal tips on/off + stamps
     "report_links": "user_id",        # stream I: /report links (N7)
+    "user_growth": "user_id",         # stream J: invite code, inviter's code, emoji-status consent
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
