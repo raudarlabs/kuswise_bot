@@ -77,6 +77,12 @@ them as invariants, not suggestions.
   2027-01-14, whisper-1 2027-02-26). `gpt-6-luna` is a reasoning model:
   `max_completion_tokens` also covers hidden reasoning tokens, so keep
   `OPENAI_REASONING_EFFORT=none` unless you raise the headroom.
+- **Every action that costs money goes through `lib/quotas.py`.** Call
+  `_enforce_quota(conn, chat_id, user_id, "<action>")` (handlers) or
+  `quotas.consume(...)` (HTTP endpoints) *before* downloading a file or
+  calling OpenAI; add the action to `TIER_LIMITS` (all three tiers) and a
+  rate to `COST_RATES`. The global spend cap (`lib/spend.py`) sits on the
+  `openai.before_call` hook and needs no call-site code.
 - **Telegram "user unreachable" → stamp `blocked_at` and skip.** Decide
   with `lib.telegram_helpers.is_blocked_response(resp)` (403, or a 400
   such as "chat not found"), never a bare `error_code in (400, 403)`:

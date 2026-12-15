@@ -3,6 +3,7 @@ import base64
 import hmac
 import html
 import json
+import math
 import os
 import secrets
 import sys
@@ -47,6 +48,9 @@ _STATIC_SECURITY_HEADERS = [
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
     ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()"),
+    # FIX_PLAN 2.12: the panel shows personal data — never cache it.
+    ("Cache-Control", "no-store, private, max-age=0"),
+    ("Pragma", "no-cache"),
 ]
 
 
@@ -90,25 +94,147 @@ def _authorized(headers) -> bool:
         return False
 
     # Bearer = ADMIN_PASSWORD, for curl/scripted access. Username irrelevant.
+    # Compare bytes, never str: hmac.compare_digest raises TypeError on
+    # non-ASCII str, which used to turn a crafted header into a 500
+    # (FIX_PLAN 2.12).
     expected_bearer = f"Bearer {ADMIN_PASSWORD}"
-    if hmac.compare_digest(auth.encode("utf-8"), expected_bearer.encode("utf-8")):
+    if hmac.compare_digest(auth.encode("utf-8", "surrogateescape"), expected_bearer.encode("utf-8")):
         return True
 
     if auth.startswith("Basic "):
         try:
-            decoded = base64.b64decode(auth[6:], validate=True).decode("utf-8", errors="replace")
+            decoded = base64.b64decode(auth[6:], validate=True)
         except Exception:
             return False
-        username, _, password = decoded.partition(":")
-        if (
-            username
-            and password
-            and hmac.compare_digest(username, ADMIN_USERNAME)
-            and hmac.compare_digest(password, ADMIN_PASSWORD)
-        ):
+        username, _, password = decoded.partition(b":")
+        user_ok = hmac.compare_digest(username, ADMIN_USERNAME.encode("utf-8"))
+        pass_ok = hmac.compare_digest(password, ADMIN_PASSWORD.encode("utf-8"))
+        if username and password and user_ok and pass_ok:
             return True
 
     return False
+
+
+# ---------- Brute-force protection (FIX_PLAN 2.12) ----------
+# One static password guards a panel that can delete any user. Failed
+# attempts are counted per client IP in the database (serverless instances
+# share nothing in memory); after LOCK_THRESHOLD failures inside
+# LOCK_WINDOW_MIN minutes the IP gets 429 for LOCK_MINUTES. Optional
+# ADMIN_ALLOWED_IPS (comma-separated) refuses every other IP up front.
+# Vercel Deployment Protection on /api/admin_stats is still recommended.
+
+LOCK_THRESHOLD = 10
+LOCK_WINDOW_MIN = 15
+LOCK_MINUTES = 15
+
+
+def _client_ip(headers) -> str:
+    """Client IP as Vercel reports it (it overwrites both headers, so the
+    client can't spoof them)."""
+    ip = (headers.get("x-real-ip") or "").strip()
+    if not ip:
+        ip = (headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return ip[:64] or "unknown"
+
+
+def _ip_allowed(headers) -> bool:
+    raw = os.environ.get("ADMIN_ALLOWED_IPS") or ""
+    allowed = {p.strip() for p in raw.split(",") if p.strip()}
+    return not allowed or _client_ip(headers) in allowed
+
+
+def _is_locked(conn, ip: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT locked_until > now() FROM admin_auth_failures WHERE ip = %s",
+            (ip,),
+        )
+        row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def _record_failure(conn, ip: str) -> int:
+    """Count a failed login; lock the IP when over the threshold. Returns
+    the failure count inside the current window."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            INSERT INTO admin_auth_failures (ip, failures, window_start)
+            VALUES (%s, 1, now())
+            ON CONFLICT (ip) DO UPDATE SET
+                failures = CASE
+                    WHEN admin_auth_failures.window_start < now() - INTERVAL '{LOCK_WINDOW_MIN} minutes'
+                    THEN 1 ELSE admin_auth_failures.failures + 1 END,
+                window_start = CASE
+                    WHEN admin_auth_failures.window_start < now() - INTERVAL '{LOCK_WINDOW_MIN} minutes'
+                    THEN now() ELSE admin_auth_failures.window_start END
+            RETURNING failures
+            """,
+            (ip,),
+        )
+        failures = int(cur.fetchone()[0])
+        if failures >= LOCK_THRESHOLD:
+            cur.execute(
+                f"UPDATE admin_auth_failures SET locked_until = now() + INTERVAL '{LOCK_MINUTES} minutes', "
+                "failures = 0, window_start = now() WHERE ip = %s",
+                (ip,),
+            )
+    conn.commit()
+    if failures >= LOCK_THRESHOLD:
+        error("admin_login_locked", ip=ip, failures=failures)
+    return failures
+
+
+def _clear_failures(conn, ip: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM admin_auth_failures WHERE ip = %s", (ip,))
+    conn.commit()
+
+
+def _check_access(headers) -> str:
+    """``ok``, ``forbidden`` (IP not allowed), ``locked`` or ``unauthorized``.
+
+    Lockout bookkeeping needs the database; if it is down the password check
+    still applies on its own (the panel can't render without the DB anyway).
+    """
+    if not _ip_allowed(headers):
+        return "forbidden"
+    ip = _client_ip(headers)
+    conn = None
+    try:
+        conn = get_conn()
+        init_db(conn)
+    except Exception as exc:
+        error("admin_auth_db_unavailable", exc=exc)
+        conn = None
+    try:
+        if conn is not None:
+            try:
+                if _is_locked(conn, ip):
+                    return "locked"
+            except Exception as exc:
+                error("admin_lock_check_failed", exc=exc)
+        if _authorized(headers):
+            if conn is not None:
+                try:
+                    _clear_failures(conn, ip)
+                except Exception:
+                    pass
+            return "ok"
+        # A request without credentials is the browser asking for the login
+        # prompt, not a guess — don't count it.
+        if conn is not None and headers.get("Authorization"):
+            try:
+                _record_failure(conn, ip)
+            except Exception as exc:
+                error("admin_record_failure_failed", exc=exc)
+        return "unauthorized"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _same_origin(headers) -> bool:
@@ -133,6 +259,21 @@ class handler(BaseHTTPRequestHandler):
         if nonce is not None:
             self.send_header("Content-Security-Policy", _csp_with_nonce(nonce))
 
+    def _deny(self, status: str, body: bytes) -> None:
+        """Reply for a non-``ok`` ``_check_access`` result."""
+        if status == "unauthorized":
+            self._send_unauthorized(body)
+            return
+        code = 403 if status == "forbidden" else 429
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        if code == 429:
+            self.send_header("Retry-After", str(LOCK_MINUTES * 60))
+        self.send_header("Content-Security-Policy", _csp_with_nonce("none"))
+        self._apply_security_headers()
+        self.end_headers()
+        self.wfile.write(b"Forbidden" if code == 403 else b"Too many failed logins, try later")
+
     def _send_unauthorized(self, body: bytes = b"Unauthorized"):
         self.send_response(401)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -145,11 +286,13 @@ class handler(BaseHTTPRequestHandler):
 
     @http_handler("admin_stats")
     def do_GET(self):
-        if not _authorized(self.headers):
-            self._send_unauthorized(
+        access = _check_access(self.headers)
+        if access != "ok":
+            self._deny(
+                access,
                 b"Unauthorized. Authenticate via HTTP Basic Auth "
                 b"(ADMIN_USERNAME / ADMIN_PASSWORD) or Authorization: "
-                b"Bearer <ADMIN_PASSWORD>."
+                b"Bearer <ADMIN_PASSWORD>.",
             )
             return
 
@@ -169,8 +312,9 @@ class handler(BaseHTTPRequestHandler):
     @http_handler("admin_stats")
     def do_POST(self):
         """Handle admin actions (delete meal) via AJAX."""
-        if not _authorized(self.headers):
-            self._send_unauthorized(b'{"ok": false, "error": "unauthorized"}')
+        access = _check_access(self.headers)
+        if access != "ok":
+            self._deny(access, b'{"ok": false, "error": "unauthorized"}')
             return
 
         # CSRF: require same-origin Origin header on state-changing POSTs.
@@ -295,6 +439,27 @@ def _esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
+def _json_for_script(value) -> str:
+    """JSON safe to embed inside <script> (FIX_PLAN 2.11). Script content is
+    not HTML-decoded, so a user named ``</script>`` would end the tag; the
+    three chars that matter are unicode-escaped instead (same as the
+    dashboard's helper and Django's json_script)."""
+    s = json.dumps(value, ensure_ascii=False, default=str)
+    return s.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def _num(value, digits: int = 0):
+    """Round for display; NaN / Infinity / junk show as 0 instead of
+    crashing the whole page (FIX_PLAN 2.14: one NaN meal broke the panel)."""
+    try:
+        f = float(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(f):
+        return 0
+    return round(f, digits) if digits else round(f)
+
+
 def _sparkline(values: list, width: int = 60, height: int = 20,
                color: str = "#e94560", baseline: str = "#1e1e3a") -> str:
     """Inline SVG sparkline from a list of numeric values.
@@ -402,7 +567,7 @@ def build_html(nonce: str = "") -> str:
             if tot:
                 adherence_map[uid] = round(adh / tot * 100)
             if avg_cal is not None:
-                avg_cal_map[uid] = round(float(avg_cal))
+                avg_cal_map[uid] = _num(avg_cal)
 
         cur.execute(
             """
@@ -612,12 +777,12 @@ def build_html(nonce: str = "") -> str:
             f"<td>{_esc(date)}</td>"
             f"<td>{_esc(mt)}</td>"
             f"<td>{_esc((desc or '')[:80])}</td>"
-            f"<td class='num'>{round(cal or 0)}</td>"
-            f"<td class='num'>{round(p or 0)}</td>"
-            f"<td class='num'>{round(c or 0)}</td>"
-            f"<td class='num'>{round(f or 0)}</td>"
-            f"<td class='num'>{round(fib or 0)}</td>"
-            f"<td class='num'>{round(sug or 0)}</td>"
+            f"<td class='num'>{_num(cal)}</td>"
+            f"<td class='num'>{_num(p)}</td>"
+            f"<td class='num'>{_num(c)}</td>"
+            f"<td class='num'>{_num(f)}</td>"
+            f"<td class='num'>{_num(fib)}</td>"
+            f"<td class='num'>{_num(sug)}</td>"
             f'<td><button type="button" class="btn-del btn-del-meal" data-mid="{_esc(mid)}" data-uid="{_esc(uid)}" title="Видалити">🗑</button></td>'
             f"</tr>\n"
         )
@@ -634,7 +799,7 @@ def build_html(nonce: str = "") -> str:
             f"<span class='tf-name'>{_esc(food_name[:60])}</span>"
             f"</div>"
             f"<span class='tf-cnt'>{cnt}×</span>"
-            f"<span class='tf-cal'>{int(avg_cal or 0)} ккал</span>"
+            f"<span class='tf-cal'>{_num(avg_cal)} ккал</span>"
             f"</div>\n"
         )
 
@@ -1043,7 +1208,7 @@ def build_html(nonce: str = "") -> str:
             "lang": (lang or "").upper() or "—",
             "tz": tz or "—",
         }
-    user_modal_json = json.dumps(user_modal_data, ensure_ascii=False, default=str)
+    user_modal_json = _json_for_script(user_modal_data)
 
     return f"""<!DOCTYPE html>
 <html lang="uk">
@@ -1565,9 +1730,21 @@ function showUserModal(row) {{
     ['Мова', d.lang],
     ['Часовий пояс', d.tz],
   ];
-  document.getElementById('modalGrid').innerHTML = fields.map(([label, val]) =>
-    `<div class="modal-field"><div class="mf-label">${{label}}</div><div class="mf-val">${{val ?? '—'}}</div></div>`
-  ).join('');
+  // Built with textContent, never innerHTML: names come from Telegram
+  // and are attacker-controlled (FIX_PLAN 2.11).
+  const grid = document.getElementById('modalGrid');
+  grid.replaceChildren(...fields.map(([label, val]) => {{
+    const field = document.createElement('div');
+    field.className = 'modal-field';
+    const l = document.createElement('div');
+    l.className = 'mf-label';
+    l.textContent = label;
+    const v = document.createElement('div');
+    v.className = 'mf-val';
+    v.textContent = (val ?? '—');
+    field.append(l, v);
+    return field;
+  }}));
   // Stamp the modal's delete button with this user's uid for the click handler.
   const delBtn = document.getElementById('modalDeleteBtn');
   if (delBtn) delBtn.dataset.uid = String(d.uid);

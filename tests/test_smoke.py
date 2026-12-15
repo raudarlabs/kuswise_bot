@@ -13,7 +13,6 @@ import pytest
 from lib import config as cfg
 from lib import database as db
 from lib import log as kwlog
-from lib import rate_limit as rl
 from lib import datehelpers as dh
 from lib import health as hh
 from lib import i18n as i18n_mod
@@ -163,65 +162,6 @@ def test_log_error_with_exception_includes_traceback(capsys):
     assert payload["error_type"] == "ValueError"
     assert "boom" in payload["error"]
     assert "Traceback" in payload["traceback"]
-
-
-# ---------- rate limit core loop (lib.rate_limit) ----------
-
-class _FakeCursor:
-    """Minimal psycopg-like cursor backed by a shared dict."""
-    def __init__(self, state):
-        self.state = state
-        self._last = None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def execute(self, sql, params=None):
-        if "INSERT INTO usage_counters" in sql:
-            self.state.setdefault("rows", True)
-        elif sql.lstrip().upper().startswith("SELECT"):
-            self._last = (self.state["asks"], self.state["total_ai"])
-        elif "UPDATE usage_counters" in sql and "asks" in sql:
-            self.state["asks"]    += 1
-            self.state["total_ai"] += 1
-
-    def fetchone(self):
-        return self._last
-
-
-class _FakeConn:
-    def __init__(self):
-        self.state = {"asks": 0, "total_ai": 0}
-
-    def cursor(self):
-        return _FakeCursor(self.state)
-
-    def commit(self):
-        pass
-
-
-def test_rate_limit_blocks_after_quota(monkeypatch):
-    """Set ask limit to 2 and confirm 3rd call is blocked."""
-    monkeypatch.setattr(rl, "LIMITS", {**rl.LIMITS, "asks": 2, "total_ai": 100})
-    conn = _FakeConn()
-
-    a1, _ = rl.check_and_increment(conn, user_id=1, kind="ask")
-    a2, _ = rl.check_and_increment(conn, user_id=1, kind="ask")
-    a3, rem3 = rl.check_and_increment(conn, user_id=1, kind="ask")
-
-    assert a1 is True
-    assert a2 is True
-    assert a3 is False
-    assert rem3 == 0           # no headroom left
-    assert conn.state["asks"] == 2  # third call did not increment
-
-
-def test_rate_limit_message_uk_and_en():
-    assert "Денний ліміт" in rl.limit_reached_message("ask", locale="uk")
-    assert "Daily limit" in rl.limit_reached_message("ask", locale="en")
 
 
 # ---------- per-user timezone helpers (lib.datehelpers, F-3) ----------

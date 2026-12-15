@@ -1,0 +1,15 @@
+{
+  "quota.kind_meal_photo": "meal photo",
+  "quota.kind_pantry_photo": "groceries photo",
+  "quota.kind_share_recap": "results card",
+  "quota.kind_barcode": "barcode scan",
+  "security_c.quota_free_limit": "⏳ You've used today's free limit for “{action}” ({limit}/day). It resets tomorrow, and Premium has no limit. You can still log a meal by text right now.",
+  "security_c.quota_premium_only": "⭐ “{action}” is a Premium feature.",
+  "security_c.quota_unavailable": "⚠️ Couldn't check your daily limit. Please try again in a few minutes.",
+  "security_c.spend_cap_reached": "⏸ AI recognition is paused for today — the service got too many requests. You can still log meals by text, barcode or from Recent. Try AI again tomorrow.",
+  "security_c.spend_cap_admin_alert": "🚨 Daily OpenAI spend cap reached ({cap} $ estimated) for {day} UTC. AI calls are blocked until the end of the UTC day. Threshold: OPENAI_DAILY_SPEND_CAP_USD.",
+  "security_c.voice_too_long": "🎙 Voice message is too long — please keep it under {seconds} s.",
+  "security_c.voice_only": "🎙 I can only understand voice messages (hold the mic button), not audio files.",
+  "security_c.analysis_invalid": "⚠️ The AI returned implausible numbers. Please try again or describe the meal in text with weights.",
+  "security_c.recipes_limit": "📚 You already have {limit} saved recipes — that's the maximum. Delete some under “Saved recipes” to save a new one."
+}

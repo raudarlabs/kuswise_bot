@@ -47,8 +47,19 @@ OPENAI_MAX_RETRIES = int(_env("OPENAI_MAX_RETRIES", "1"))
 # logged. When unset the notifier is a no-op.
 ADMIN_NOTIFY_CHAT_ID = _env("ADMIN_NOTIFY_CHAT_ID")
 
-# Empty = public (no allowlist). Previously restricted the bot to a single user.
-ALLOWED_USER_IDS: set[int] = set()
+# Optional allowlist (FIX_PLAN 2.10), e.g. for a staging bot or a closed
+# beta: comma-separated Telegram user ids in ALLOWED_USER_IDS. Empty or unset
+# = public bot (production today). Non-numeric entries are ignored.
+def _parse_id_list(raw: str) -> set[int]:
+    out: set[int] = set()
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            out.add(int(part))
+    return out
+
+
+ALLOWED_USER_IDS: set[int] = _parse_id_list(_env("ALLOWED_USER_IDS"))
 
 
 # Per-goal grams-per-kg-bodyweight targets (from the product spreadsheet).
@@ -475,7 +486,9 @@ No fluff. Minimal emojis."""
 # gpt-transcribe ($0.0045/min) real costs should be far lower — re-measure from
 # the OpenAI usage dashboard before trusting the admin cost panel.
 COST_RATES = {
-    "meal_analysis":    0.005,   # vision photo
+    "meal_analysis":    0.005,   # vision photo (legacy tier: photo + text)
+    "meal_photo":       0.005,   # vision photo (2.0 tiers count photos apart)
+    "pantry_photo":     0.005,   # fridge / pantry photo (vision)
     "voice_transcribe": 0.003,   # transcription, ~30s typical voice note
     "ask":              0.001,   # chat turn
     "suggest":          0.001,   # recipe suggest

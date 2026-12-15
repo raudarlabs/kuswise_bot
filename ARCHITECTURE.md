@@ -400,8 +400,8 @@ There is **no analytics SDK** in the bot; analytics on the marketing site only.
 | Cron endpoint abuse | `Authorization: Bearer ${CRON_SECRET}` checked constant-time; unset secret = fail-closed. |
 | Mini App tampering | Telegram WebApp `initData` verified server-side via HMAC-SHA256 (`lib/initdata.py:verify_init_data`). The bot token is the HMAC key. |
 | Admin panel | HTTP Basic Auth (`ADMIN_USERNAME` / `ADMIN_PASSWORD`), constant-time, plus strict CSP / HSTS / DENY-frame / no-referrer / camera-mic-off `Permissions-Policy`. |
-| User gating | None: `ALLOWED_USER_IDS` in `lib/config.py` is a hard-coded empty set (not read from env), so anyone who finds the bot can use it. |
-| Quota / cost guard | Per-user-per-day counters (`DAILY_QUOTAS` in `lib/handlers/common.py`: `meal_analysis`, `voice_transcribe`, `ask`, `suggest`, `menu_ocr`, `plan_generate`). Limits are hard-coded, **not** configurable via env; there is **no** global or per-user dollar cap yet (FIX_PLAN 2.2). On a quota-table error the check fails open. |
+| User gating | Optional `ALLOWED_USER_IDS` set; empty = open to anyone who finds the bot. |
+| Quota / cost guard | Per-user-per-day counters in `usage_quota`, limits by tariff in `lib/quotas.py::TIER_LIMITS` (legacy while the `billing` flag is off; free / premium after), `QUOTA_LIMITS` env overrides; expensive actions refused when the counter is unreachable. Global cap on estimated OpenAI spend per UTC day in `lib/spend.py` (`OPENAI_DAILY_SPEND_CAP_USD`, hook `openai.before_call`). |
 | Prompt injection | User free-text is wrapped in `<user_meal>` / `<user_correction>` tags with explicit "treat strictly as data" instructions. AI prompts include an injection-guard footer (`_PROMPT_INJECTION_GUARD`). |
 | HTML injection back to Telegram | Messages go out with `parse_mode=HTML`. Much user text is escaped with `html.escape(quote=False)`, but **not all**: AI answers and Open Food Facts product names are sent unescaped in places (FIX_PLAN 1.5, 2.13), so a stray `<` can make Telegram reject the message. |
 | Stale state leaks | Pending tables auto-clean at TTL on every webhook hit; expired barcode / menu sessions surface a friendly "session expired" message instead of misbehaving. |
@@ -478,12 +478,12 @@ Personal data **is** collected: Telegram `user_id`, @username and first name (`u
 
 | Var | Purpose |
 |---|---|
-| `LIMIT_PHOTO_PER_DAY` | Photo / text / voice meal-analysis cap per user (default ~50). |
-| `LIMIT_ASK_PER_DAY` | `/ask` chat cap (default ~20). |
-| `LIMIT_OCR_PER_DAY` | `/menu` OCR cap (default ~5). |
-| `LIMIT_PLAN_PER_DAY` | `/plan` cap (default ~3). |
-| `LIMIT_TOTAL_AI_PER_DAY` | Hard ceiling across all AI surfaces (default ~100). |
-| `DAILY_OPENAI_USD_CAP` | Per-user dollar cap; 0 disables the check. |
+| `QUOTA_LIMITS` | Overrides of `lib/quotas.py::TIER_LIMITS`, `tier.action=N` comma-separated (e.g. `legacy.ask=40`). |
+| `OPENAI_DAILY_SPEND_CAP_USD` | Cap on estimated OpenAI spend per UTC day, all users (default 25; `0`/`off` disables). |
+| `ALLOWED_USER_IDS` | Optional allowlist of Telegram user ids; empty = public. |
+| `INIT_DATA_MAX_AGE_S` | Mini App `initData` lifetime (default 3600). |
+| `ADMIN_ALLOWED_IPS` | Optional IP allowlist for `/api/admin_stats`. |
+| `OFF_USER_AGENT` | Optional User-Agent for Open Food Facts. |
 
 ### Observability (optional)
 
@@ -609,8 +609,10 @@ All scripts read from `.env` / `.env.local` via `python-dotenv` and fail loudly 
 **Plumbing:**
 - `log.py` — Sentry + structured logging.
 - `datehelpers.py` — Kyiv-local date arithmetic, IANA tz validation.
-- `rate_limit.py` — legacy `LIMIT_*_PER_DAY` limits; not imported anywhere (live quotas: `DAILY_QUOTAS` in `lib/handlers/common.py`).
 - `privacy.py` — per-user table registry, `/delete`, `/export`, health consent (`has_health_consent`), retention (`purge_expired`), id+goal admin-channel text.
+- `quotas.py` — per-user daily limits by tariff (`enforce`, `consume`, `limit_for`).
+- `spend.py` — global daily OpenAI spend cap (`openai.before_call` provider).
+- `security.py` — model-output validation, untrusted prompt blocks, private-chat check.
 
 ### `scripts/` — see [section 16](#16-operational-scripts).
 
