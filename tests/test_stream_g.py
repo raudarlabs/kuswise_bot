@@ -80,6 +80,15 @@ def _default_responder(sql, params):
     return {}
 
 
+@pytest.fixture(autouse=True)
+def _no_cross_stream_presteps(monkeypatch):
+    """delete_user_data first stops Stars auto-renewal (D) and clears the
+    emoji status (J); those are tested in tests/test_integration.py. Here
+    the fake connection should only see the deletes."""
+    monkeypatch.setattr(privacy, "_stop_auto_renew", lambda conn, uid: None)
+    monkeypatch.setattr(privacy, "_clear_emoji_status", lambda conn, uid: None)
+
+
 @pytest.fixture
 def flag_on(monkeypatch):
     monkeypatch.setenv("FEATURES", "privacy_cmds=on")

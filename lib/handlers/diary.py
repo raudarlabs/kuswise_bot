@@ -705,7 +705,8 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
     asks = set()
     if is_ambiguous(normalize_candidates(analysis)):
         asks.add("alt")
-    if not prefs.get("hidden_cal_off") and diary.hidden_calories_likely(analysis):
+    if (not prefs.get("hidden_cal_off") and diary.hidden_calories_likely(analysis)
+            and not _no_numbers(profile)):  # stream F: no oil/sauce question in no-numbers mode
         asks.add("hc")
     prev_at = diary.parse_iso(prev["created_at"]) if prev else None
     if diary.is_late_entry(note, prev_at, now, clock_meal_type=clock_type):
@@ -798,6 +799,22 @@ def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
     return True
 
 
+def _no_numbers(profile: dict | None) -> bool:
+    try:
+        from lib import tone
+        return bool(tone.hide_numbers(profile))
+    except Exception:
+        return False
+
+
+def _is_wellbeing_text(user_id, text: str) -> bool:
+    try:
+        from lib import wellbeing
+        return wellbeing.is_active(user_id) and wellbeing.looks_like_wellbeing(text)
+    except Exception:
+        return False
+
+
 def on_text(conn, message: dict, text: str, profile: dict | None) -> bool:
     """Router text hook (diary_v2). True = handled.
 
@@ -835,6 +852,12 @@ def on_text(conn, message: dict, text: str, profile: dict | None) -> bool:
         return False
 
     if state:
+        return False
+
+    # Stream F: "my stomach hurts after this" (even as a reply to the card) is
+    # how the user feels, not a correction of the meal — leave it to the
+    # wellbeing handler further down the router.
+    if _is_wellbeing_text(user_id, text):
         return False
 
     reply_to = message.get("reply_to_message") or {}

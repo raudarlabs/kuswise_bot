@@ -291,6 +291,14 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
                 [{"text": _t("diary_e.btn_change_purpose", profile),
                   "callback_data": f"{diary_handlers.ONB_PREFIX}repurpose"}],
             ] + list(kb.get("inline_keyboard") or [])}
+        # stream F: wellbeing question and assistant tone settings.
+        try:
+            from lib import wellbeing as _wb
+            if _wb.is_enabled(user_id):
+                from lib.handlers.wellbeing import profile_button
+                kb = {"inline_keyboard": list(kb.get("inline_keyboard") or []) + [[profile_button(profile)]]}
+        except Exception as exc:
+            error("profile_wellbeing_button_failed", exc=exc, user_id=user_id)
         send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile)), reply_markup=kb)
         return
 

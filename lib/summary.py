@@ -618,9 +618,10 @@ def build_daily_summary(conn, user_id: int, day: str, profile: dict) -> str:
     if text is None:
         log = get_log_for_date(conn, user_id, day)
         meals = get_meals_for_day(conn, user_id, day)
+        kw = {"no_numbers": True} if hide_numbers(conn, profile) else {}  # stream F, N25
         text = generate_daily_summary(
             meals, log, profile,
-            language=language_for_locale(i18n_mod.locale_of(profile)),
+            language=language_for_locale(i18n_mod.locale_of(profile)), **kw,
         )
     extra = extra_sections(user_id, day, profile)
     if extra:

@@ -151,6 +151,16 @@ def _refill_freezes(conn) -> int:
     return 0
 
 
+def _referrals_sweep(conn) -> dict:
+    from lib import referrals  # stream J
+    return referrals.sweep(conn)
+
+
+def _refresh_emoji_statuses(conn) -> dict:
+    from lib import share  # stream J
+    return share.refresh_all_emoji_statuses(conn)
+
+
 def run_midnight_reset() -> dict:
     conn = get_conn()
     run_id: int | None = None
@@ -191,6 +201,10 @@ def run_midnight_reset() -> dict:
         step("auto_quiet", _auto_quiet)
         step("privacy_purge", lambda c: privacy.purge_expired(c, warn=_privacy_warn),
              "privacy_purge")
+        # stream J: referral rewards that came due, and emoji statuses
+        # (Telegram expires them after 48 h, so they are renewed daily).
+        step("referrals", _referrals_sweep, "referrals")
+        step("emoji_status", _refresh_emoji_statuses, "emoji_status")
 
         result = {
             "ok": True,

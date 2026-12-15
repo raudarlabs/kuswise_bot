@@ -136,7 +136,7 @@ HISTORY_MAX_DAYS = 90              # how far back the day spinner is allowed
 # (older days stay in the spinner, locked, as the reason to upgrade);
 # Premium shows the whole history (owner decision 2026-12-16). Nothing is
 # deleted either way. Same 14 days as the assistant's window (stream H).
-FREE_HISTORY_DAYS = 14
+from lib.memory import FREE_WINDOW_DAYS as FREE_HISTORY_DAYS  # noqa: E402  one free-tier window for /ask (H) and the dashboard (J)
 PREMIUM_HISTORY_DAYS = 3650
 PRELOAD_DAYS = 30                  # aggregates sent with the initial render
 

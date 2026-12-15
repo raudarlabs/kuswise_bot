@@ -34,7 +34,15 @@ def _shrink_meal(m: dict) -> dict:
     return out
 
 
-def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, language: str = "English") -> str:
+_NO_NUMBERS_RULE = (
+    "\n\nIMPORTANT: this user chose a no-numbers mode. Do not mention calories, "
+    "kcal, grams, macros, percentages, targets or body weight at all. Talk only "
+    "about foods, variety, regularity and how the day went."
+)
+
+
+def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, language: str = "English",
+                           no_numbers: bool = False) -> str:
     cal_target = profile.get("daily_calorie_target") or 2000
     macros = macro_gram_targets(cal_target)
     safe_meals = [_shrink_meal(m) for m in (meals or [])]
@@ -53,7 +61,7 @@ def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, langu
         fat=round(totals.get("fat", 0)),
         fiber=round(totals.get("fiber", 0)),
         sugar=round(totals.get("sugar", 0)),
-    ) + _PROMPT_INJECTION_GUARD
+    ) + (_NO_NUMBERS_RULE if no_numbers else "") + _PROMPT_INJECTION_GUARD
     # A 300-token reply budget caps output at ~225 words — comfortable headroom over
     # the prompt's 80-word hard limit while preventing run-away generations
     # if the model ignores the instruction. Was 1000 (fit a 4-section

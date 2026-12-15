@@ -291,6 +291,7 @@ _TEXT_INPUT_STATES = frozenset({
     "weight", "water_target", "target_weight", "weekly_delta",
     "barcode_grams", "barcode_manual", "timezone",
     "health_allergens", "health_conditions",
+    "wellbeing_note",  # stream F: free-text note after "Other"
 })
 
 

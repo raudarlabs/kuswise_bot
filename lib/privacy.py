@@ -407,6 +407,7 @@ def delete_user_data(conn, user_id: int) -> dict[str, int]:
     who deleted their account."""
     counts: dict[str, int] = {}
     _stop_auto_renew(conn, user_id)
+    _clear_emoji_status(conn, user_id)
     try:
         with conn.cursor() as cur:
             for table, col in deletable_tables():
@@ -420,6 +421,19 @@ def delete_user_data(conn, user_id: int) -> dict[str, int]:
         conn.rollback()
         raise
     return counts
+
+
+def _clear_emoji_status(conn, user_id: int) -> None:
+    """Stream J: remove the streak emoji status we set, best effort (it
+    would expire by itself within 48 h)."""
+    try:
+        from lib.share import disable_emoji_status
+        disable_emoji_status(conn, user_id)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
 
 
 def _stop_auto_renew(conn, user_id: int) -> None:

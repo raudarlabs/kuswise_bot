@@ -131,3 +131,40 @@ def test_dish_reference_replaces_numbers_for_borscht(monkeypatch):
     assert out is not None and out["_dish"]["grams"] == 300
     assert out["nutrition"]["calories"] != 999
     assert 50 < out["nutrition"]["calories"] < 400
+
+
+def test_free_history_window_is_one_constant():
+    import api.dashboard as dash
+    from lib import memory
+    assert dash.FREE_HISTORY_DAYS == memory.FREE_WINDOW_DAYS == 14
+
+
+def test_wellbeing_text_is_not_taken_as_meal_fix(monkeypatch):
+    from lib import wellbeing
+    from lib.handlers import diary
+    monkeypatch.setattr(wellbeing, "is_active", lambda uid: True)
+    assert diary._is_wellbeing_text(1, "після цього болить живіт") is True  # noqa: i18n
+    assert diary._is_wellbeing_text(1, "там було 2 яйця, а не 3") is False  # noqa: i18n
+
+
+def test_no_numbers_mode_reaches_legacy_summary(monkeypatch):
+    from lib import summary
+    seen = {}
+    monkeypatch.setattr(summary, "enabled", lambda uid: False)
+    monkeypatch.setattr(summary, "hide_numbers", lambda conn, profile: True)
+    monkeypatch.setattr(summary, "get_log_for_date", lambda conn, uid, day: {})
+    monkeypatch.setattr(summary, "get_meals_for_day", lambda conn, uid, day: [])
+    monkeypatch.setattr(summary, "extra_sections", lambda uid, day, profile: [])
+    monkeypatch.setattr(summary, "generate_daily_summary",
+                        lambda meals, log, profile, language, **kw: seen.update(kw) or "ok")
+    assert summary.build_daily_summary(None, 1, "2027-01-01", {"lang": "uk"}) == "ok"
+    assert seen == {"no_numbers": True}
+
+
+def test_profile_has_wellbeing_button_and_midnight_runs_growth_jobs():
+    import inspect
+    import api.cron_midnight_reset as mr
+    from lib.handlers import commands
+    assert "profile_button" in inspect.getsource(commands)
+    src = inspect.getsource(mr.run_midnight_reset)
+    assert "_referrals_sweep" in src and "_refresh_emoji_statuses" in src
