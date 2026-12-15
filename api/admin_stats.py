@@ -70,6 +70,12 @@ def _csp_with_nonce(nonce: str) -> str:
     )
 
 
+# FIX_PLAN 2.17: plain-text and JSON replies run no scripts at all, so they
+# get a policy that allows nothing (was a literal 'nonce-none').
+_STRICT_CSP = ("default-src 'none'; base-uri 'none'; form-action 'none'; "
+               "frame-ancestors 'none'")
+
+
 def _new_nonce() -> str:
     """Cryptographically-random per-response nonce, base64url, ~22 chars."""
     return secrets.token_urlsafe(16)
@@ -269,7 +275,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         if code == 429:
             self.send_header("Retry-After", str(LOCK_MINUTES * 60))
-        self.send_header("Content-Security-Policy", _csp_with_nonce("none"))
+        self.send_header("Content-Security-Policy", _STRICT_CSP)
         self._apply_security_headers()
         self.end_headers()
         self.wfile.write(b"Forbidden" if code == 403 else b"Too many failed logins, try later")
@@ -279,7 +285,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("WWW-Authenticate", 'Basic realm="Food Admin", charset="UTF-8"')
         # No nonce needed for plain-text body; emit a strict default CSP.
-        self.send_header("Content-Security-Policy", _csp_with_nonce("none"))
+        self.send_header("Content-Security-Policy", _STRICT_CSP)
         self._apply_security_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -426,7 +432,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         # JSON responses don't render scripts, so no nonce is needed; still
         # emit the strict CSP for defense in depth.
-        self.send_header("Content-Security-Policy", _csp_with_nonce("none"))
+        self.send_header("Content-Security-Policy", _STRICT_CSP)
         self._apply_security_headers()
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())

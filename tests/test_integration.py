@@ -195,3 +195,11 @@ def test_ask_prompt_mentions_whole_history_with_memory(monkeypatch):
     assert old in common.ask_prompts() and old != common.ask_prompt_text.__name__
     msg = {"reply_to_message": {"from": {"is_bot": True}, "text": text}}
     assert common._is_reply_to_ask_prompt(msg)
+
+
+def test_admin_stats_has_no_literal_nonce_none():
+    import inspect
+    import api.admin_stats as a
+    assert "'nonce-none'" not in a._STRICT_CSP
+    assert '_csp_with_nonce("none")' not in inspect.getsource(a)
+    assert "default-src 'none'" in a._STRICT_CSP
