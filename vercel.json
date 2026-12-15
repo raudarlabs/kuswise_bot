@@ -1,7 +1,8 @@
 {
   "functions": {
     "api/*.py": {
-      "runtime": "@vercel/python@4.3.0"
+      "runtime": "@vercel/python@4.3.0",
+      "maxDuration": 300
     }
   },
   "crons": [
@@ -15,7 +16,7 @@
     },
     {
       "path": "/api/cron_weekly_weight_checkin",
-      "schedule": "0 6 * * 1"
+      "schedule": "0 * * * *"
     },
     {
       "path": "/api/cron_good_morning",
@@ -24,6 +25,10 @@
     {
       "path": "/api/cron_health_monitor",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron_scheduler",
+      "schedule": "0 * * * *"
     }
   ]
 }

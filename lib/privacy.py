@@ -105,6 +105,7 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
