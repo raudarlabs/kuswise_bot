@@ -335,6 +335,7 @@ def format_meal_card(
     health_profile: dict | None = None,
     tip_key: str | None = None,
     extra_lines: list[str] | None = None,
+    hide_numbers: bool = False,
 ) -> str:
     """The saved-meal card of the diary_v2 flow (RELEASE_2_0_PLAN 3.2).
 
@@ -343,6 +344,8 @@ def format_meal_card(
     about weight: they see the day total without a target. ``tip_key`` is
     the optional "one thing worth adding" line (N23); ``extra_lines`` are
     the ``meal_card.footer`` hook lines (stream F), already plain text.
+    ``hide_numbers`` (stream F, N25 "no numbers" tone): ingredient names
+    only, no kcal / macro line, no day total.
     """
     from lib.i18n import t
     dish = _esc(analysis.get("dish_name") or analysis.get("description") or t("meal.default_name", locale))
@@ -351,6 +354,11 @@ def format_meal_card(
     when = eaten_local.strftime("%H:%M") if eaten_local else ""
     lines = [t("diary_e.card_header", locale, dish=dish, meal=meal_label, time=when).rstrip(" ,·")]
 
+    if hide_numbers:  # stream F: N25
+        analysis = {**analysis, "ingredients": [
+            {"name": i.get("name", "?")} for i in (analysis.get("ingredients") or [])
+            if isinstance(i, dict)]}
+        day_calories = None
     ing_lines = _format_ingredients(analysis, locale)
     if ing_lines:
         body = ing_lines[2:]  # drop the blank line + "Ingredients:" header
@@ -358,7 +366,8 @@ def format_meal_card(
         lines.extend(body[:MEAL_CARD_MAX_INGREDIENTS])
         if extra > 0:
             lines.append(t("diary_e.card_more_ingredients", locale, n=extra))
-    lines.append(_format_nutrition_line(analysis.get("nutrition") or {}, locale))
+    if not hide_numbers:
+        lines.append(_format_nutrition_line(analysis.get("nutrition") or {}, locale))
 
     if health_profile:
         scoped = dict(analysis)

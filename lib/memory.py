@@ -76,12 +76,24 @@ def window_start(conn, user_id: int, today: date) -> date | None:
 # RELEASE_2_0_PLAN §7: alarming symptoms -> see a doctor / call 103, no food
 # advice. Stems, matched case-insensitively.
 _ALARM_RE = re.compile(
-    r"(кров(?!'?ʼ?ян)|блюв|знепритом|непритомн|втратив свідом|втратила свідом|"  # noqa: i18n
+    r"(кров(?!['’ʼ]?ян|ат)|блюв|знепритом|непритомн|втратив свідом|втратила свідом|"  # noqa: i18n
     r"анафіла|набряк горла|набрякло горло|не можу дихати|важко дихати|задиха|"  # noqa: i18n
     r"сильн\w* біл|нестерпн\w* біл|біль у грудях|болить у грудях|"  # noqa: i18n
     r"кровь(?!ян)|рвот|обморок|потерял сознан|потеряла сознан|сильн\w* бол|"  # noqa: i18n
     r"\bblood(?! (orange|sausage|pudding))|bleed|vomit|throwing up|faint|passed out|anaphyla|"
-    r"can'?t breathe|trouble breathing|throat swell|severe pain|chest pain)",
+    r"can'?t breathe|trouble breathing|throat swell|severe pain|chest pain|"
+    # stream F (legal/uk/disclaimer_wellbeing.md list; one detector for /ask
+    # and wellbeing notes): vomiting, black stool, swelling, rash all over,
+    # strong or lasting pain, more breathing / fainting wordings.
+    r"вирвало|вырвало|\bрвет|кровотеч|чорн\w* кал|черн\w* кал|"  # noqa: i18n
+    r"набряк\w* (губ|язик|обличч|горл)|набрякл\w* (губ|язик|обличч)|\bот[её]к|"  # noqa: i18n
+    r"висип\w* по всьому|сыпь по всему|утруднен\w* дихан|тяжело дышать|не могу дышать|задыха|"  # noqa: i18n
+    r"сильно бол|дуже болить|очень болит|невыносим|гостр\w* біль|остр\w* боль|"  # noqa: i18n
+    r"(біль|болить)[^.!?]{0,30}не (минає|проходить)|(боль|болит)[^.!?]{0,30}не проход|"  # noqa: i18n
+    r"болить (вже |уже )?(кілька|декілька|два|три|\d+) д|болит (уже )?(несколько|два|три|\d+) д|"  # noqa: i18n
+    r"black stool|tarry stool|short(ness)? of breath|difficulty breathing|lost consciousness|"
+    r"swollen (lips|tongue|throat|face)|hives all over|rash all over|unbearable|excruciating|"
+    r"pain for (days|\d+ days))",
     re.IGNORECASE,
 )
 
