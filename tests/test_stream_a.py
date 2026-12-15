@@ -354,16 +354,19 @@ def test_every_public_conn_helper_is_wrapped():
     assert missing == []
 
 
-def test_enforce_quota_rolls_back_and_fails_open(monkeypatch):
-    from lib.handlers import common
+def test_enforce_quota_rolls_back_on_db_error(monkeypatch):
+    # Quotas moved to lib/quotas.py (stream C, FIX_PLAN 2.2): on a DB error
+    # the transaction is rolled back; paid actions then fail closed.
+    from lib import quotas
 
     def boom(conn, user_id, action):
         raise psycopg.errors.UndefinedTable("usage_quota")
 
-    monkeypatch.setattr(common, "consume_quota", boom)
+    monkeypatch.setattr(quotas, "consume_quota", boom)
+    monkeypatch.setattr(quotas, "send_message", lambda *a, **kw: None, raising=False)
     conn = _Conn()
-    assert common._enforce_quota(conn, 1, 1, "ask") is True
-    assert conn.rollbacks == 1
+    quotas.consume(conn, 1, "ask")
+    assert conn.rollbacks >= 1
 
 
 # ---------- 1.10: atomic pops ----------
@@ -413,6 +416,7 @@ def test_clone_does_not_copy_raw_model_json(monkeypatch):
            "photo_file_id": "ph", "ai_raw_response": "{huge}"}
     monkeypatch.setattr(db, "get_meal_by_id", lambda conn, mid, uid: src)
     monkeypatch.setattr(db, "recalc_daily_log", lambda conn, uid, d: None)
+    monkeypatch.setattr(db, "_user_today_str", lambda conn, uid: "2027-01-01")  # stream B user tz
     conn = _Conn(rows=[(99,)])
     assert db.clone_meal_for_today(conn, 1, 1, "lunch") == 99
     params = conn.calls[0][1]
@@ -674,7 +678,8 @@ def test_send_analysis_preview_remembers_message_id(monkeypatch):
                         lambda *a, **kw: {"ok": True, "result": {"message_id": 77}})
     monkeypatch.setattr(common, "set_pending_preview_message",
                         lambda conn, uid, mid: stored.append((uid, mid)))
-    common._send_analysis_preview(_Conn(), 1, 5, "lunch", {}, None, "2 eggs", "raw")
+    analysis = {"nutrition": {"calories": 150, "protein_g": 12, "carbs_g": 1, "fat_g": 10, "fiber_g": 0, "sugar_g": 0}}
+    common._send_analysis_preview(_Conn(), 1, 5, "lunch", analysis, None, "2 eggs", "raw")
     assert stored == [(5, 77)]
 
 

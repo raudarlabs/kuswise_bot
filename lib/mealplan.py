@@ -17,6 +17,7 @@ import json
 
 from lib.config import OPENAI_MODEL_TEXT
 from lib.openai_client import chat_completion
+from lib.security import untrusted_block
 
 
 # Canonical order — used by both prompt + UI rendering. Keys match the
@@ -98,8 +99,11 @@ def _user_message(
     health_addendum: str,
 ) -> str:
     """Build the user-side prompt with the user's specific context."""
+    # Stream C (FIX_PLAN 2.18): typed or OCR'd pantry text is untrusted —
+    # tagged, with angle brackets neutralised, like the other prompts.
     pantry_line = (
-        f"PANTRY ITEMS the user wants to use up: {pantry.strip()}\n"
+        "PANTRY ITEMS the user wants to use up:\n"
+        f"{untrusted_block(pantry, 'pantry_items', max_chars=300)}\n"
         if pantry.strip() else "PANTRY ITEMS: none specified — pick everyday foods.\n"
     )
     health_line = f"HEALTH CONTEXT:\n{health_addendum}\n" if health_addendum.strip() else ""

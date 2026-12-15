@@ -314,4 +314,7 @@ def aliases_prompt_block(
         "anchor your portion estimate on the user's usual amount. Use a fresh "
         "estimate when the appearance clearly differs."
     )
-    return "\n".join([header, *body, footer])
+    # Stream C (FIX_PLAN 2.18): dish names were learned from earlier model /
+    # user text and go into the SYSTEM prompt — tag them as data.
+    from lib.security import untrusted_block
+    return "\n".join([header, untrusted_block("\n".join(body), "user_dishes", max_chars=4000), footer])

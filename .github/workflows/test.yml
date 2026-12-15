@@ -18,3 +18,14 @@ jobs:
       - run: ruff check api lib
       - run: bash scripts/check_i18n.sh
       - run: pytest -v tests/
+
+  # FIX_PLAN 2.20: known vulnerabilities in the pinned dependency tree.
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pip-audit
+      - run: pip-audit -r requirements.txt --progress-spinner off

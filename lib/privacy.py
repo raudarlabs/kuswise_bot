@@ -105,6 +105,9 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
+    "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
+    "billing_support": "user_id",     # stream D: /paysupport requests
     "dish_choices": "user_id",          # stream K: remembered dish variants
     "image_route_pending": "user_id",   # stream K: routed photo awaiting a tap
     "plan_prefs": "user_id",            # stream K: /plan budget settings
@@ -128,7 +131,13 @@ HEALTH_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
 # Kept after /delete: (user column, why). Exported, never deleted here.
 # Stream D adds its payment tables, e.g.
 #   RETAINED_TABLES["star_payments"] = ("user_id", "accounting, refunds")
-RETAINED_TABLES: dict[str, tuple[str, str]] = {}
+RETAINED_TABLES: dict[str, tuple[str, str]] = {
+    # stream D (Telegram Stars), kept PAYMENTS_RETENTION_YEARS for accounting
+    "billing_payments": ("user_id", "accounting and refunds"),
+    "billing_subscriptions": ("user_id", "accounting; renewals are billed by Telegram"),
+    "billing_grants": ("user_id", "trial / gift is granted once per user"),
+    "billing_terms": ("user_id", "proof the terms were accepted before paying"),
+}
 
 # The account root. Deleted last.
 ROOT_TABLE = ("users", "user_id")
@@ -138,6 +147,8 @@ NON_USER_TABLES: dict[str, str] = {
     "schema_meta": "schema version only",
     "cron_runs": "user ids inside result_json / error are scrubbed by delete_user_data",
     "processed_updates": "Telegram update_id only (stream A dedupe), pruned after 2 days",
+    "openai_spend_daily": "global spend counter per UTC day (stream C), no user data",
+    "admin_auth_failures": "admin panel login failures by IP (stream C), no Telegram user",
 }
 
 
@@ -379,8 +390,13 @@ def _same_id(value, user_id: int) -> bool:
 def delete_user_data(conn, user_id: int) -> dict[str, int]:
     """Delete everything about ``user_id`` except ``RETAINED_TABLES``, in one
     transaction. Returns rows deleted per table. Raises (after rollback) on
-    a DB error, so the caller can tell the user it did not happen."""
+    a DB error, so the caller can tell the user it did not happen.
+
+    First stops auto-renewal of a Stars subscription (stream D): the
+    subscription rows are retained, but Telegram would keep charging a user
+    who deleted their account."""
     counts: dict[str, int] = {}
+    _stop_auto_renew(conn, user_id)
     try:
         with conn.cursor() as cur:
             for table, col in deletable_tables():
@@ -394,6 +410,24 @@ def delete_user_data(conn, user_id: int) -> dict[str, int]:
         conn.rollback()
         raise
     return counts
+
+
+def _stop_auto_renew(conn, user_id: int) -> None:
+    """Best effort: a failure is logged and the deletion still happens (the
+    user asked to be deleted; the owner can cancel by hand from the log)."""
+    try:
+        from lib.billing import set_auto_renew
+        set_auto_renew(conn, user_id, False)
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        try:
+            from lib.log import error
+            error("delete_stop_auto_renew_failed", exc=exc, user_id=user_id)
+        except Exception:
+            pass
 
 
 # ---------- Export ----------
@@ -456,14 +490,14 @@ def _default_warn(conn, user_id: int) -> str:
     """Send the inactivity warning. ``sent`` / ``blocked`` / ``failed``."""
     from lib import i18n
     from lib.database import get_profile, set_blocked
-    from lib.telegram_helpers import send_message
+    from lib.telegram_helpers import is_blocked_response, send_message
 
     profile = get_profile(conn, user_id)
     text = i18n.t("privacy.inactive_warning", locale=i18n.locale_of(profile),
                   months=INACTIVE_MONTHS, days=INACTIVE_GRACE_DAYS)
     resp = send_message(user_id, text)
     if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
+        if is_blocked_response(resp):
             try:
                 set_blocked(conn, user_id, True)
             except Exception:
@@ -519,6 +553,9 @@ def purge_expired(conn, *, dry_run: bool = False,
             "WHERE inactive_warned_at IS NULL AND last_seen_at < %s "
             "ORDER BY last_seen_at LIMIT %s", (warn_before, PURGE_BATCH))
         to_warn = [r[0] for r in cur.fetchall()]
+    # A paying user is never "inactive" (owner decision 2026-12-16: Premium
+    # keeps the whole history), even if they have not logged for months.
+    to_warn = [uid for uid in to_warn if not _premium(conn, uid)]
     warned = {"sent": 0, "blocked": 0, "failed": 0}
     for uid in to_warn:
         if dry_run:
@@ -546,6 +583,7 @@ def purge_expired(conn, *, dry_run: bool = False,
             "AND last_seen_at < inactive_warned_at "
             "ORDER BY inactive_warned_at LIMIT %s", (delete_before, PURGE_BATCH))
         to_delete = [r[0] for r in cur.fetchall()]
+    to_delete = [uid for uid in to_delete if not _premium(conn, uid)]
     deleted = errors = 0
     for uid in to_delete:
         if dry_run:
@@ -559,6 +597,21 @@ def purge_expired(conn, *, dry_run: bool = False,
     result["inactive_deleted"] = deleted
     result["inactive_delete_errors"] = errors
     return result
+
+
+def _premium(conn, user_id: int) -> bool:
+    """Premium users are exempt from inactivity deletion. A failed check
+    counts as Premium: wrongly keeping an account is recoverable, wrongly
+    deleting a paying user's history is not."""
+    try:
+        from lib.billing import is_premium
+        return bool(is_premium(conn, user_id))
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return True
 
 
 def _months(n: int) -> timedelta:

@@ -31,6 +31,7 @@ KNOWN_FLAGS: frozenset[str] = frozenset({
     "growth",         # stream J: sharing, guest mode, emoji status
     "image_router",   # stream K: barcode/delivery/dish variants/budget
     "insights",       # stream I: scores, weekly analysis, reports
+    "notify_v2",      # stream B: mute button on reminders, rarer for inactive
 })
 
 _VALID_MODES = ("on", "testers", "off")

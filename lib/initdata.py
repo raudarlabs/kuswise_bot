@@ -6,9 +6,10 @@ read from the Mini App — without this check anyone could POST a forged
 ``initData`` and act on behalf of any user_id they want.
 
 Used by:
-    - api/dashboard.py    (existing)
     - api/barcode.py      (F-8 — scanned EAN)
     - api/scan.py         (F-8 — scanner Mini App page)
+    - api/dashboard.py    should call this too instead of its own copy
+                          (FIX_PLAN 2.8 — one implementation; stream J)
 
 Spec: https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
 """
@@ -17,16 +18,29 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import time
 import urllib.parse
 from typing import Optional
 
-from lib.config import TELEGRAM_BOT_TOKEN
+from lib.config import ALLOWED_USER_IDS, TELEGRAM_BOT_TOKEN
 
 
-# How old a Telegram-signed initData is allowed to be before we reject it.
-# 24h matches the existing dashboard handler.
-INIT_DATA_MAX_AGE = 60 * 60 * 24
+def _max_age_from_env() -> int:
+    try:
+        value = int(os.environ.get("INIT_DATA_MAX_AGE_S") or 3600)
+    except ValueError:
+        return 3600
+    return value if value > 0 else 3600
+
+
+# How old a Telegram-signed initData may be (FIX_PLAN 2.8). It was 24 h: a
+# leaked or logged initData stayed a valid login for a day. One hour covers
+# a normal Mini App session; reopening the Mini App signs a fresh one.
+# Override with INIT_DATA_MAX_AGE_S.
+INIT_DATA_MAX_AGE = _max_age_from_env()
+# Tolerated clock skew for an auth_date slightly in the future.
+_FUTURE_SKEW_S = 300
 
 
 def verify_init_data(init_data: str) -> Optional[dict]:
@@ -46,12 +60,16 @@ def verify_init_data(init_data: str) -> Optional[dict]:
     received_hash = params.pop("hash", None)
     if not received_hash:
         return None
+    # Newer clients also send an Ed25519 ``signature`` (third-party
+    # validation). It is part of the data-check string like any other field
+    # except ``hash``, so it stays in ``params``.
 
     try:
         auth_date = int(params.get("auth_date", "0"))
     except ValueError:
         return None
-    if auth_date <= 0 or time.time() - auth_date > INIT_DATA_MAX_AGE:
+    age = time.time() - auth_date
+    if auth_date <= 0 or age > INIT_DATA_MAX_AGE or age < -_FUTURE_SKEW_S:
         return None
 
     data_check_string = "\n".join(
@@ -77,7 +95,12 @@ def verify_init_data(init_data: str) -> Optional[dict]:
     except (TypeError, ValueError):
         return None
 
-    if not isinstance(user, dict) or not user.get("id"):
+    if not isinstance(user, dict):
+        return None
+    user_id = user.get("id")
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        return None
+    if ALLOWED_USER_IDS and user_id not in ALLOWED_USER_IDS:
         return None
 
     return user

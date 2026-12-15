@@ -61,6 +61,7 @@ from lib.database import (
 )
 from lib.privacy import admin_new_user_text
 from lib.telegram_helpers import (
+    is_blocked_response,
     gym_keyboard,
     main_menu_keyboard,
     send_message,
@@ -98,7 +99,7 @@ def _send_with_autoblock(conn, user_id: int, text: str, reply_markup=None) -> st
     else:
         resp = send_message(user_id, text)
     if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
+        if is_blocked_response(resp):
             try:
                 set_blocked(conn, user_id, True)
             except Exception:

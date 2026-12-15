@@ -202,6 +202,8 @@ from lib.handlers.common import (  # noqa: F401
     _t,
 )
 
+from lib.quotas import photo_too_large  # noqa: E402  stream C
+from lib.security import MAX_SAVED_RECIPES, trim_list  # noqa: E402  stream C
 
 
 def handle_ai_menu_callback(conn, cb: dict, profile: dict) -> None:
@@ -388,6 +390,7 @@ def handle_plan_pantry_input(
     if len(cleaned) > 200:
         send_message(chat_id, _t("plan.pantry_too_long", profile))
         return
+    set_awaiting_input(conn, user_id, None)  # stream C (FIX_PLAN 2.1)
     _build_and_send_plan(conn, chat_id, user_id, profile, pantry=cleaned)
 
 
@@ -544,13 +547,11 @@ def _handle_pantry_photo(
 ) -> None:
     """Shared body for fridge / plan pantry photo OCR.
 
-    Quota note: we do NOT call ``_enforce_quota`` here. The downstream
-    delegate (``handle_fridge_input`` → ``_run_suggest_meal``, or
-    ``handle_plan_pantry_input`` → ``_build_and_send_plan``) already runs
-    the appropriate counter. Calling it here would double-tick the daily
-    limit. Cost of an OCR call when the user is over quota is ~$0.01,
-    bounded — they can't actually use the result because the recipe /
-    plan request gets rejected.
+    Quota (stream C, FIX_PLAN 2.1): the vision call has its own
+    ``pantry_photo`` counter, checked before the file is downloaded; the
+    delegate then runs its own ``suggest`` / ``plan_generate`` counter.
+    Every early exit clears the awaiting state so the user is never stuck
+    in pantry-input mode.
     """
     chat_id = message["chat"]["id"]
     user_id = message["from"]["id"]
@@ -559,15 +560,19 @@ def _handle_pantry_photo(
     file_id = largest.get("file_id")
     if not file_id:
         return
-    file_size = int(largest.get("file_size") or 0)
-    if file_size > MAX_PHOTO_BYTES:
+    if photo_too_large(largest, require_size=True):
+        set_awaiting_input(conn, user_id, None)
         send_message(chat_id, _t("errors.photo_too_large", profile))
+        return
+    if not _enforce_quota(conn, chat_id, user_id, "pantry_photo"):
+        set_awaiting_input(conn, user_id, None)
         return
     send_chat_action(chat_id, "typing")
     try:
         image_bytes = get_file_bytes(file_id)
     except Exception as e:
         print("pantry photo getFile error:", e, flush=True)
+        set_awaiting_input(conn, user_id, None)
         send_message(chat_id, _t("errors.photo_analysis_failed", profile))
         return
     try:
@@ -577,6 +582,7 @@ def _handle_pantry_photo(
         )
     except Exception as e:
         print("pantry photo OCR error:", e, flush=True)
+        set_awaiting_input(conn, user_id, None)
         send_message(chat_id, _t("errors.photo_analysis_failed", profile))
         return
     if not pantry or len(pantry.strip()) < 2:
@@ -589,6 +595,9 @@ def _handle_pantry_photo(
             reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)),
         )
         return
+    # The typed-list handlers cap length (200 / 300 chars) and would refuse
+    # a long OCR list without clearing the state — trim it to fit.
+    pantry = trim_list(pantry, 200)
     # Echo the extracted list so the user has feedback before the recipe /
     # plan response lands. If they spot an error, /cancel mid-flow has no
     # effect (delegate already cleared FSM); they re-trigger from menu.
@@ -639,8 +648,17 @@ def handle_suggest_callback(conn, cb: dict, profile: dict) -> None:
         if not body.strip():
             answer_callback_query(cb_id, _t("toast.something_wrong", profile))
             return
+        # Stream C (FIX_PLAN 2.16): bounded number of saved recipes.
         try:
-            save_recipe(conn, user_id, body, pantry="")
+            at_limit = len(list_recipes(conn, user_id, limit=MAX_SAVED_RECIPES)) >= MAX_SAVED_RECIPES
+        except Exception:
+            at_limit = False
+        if at_limit:
+            answer_callback_query(cb_id)
+            send_message(chat_id, _t("security_c.recipes_limit", profile, limit=MAX_SAVED_RECIPES))
+            return
+        try:
+            save_recipe(conn, user_id, body[:4000], pantry="")
             answer_callback_query(cb_id, _t("toast.recipe_saved", profile))
         except Exception as e:
             error("save_recipe_failed", exc=e, user_id=user_id)
