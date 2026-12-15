@@ -257,6 +257,8 @@ from lib.handlers.body import (  # noqa: E402,F401
     _weight_change_reply,
     handle_weight_input,
 )
+from lib.security import is_private_chat  # noqa: E402
+from lib import spend as _spend  # noqa: E402,F401  stream C: registers the openai.before_call spend cap
 from lib.handlers.barcode_flow import (  # noqa: E402,F401
     _save_barcode_meal,
     handle_barcode_callback,
@@ -300,6 +302,8 @@ from lib.handlers import diary as diary_handlers  # noqa: E402  # stream E
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
+# stream D: Telegram Stars payments (lib/handlers/payments.py)
+from lib.handlers import payments as _payments  # noqa: E402
 
 
 MAX_WEBHOOK_BYTES = 512 * 1024
@@ -457,6 +461,19 @@ def _maybe_cleanup(conn, update: dict) -> None:
 # ---------- Main dispatcher ----------
 
 def process_update(update: dict) -> None:
+    # stream D: pre_checkout_query must be answered within 10 s, so it (and
+    # BotSubscriptionUpdated) is handled before init_db and the cleanups.
+    try:
+        if _payments.handle_early_update(update):
+            return
+    except Exception as exc:
+        error("webhook_payment_update_failed", exc=exc, update_id=update.get("update_id"))
+        return
+    # Stream C (FIX_PLAN 2.16): stay silent outside private chats, so profile
+    # data and meal logs never land in a group. The family circle (2.1)
+    # will opt groups in explicitly.
+    if not is_private_chat(update):
+        return
     conn = None
     try:
         conn = get_conn()
@@ -487,6 +504,12 @@ def process_update(update: dict) -> None:
 
         message = update.get("message")
         if not message:
+            return
+
+        # stream D: successful_payment / refunded_payment (+ /paysupport
+        # replies) — before the allow-list and onboarding gates: money
+        # Telegram took is recorded whoever sent it.
+        if update.get("message") and _payments.handle_payment_message(conn, message):
             return
 
         user = message.get("from", {})
@@ -593,6 +616,7 @@ def process_update(update: dict) -> None:
             return
 
         if message.get("voice") or message.get("audio"):
+            # handle_voice refuses `audio` (music files) with a hint.
             handle_voice(conn, message)
             return
 
@@ -989,6 +1013,8 @@ def _dispatch_callback(conn, cb: dict) -> None:
         handle_ai_menu_callback(conn, cb, profile)
     elif data.startswith("rec:"):
         handle_recipes_callback(conn, cb, profile)
+    elif data.startswith("pay:"):  # stream D
+        _payments.handle_callback(conn, cb, profile)
     elif data == "noop":
         answer_callback_query(cb["id"])
     else:

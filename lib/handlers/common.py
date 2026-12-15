@@ -221,45 +221,10 @@ def _is_allowed(user_id: int | None) -> bool:
     return user_id in ALLOWED_USER_IDS
 
 
-# Per-user daily caps on OpenAI-spending actions. Tuned so a single Telegram
-# user costs at most ~$0.50/day in worst-case OpenAI usage. The bot is public
-# (no allowlist), so these caps are the primary defense against cost abuse.
-DAILY_QUOTAS: dict[str, int] = {
-    "meal_analysis": 50,    # photo + text + voice meal logging (vision/text model)
-    "voice_transcribe": 30, # voice transcription (cheap but bandwidth-heavy)
-    "ask": 50,              # /ask chat
-    "suggest": 20,          # /suggest_meal recipe generator
-    "menu_ocr": 5,          # F-9: /menu restaurant menu scan (vision, multi-image)
-    "plan_generate": 3,     # F-10: /plan 3-day meal plan (JSON, ~1800 tokens)
-}
-
-def _enforce_quota(conn, chat_id: int, user_id: int, action: str) -> bool:
-    """Atomically increment the quota counter; if over limit, send a friendly
-    locale-aware reject message and return False. Returns True when allowed.
-
-    Errors talking to the DB fall open (return True) so a transient quota-table
-    failure doesn't break the bot for legitimate users — the daily limit is a
-    cost guardrail, not a security boundary.
-    """
-    limit = DAILY_QUOTAS.get(action)
-    if not limit or not user_id:
-        return True
-    try:
-        new_count = consume_quota(conn, user_id, action)
-    except Exception as e:
-        # FIX_PLAN 1.9: roll back, or the "fail open" path leaves the
-        # connection aborted and the very next query of this request fails.
-        safe_rollback(conn)
-        error("quota_check_failed", exc=e, user_id=user_id, action=action)
-        return True
-    if new_count > limit:
-        # Locale resolved per-call from profile so cron contexts work too.
-        profile = get_profile(conn, user_id) or {}
-        locale = i18n_mod.locale_of(profile)
-        label = i18n_mod.t(f"quota.kind_{action}", locale=locale) or action
-        send_message(chat_id, i18n_mod.t("quota.daily_limit_message", locale=locale, action=label, limit=limit))
-        return False
-    return True
+# Per-user daily quotas live in lib/quotas.py (stream C). Re-exported under
+# the old names so every handler keeps calling ``_enforce_quota`` unchanged.
+from lib.quotas import DAILY_QUOTAS, _enforce_quota  # noqa: E402
+from lib.security import validate_analysis  # noqa: E402
 
 
 # AI menu smart intent: question prefixes the classifier recognizes.
@@ -422,7 +387,7 @@ def _meal_to_analysis(meal: dict) -> dict:
 # Hard cap on photo size before we pay to download the file from Telegram and
 # ship it to the vision model. The largest entry in `photo[]` is the highest-
 # resolution version Telegram is willing to surface.
-MAX_PHOTO_BYTES = 5 * 1024 * 1024
+from lib.quotas import MAX_PHOTO_BYTES  # noqa: E402  (stream C owns the media limits)
 
 
 def _send_analysis_preview(
@@ -452,6 +417,14 @@ def _send_analysis_preview(
     sees None and the new meal lands as a duplicate next to the old one.
     """
     profile = get_profile(conn, user_id)
+    # Stream C (FIX_PLAN 2.14): every analysis passes through here before
+    # preview and save — refuse NaN / Infinity / absurd numbers.
+    checked = validate_analysis(analysis)
+    if checked is None:
+        error("analysis_rejected", user_id=user_id)
+        send_message(chat_id, _t("security_c.analysis_invalid", profile))
+        return
+    analysis = checked
     candidates = normalize_candidates(analysis)
     if is_ambiguous(candidates):
         save_pending_analysis(

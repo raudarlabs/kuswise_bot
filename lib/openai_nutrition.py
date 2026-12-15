@@ -11,6 +11,7 @@ from lib.config import (
     profile_summary_line,
 )
 from lib.openai_client import chat_completion
+from lib.security import untrusted_block
 
 # Guard appended to every prompt that interpolates user-derived content.
 _PROMPT_INJECTION_GUARD = (
@@ -122,11 +123,11 @@ def suggest_meal(
 
     if pantry.strip():
         # Length-cap the pantry text so a hostile user can't blow the prompt budget.
-        pantry_clean = pantry.strip()[:300]
+        # Stream C (FIX_PLAN 2.18): tagged as data, like the other prompts.
         prompt += (
             "\n\n--- INGREDIENT CONSTRAINTS ---\n"
             f"User wants to use only these foods (plus basics: salt, oil, spices):\n"
-            f"{pantry_clean}\n"
+            f"{untrusted_block(pantry, 'pantry_items', max_chars=300)}\n"
             "The recipe MUST use only these ingredients. If something critical is missing, "
             "skip it and suggest a simple dish based on what's available."
         )

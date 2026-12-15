@@ -319,11 +319,14 @@ class TelegramFileError(RuntimeError):
     (it embeds the bot token) — FIX_PLAN 2.6."""
 
 
-def get_file_bytes(file_id: str) -> bytes:
+def get_file_bytes(file_id: str, max_bytes: int = 20 * 1024 * 1024) -> bytes:
     """Fetch the binary contents of a Telegram-hosted file.
 
     Raises TelegramFileError with a token-free message. `from None` drops
-    the httpx exception chain, whose request object carries the URL."""
+    the httpx exception chain, whose request object carries the URL.
+    FIX_PLAN 2.4 (stream C): refuse files over ``max_bytes`` — checked
+    against getFile's ``file_size`` before downloading and against the
+    body after (the Bot API itself serves at most 20 MB)."""
     try:
         meta = _http().get(f"{BASE_URL}/getFile", params={"file_id": file_id}, timeout=10).json()
     except Exception as e:
@@ -331,7 +334,14 @@ def get_file_bytes(file_id: str) -> bytes:
     if not isinstance(meta, dict) or not meta.get("ok"):
         desc = meta.get("description") if isinstance(meta, dict) else None
         raise TelegramFileError(redact(f"getFile failed: {desc or 'unknown error'}"))
-    file_path = (meta.get("result") or {}).get("file_path")
+    result = meta.get("result") or {}
+    try:
+        declared = int(result.get("file_size") or 0)
+    except (TypeError, ValueError):
+        declared = 0
+    if declared > max_bytes:
+        raise ValueError("telegram file too large")
+    file_path = result.get("file_path")
     if not file_path:
         raise TelegramFileError("getFile returned no file_path")
     try:
@@ -340,6 +350,8 @@ def get_file_bytes(file_id: str) -> bytes:
         raise TelegramFileError(redact(f"file download failed: {type(e).__name__}")) from None
     if resp.status_code != 200:
         raise TelegramFileError(f"file download failed: HTTP {resp.status_code}")
+    if len(resp.content) > max_bytes:
+        raise ValueError("telegram file too large")
     return resp.content
 
 

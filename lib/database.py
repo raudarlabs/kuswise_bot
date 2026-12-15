@@ -57,9 +57,24 @@ def _now_iso() -> str:
 
 
 def _today_str() -> str:
-    # "Today" is a calendar concept — compute from Kyiv local so meals logged
-    # between midnight Kyiv and midnight UTC don't fall on the wrong day.
+    # Bot-wide fallback "today" (Kyiv). Per-user code paths must use
+    # _user_today_str(conn, user_id) — FIX_PLAN 1.12.
     return datetime.now(LOCAL_TZ).strftime("%Y-%m-%d")
+
+
+def _user_today_str(conn, user_id: int) -> str:
+    """The user's own calendar date (their ``user_profiles.tz``), so a
+    meal, the daily totals and the evening summary (which the crons pick
+    by the user's local clock, lib/cohorts.py) all agree on the day."""
+    from lib.datehelpers import today_str_for_user
+    return today_str_for_user(conn, user_id)
+
+
+# Effective zone for SQL: the user's tz if Postgres knows it, else Kyiv
+# (same guard as lib/cohorts.py; an unknown zone must not raise).
+_USER_TZ_SQL = """(SELECT CASE WHEN up.tz IN (SELECT name FROM pg_timezone_names)
+                             THEN up.tz ELSE 'Europe/Kyiv' END
+                   FROM user_profiles up WHERE up.user_id = %s)"""
 
 
 # Module-level flag so init_db only runs once per warm Vercel function instance.
@@ -1091,7 +1106,7 @@ def save_meal(
             RETURNING id""",
             (
                 user_id,
-                _today_str(),
+                _user_today_str(conn, user_id),
                 meal_type,
                 analysis.get("description") or analysis.get("dish_name", ""),
                 json.dumps(analysis.get("ingredients", []), ensure_ascii=False),
@@ -1232,7 +1247,7 @@ def recalc_daily_log(conn, user_id: int, date: str) -> None:
 
 def upsert_daily_log_from_meal(conn, user_id: int, analysis: dict) -> None:
     """Insert today's row if needed, then increment totals from this meal."""
-    today = _today_str()
+    today = _user_today_str(conn, user_id)
     nutrition = analysis.get("nutrition", {}) or {}
     cal = float(nutrition.get("calories", 0) or 0)
     p = float(nutrition.get("protein_g", 0) or 0)
@@ -1297,7 +1312,7 @@ def get_log_for_date(conn, user_id: int, date: str) -> dict:
 
 
 def get_today_log(conn, user_id: int) -> dict:
-    return get_log_for_date(conn, user_id, _today_str())
+    return get_log_for_date(conn, user_id, _user_today_str(conn, user_id))
 
 
 def get_history(conn, user_id: int, days: int = 7) -> list[dict]:
@@ -1511,7 +1526,7 @@ def clone_meal_for_today(conn, meal_id: int, user_id: int, meal_type: str) -> Op
     src = get_meal_by_id(conn, meal_id, user_id)
     if not src:
         return None
-    today = _today_str()
+    today = _user_today_str(conn, user_id)
     now = _now_iso()
     with conn.cursor() as cur:
         cur.execute(
@@ -1626,18 +1641,19 @@ def add_water(conn, user_id: int, amount_ml: int) -> int:
 
 
 def remove_last_water_today(conn, user_id: int) -> Optional[int]:
-    """Delete the most recent water entry logged today (Kyiv). Return new total, or None."""
+    """Delete the most recent water entry logged on the user's local today. Return new total, or None."""
     with conn.cursor() as cur:
         cur.execute(
-            """DELETE FROM water_logs
+            f"""WITH z AS (SELECT {_USER_TZ_SQL} AS etz)
+               DELETE FROM water_logs
                WHERE id = (
-                 SELECT id FROM water_logs
+                 SELECT id FROM water_logs, z
                  WHERE user_id = %s
-                   AND (logged_at AT TIME ZONE 'Europe/Kyiv')::date
-                       = (now() AT TIME ZONE 'Europe/Kyiv')::date
+                   AND (logged_at AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date
+                       = (now() AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date
                  ORDER BY logged_at DESC LIMIT 1
                )""",
-            (user_id,),
+            (user_id, user_id),
         )
         deleted = cur.rowcount > 0
     conn.commit()
@@ -1649,24 +1665,26 @@ def remove_last_water_today(conn, user_id: int) -> Optional[int]:
 def get_water_today(conn, user_id: int) -> int:
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT COALESCE(SUM(amount_ml), 0) FROM water_logs
+            f"""WITH z AS (SELECT {_USER_TZ_SQL} AS etz)
+               SELECT COALESCE(SUM(amount_ml), 0) FROM water_logs, z
                WHERE user_id = %s
-                 AND (logged_at AT TIME ZONE 'Europe/Kyiv')::date
-                     = (now() AT TIME ZONE 'Europe/Kyiv')::date""",
-            (user_id,),
+                 AND (logged_at AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date
+                     = (now() AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date""",
+            (user_id, user_id),
         )
         row = cur.fetchone()
     return int(row[0] or 0)
 
 
 def get_water_for_date(conn, user_id: int, date_str: str) -> int:
-    """Total water (ml) for a specific Kyiv-local calendar date (YYYY-MM-DD)."""
+    """Total water (ml) for a user-local calendar date (YYYY-MM-DD)."""
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT COALESCE(SUM(amount_ml), 0) FROM water_logs
+            f"""WITH z AS (SELECT {_USER_TZ_SQL} AS etz)
+               SELECT COALESCE(SUM(amount_ml), 0) FROM water_logs, z
                WHERE user_id = %s
-                 AND (logged_at AT TIME ZONE 'Europe/Kyiv')::date = %s::date""",
-            (user_id, date_str),
+                 AND (logged_at AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date = %s::date""",
+            (user_id, user_id, date_str),
         )
         row = cur.fetchone()
     return int(row[0] or 0)
@@ -1803,8 +1821,14 @@ RETENTION_DAYS: dict[str, int] = {
     "cron_runs": 90,
     "daily_recommendations": 90,
     "corrections": 180,
-    "water_logs": 400,
 }
+# Never time-limited here: the diary itself. Premium promises the whole
+# history (owner decision 2026-12-16); the free tier only *shows* the last
+# 14 days (stream H), it never deletes. Personal-data retention lives in
+# lib/privacy.py and only touches inactive accounts and raw model output.
+DIARY_TABLES: frozenset[str] = frozenset({
+    "meals", "daily_logs", "water_logs", "weight_history",
+})
 
 
 def cleanup_service_tables(conn) -> dict[str, int]:
@@ -1818,9 +1842,6 @@ def cleanup_service_tables(conn) -> dict[str, int]:
         ),
         "cron_runs": (
             "DELETE FROM cron_runs WHERE started_at < now() - make_interval(days => %s)"
-        ),
-        "water_logs": (
-            "DELETE FROM water_logs WHERE logged_at < now() - make_interval(days => %s)"
         ),
         # These two store created_at as ISO-8601 UTC TEXT, which sorts
         # chronologically, so a text comparison with an ISO cutoff works.
@@ -2409,7 +2430,7 @@ def get_adherence_stats(conn, user_id: int, *,
         return round(avg / target * 100)
 
     logged_dates = {str(r[0]) for r in logged}
-    today_str = _today_str()
+    today_str = _user_today_str(conn, user_id)
     d = _date.fromisoformat(today_str)
     if str(d) not in logged_dates:
         d = d - _td(days=1)

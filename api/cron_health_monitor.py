@@ -1,4 +1,4 @@
-"""Vercel Cron endpoint — runs daily at 09:00 UTC (≈12:00 Kyiv).
+"""Vercel Cron endpoint — runs daily at 06:00 UTC (08:00 Kyiv in winter, 09:00 in summer).
 
 Posts a single short health report to the KusWise Users channel
 (`ADMIN_NOTIFY_CHAT_ID`). The report is the same skeleton every day so
@@ -24,7 +24,8 @@ Checks (each returns `ok` / `alert` + one-line message):
 The 8th "check" is informational: the activity line (signups, meals, active
 users, first-meal conversions) so even a clean day reports useful data.
 
-Same auth + record_cron_run pattern as the other cron endpoints.
+Same auth + start/finish bracket (`start_cron_run` / `finish_cron_run`)
+as the other cron endpoints.
 """
 from __future__ import annotations
 import hmac
@@ -56,9 +57,11 @@ from lib.database import (
     get_users_to_auto_quiet,
     get_user_errors_in_cron_runs_24h,
     init_db,
-    record_cron_run,
+    finish_cron_run,
+    start_cron_run,
     sum_counters_24h,
 )
+from lib import cohorts
 from lib.telegram_helpers import send_message
 from lib.log import setup_sentry, http_handler, error
 
@@ -135,8 +138,11 @@ def _check_cron_firing(conn, *, today_dow: int | None = None) -> dict:
     set + `status='ok'`, so they fall into `finished_ok` cleanly —
     crons we haven't migrated yet still report sensible numbers.
 
-    Weekly check-in is `⏸️ not scheduled today` on non-Mondays —
-    monitor doesn't alert outside its scheduled window.
+    Weekly check-in: since 2026-12 it fires hourly and picks users whose
+    *local* time is Mon 09:00–Wed 20:59, so the Monday report (window Sun
+    06:00–Mon 06:00 UTC) always contains fires. The check still only
+    asserts ≥1 start on Mondays and shows `⏸️ not scheduled today`
+    otherwise.
     """
     # `today_dow` is injectable so tests can pin the weekday (the weekly
     # check-in branch below is day-of-week sensitive); production passes
@@ -343,6 +349,70 @@ def _check_block_spike(conn) -> dict:
     return {"ok": True, "lines": [], "alerts": []}
 
 
+def _safe_check(name: str, fn, conn) -> dict:
+    """Run a newer check without letting it break the report: a check that
+    cannot run becomes one alert line instead of an exception."""
+    try:
+        return fn(conn)
+    except Exception as exc:
+        return {"ok": False, "lines": [],
+                "alerts": [f"{name} check failed: {type(exc).__name__}"]}
+
+
+def _check_spend(conn) -> dict:
+    """Global OpenAI spend cap (stream C, lib/spend.py)."""
+    from lib import spend
+    hc = spend.health_check(conn)
+    y = hc.get("yesterday") or {}
+    cap = hc.get("cap_usd")
+    est = y.get("est_usd") if isinstance(y, dict) else None
+    line = (f"💸 OpenAI spend yesterday: ${est:.2f} of ${cap} cap"
+            if isinstance(est, (int, float)) and cap else
+            f"💸 OpenAI spend cap: {cap or 'off'}")
+    return {"ok": not hc.get("alerts"), "lines": [line], "alerts": list(hc.get("alerts") or [])}
+
+
+def _check_timezones(conn) -> dict:
+    """Stored `tz` values Postgres does not know (FIX_PLAN 1.13). The
+    cron cohorts fall back to Europe/Kyiv for them, so nothing breaks, but
+    those users get their messages on Kyiv time."""
+    unknown = cohorts.count_unknown_timezones(conn)
+    if not unknown:
+        return {"ok": True, "lines": [], "alerts": []}
+    total = sum(unknown.values())
+    sample = ", ".join(f"{tz!r}×{n}" for tz, n in list(unknown.items())[:3])
+    return {
+        "ok": False,
+        "lines": [],
+        "alerts": [f"{total} users have a tz Postgres does not know "
+                   f"(using Europe/Kyiv): {sample}"],
+    }
+
+
+def _check_scheduler(conn) -> dict:
+    """Delayed jobs (`lib/scheduler.py`): is the hourly sweep firing, are
+    jobs running on time, did any fail or get lost (stream B)."""
+    from lib import scheduler
+    b = count_cron_runs_24h_by_status(conn, "cron_scheduler")
+    st = scheduler.stats_24h(conn, late_minutes=180)
+    lines = [
+        f"{'✅' if b['started'] >= _HOURLY_OK_FLOOR else '🚨'} scheduler        "
+        f"{b['started']} sweeps; jobs 24h: {st['done']} done, "
+        f"{st['failed']} failed, {st['lost']} lost, {st['expired']} expired; "
+        f"{st['pending']} pending; delay median {st['median_delay_s']:.0f}s, "
+        f"max {st['max_delay_s']:.0f}s"
+        + ("" if scheduler.qstash_enabled() else " (QStash off: hourly precision)")
+    ]
+    alerts: list[str] = []
+    if b["started"] < _HOURLY_OK_FLOOR:
+        alerts.append(f"cron_scheduler: only {b['started']}/{_HOURLY_EXPECTED} sweeps in 24h")
+    if st["overdue"]:
+        alerts.append(f"scheduler: {st['overdue']} jobs overdue by >3h (sweep not running?)")
+    if st["failed"] or st["lost"]:
+        alerts.append(f"scheduler: {st['failed']} failed, {st['lost']} lost jobs in 24h")
+    return {"ok": not alerts, "lines": lines, "alerts": alerts}
+
+
 # ---------- Report builder ----------
 
 
@@ -363,6 +433,9 @@ def _build_report(conn) -> tuple[str, dict]:
     funnel      = _check_activation_funnel(conn)
     summary     = _check_summary_cohort(conn)
     block       = _check_block_spike(conn)
+    tz_check    = _safe_check("timezone", _check_timezones, conn)
+    sched_check = _safe_check("scheduler", _check_scheduler, conn)
+    spend_check = _safe_check("spend", _check_spend, conn)
 
     # Counters from the morning + midnight crons — rolled across 24h.
     morning_counters = sum_counters_24h(
@@ -394,6 +467,8 @@ def _build_report(conn) -> tuple[str, dict]:
     parts.append("")
     parts.append("CRONS (last 24h):")
     parts.extend(cron_firing["lines"])
+    parts.extend(sched_check["lines"])
+    parts.extend(spend_check["lines"])
     parts.append("")
     parts.append("NOTIFICATIONS SENT:")
     parts.append(
@@ -462,7 +537,7 @@ def _build_report(conn) -> tuple[str, dict]:
     # --- footer: pass or alert list ---
     all_alerts: list[str] = []
     for c in (cron_firing, cron_errors, user_errors, auto_quiet,
-              funnel, summary, block):
+              funnel, summary, block, tz_check, sched_check, spend_check):
         all_alerts.extend(c["alerts"])
 
     parts.append("")
@@ -500,6 +575,8 @@ def run_health_monitor() -> dict:
     the monitor itself is down.
     """
     conn = get_conn()
+    run_id: int | None = None
+    run_id = start_cron_run(conn, "cron_health_monitor")
     status = "ok"
     err_repr: str | None = None
     result: dict = {"ok": True}
@@ -535,7 +612,7 @@ def run_health_monitor() -> dict:
         raise
     finally:
         try:
-            record_cron_run(conn, "cron_health_monitor", status,
+            finish_cron_run(conn, run_id, status,
                             result if status == "ok" else None, err_repr)
         except Exception:
             pass  # never let cron-status logging mask the real run outcome

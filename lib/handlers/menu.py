@@ -202,6 +202,7 @@ from lib.handlers.common import (  # noqa: F401
     _t,
 )
 
+from lib.quotas import photo_too_large  # noqa: E402  stream C
 
 
 def handle_menu_photo(conn, message: dict, profile: dict) -> None:
@@ -213,6 +214,14 @@ def handle_menu_photo(conn, message: dict, profile: dict) -> None:
     """
     chat_id = message["chat"]["id"]
     user_id = message["from"]["id"]
+
+    # Stream C (FIX_PLAN 2.4): size check before the quota tick and the
+    # download; an unknown size counts as too large.
+    photos = message.get("photo") or []
+    if photos and photo_too_large(photos[-1], require_size=True):
+        set_awaiting_input(conn, user_id, None)
+        send_message(chat_id, _t("errors.photo_too_large", profile))
+        return
 
     if not _enforce_quota(conn, chat_id, user_id, "menu_ocr"):
         # Clear the awaiting state so the user isn't trapped in menu mode.

@@ -216,6 +216,8 @@ from lib.handlers.plan import (  # noqa: F401
 )
 from lib import diary as diary_mod
 from lib.handlers import diary as diary_handlers
+from lib.quotas import MAX_VOICE_SECONDS, voice_rejection  # stream C
+from lib.security import VALID_MEAL_TYPES  # stream C
 
 
 
@@ -265,15 +267,15 @@ def handle_voice(conn, message: dict) -> None:
     chat_id = message["chat"]["id"]
     user_id = message["from"]["id"]
     profile = get_profile(conn, user_id) or {}
-    voice = message.get("voice") or message.get("audio") or {}
-    file_id = voice.get("file_id")
-    file_size = voice.get("file_size") or 0
-    if not file_id:
+    # Stream C (FIX_PLAN 2.4): only real voice notes, at most 90 s / 2 MB;
+    # a missing size or duration counts as too long.
+    rejection = voice_rejection(message)
+    if rejection:
+        send_message(chat_id, _t(rejection, profile, seconds=MAX_VOICE_SECONDS))
         return
-
-    # Hard cap ~2 MB (≈60–90 s OGG/Opus) to keep transcription + analysis under Vercel timeout.
-    if file_size > 2 * 1024 * 1024:
-        send_message(chat_id, _t("voice.too_long", profile))
+    voice = message.get("voice") or {}
+    file_id = voice.get("file_id")
+    if not file_id:
         return
 
     if not _enforce_quota(conn, chat_id, user_id, "voice_transcribe"):
@@ -404,6 +406,10 @@ def handle_meal_type_callback(conn, cb: dict, profile: dict) -> None:
     chat_id = message.get("chat", {}).get("id", user_id)
 
     meal_type = data.split(":", 1)[1]
+    # Stream C (FIX_PLAN 2.16): callback_data is client-controlled.
+    if meal_type != "cancel" and meal_type not in VALID_MEAL_TYPES:
+        answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+        return
 
     if meal_type == "cancel":
         pop_pending_entry(conn, user_id)  # discard photo/text
@@ -421,7 +427,9 @@ def handle_meal_type_callback(conn, cb: dict, profile: dict) -> None:
         return
     file_id, text_description = entry
 
-    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
+    # Photos and text have separate limits in the 2.0 tiers (same shared
+    # meal_analysis bucket while billing is off) — lib/quotas.py.
+    if not _enforce_quota(conn, chat_id, user_id, "meal_photo" if file_id else "meal_analysis"):
         return
 
     send_message(chat_id, _t("prompts.analyzing", profile))

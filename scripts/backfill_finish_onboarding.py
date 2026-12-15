@@ -60,7 +60,7 @@ from lib.database import (
     upsert_water_target_from_profile,
 )
 from lib import i18n as i18n_mod
-from lib.telegram_helpers import main_menu_keyboard, send_message
+from lib.telegram_helpers import is_blocked_response, main_menu_keyboard, send_message
 
 
 # Targets the two finish-line cohorts removed in the 2026-05 cleanup.
@@ -172,7 +172,7 @@ def _finalise_one(conn, row: dict, dry_run: bool) -> str:
     resp = send_message(uid, done_text,
                         reply_markup=main_menu_keyboard(locale=lang))
     if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
+        if is_blocked_response(resp):
             # Same auto-block semantics as the morning + evening crons.
             try:
                 set_blocked(conn, uid, True)

@@ -4,9 +4,17 @@ This module provides helpers for callers that have a user profile in scope.
 Today's "today" boundary, the meal-type-by-hour heuristic, and date deltas
 should all use the user's local timezone — not the bot-wide ``LOCAL_TZ``.
 
-Phase 1 (this commit): wire the helpers into user-facing call sites in
-``api/webhook.py``. The internal date helpers in ``lib/database.py`` and the
-cron schedules still use ``LOCAL_TZ``; that migration is F-3 Phase 2.
+Phase 1: the helpers are wired into user-facing call sites (handlers).
+Phase 2 (stream B, 2026-12): the crons pick users by their own local time
+(``lib/cohorts.py``). The write side — which calendar ``date`` a meal,
+the daily log and water get — is still Kyiv's in ``lib/database.py``
+(``_today_str``); ``today_str_for_user`` below is the replacement those
+helpers should call (FIX_PLAN 1.12, owned by stream A).
+
+Timezone validation has two layers (FIX_PLAN 1.13): Python's ``ZoneInfo``
+(``is_valid_tz``) and Postgres' ``pg_timezone_names``, which is what
+``AT TIME ZONE`` actually uses. Pass ``conn`` to ``is_valid_tz`` where one
+is at hand so a zone Postgres does not know is rejected at input time.
 """
 from datetime import datetime
 from typing import Union
@@ -39,15 +47,46 @@ def user_tz(profile_or_str: ProfileOrTz) -> ZoneInfo:
         return LOCAL_TZ
 
 
-def is_valid_tz(tz: str | None) -> bool:
-    """True iff `tz` is a non-empty IANA zone the host can resolve."""
+def is_valid_tz(tz: str | None, conn=None) -> bool:
+    """True iff `tz` is a non-empty IANA zone the host can resolve and,
+    when ``conn`` is given, Postgres knows it too (``pg_accepts_tz``)."""
     if not tz or not isinstance(tz, str):
         return False
     try:
         ZoneInfo(tz.strip())
-        return True
     except (ZoneInfoNotFoundError, ValueError):
         return False
+    if conn is not None:
+        return pg_accepts_tz(conn, tz.strip())
+    return True
+
+
+def pg_accepts_tz(conn, tz: str) -> bool:
+    """True iff ``tz`` is listed in Postgres' ``pg_timezone_names``.
+
+    Exact (case-sensitive) match, like the guard in ``lib/cohorts.py``.
+    A database error counts as "accepted": the Python check already
+    passed and the cron cohorts fall back safely for unknown zones."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_timezone_names WHERE name = %s", (tz,))
+            return cur.fetchone() is not None
+    except Exception:
+        return True
+
+
+def today_str_for_user(conn, user_id: int) -> str:
+    """User-local ``YYYY-MM-DD`` looked up by id (for DB helpers that only
+    have ``user_id``). Falls back to Kyiv when the profile has no zone."""
+    tz = None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tz FROM user_profiles WHERE user_id = %s", (user_id,))
+            row = cur.fetchone()
+            tz = row[0] if row else None
+    except Exception:
+        tz = None
+    return today_str_user(tz)
 
 
 def now_user(profile_or_str: ProfileOrTz) -> datetime:
