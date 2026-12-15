@@ -708,3 +708,172 @@ def test_callback_prefixes_are_owned():
     for src in (_src("lib", "dishes.py"), _src("lib", "handlers", "recognition.py")):
         for data in re.findall(r'"callback_data": "([a-z_]+:)', src):
             assert data in ("img:", "dish:", "barcode:"), data
+
+
+# ---------- /plan budget mode (N17) ----------
+
+from lib import mealplan  # noqa: E402
+from lib.handlers import plan as plan_handlers  # noqa: E402
+
+RAW_PLAN = {"days": [
+    {"date_label": "Today", "slots": {
+        "breakfast": {"name": "Вівсянка", "calories": 350, "protein_g": 12, "carbs_g": 55, "fat_g": 8,
+                      "recipe": "...", "ingredients": [{"id": "oats", "g": 80}, {"id": "milk_2_5", "g": 200},
+                                                       {"id": "Banana", "g": 100}]},
+        "lunch": {"name": "Гречка з куркою", "calories": 600, "protein_g": 40, "carbs_g": 60, "fat_g": 15,
+                  "recipe": "...", "ingredients": [{"id": "buckwheat", "g": 90},
+                                                   {"id": "chicken_drumstick", "g": 200},
+                                                   {"id": "other", "g": 10},
+                                                   {"id": "eggs", "g": "x"}, {"id": "salt", "g": -1}]},
+    }},
+    {"date_label": "Tomorrow", "slots": {"dinner": {"name": "Яйця", "calories": 300, "ingredients":
+                                                    [{"id": "eggs", "g": 120}]}}},
+]}
+
+
+def test_prices_table_helpers():
+    assert mealplan.prices_date() == "16.12.2026"
+    idx = mealplan.price_index()
+    assert mealplan.unit_grams(idx["dill"]) == 70.0  # "Кріп 70 г"
+    assert mealplan.unit_grams(idx["eggs"]) == 600.0
+    assert mealplan.ingredient_cost("buckwheat", 1000) == pytest.approx(idx["buckwheat"]["price_uah"])
+    assert mealplan.ingredient_cost("eggs", 60) == pytest.approx(idx["eggs"]["price_uah"] / 10)
+    assert mealplan.ingredient_cost("caviar", 10) is None
+    block = mealplan.price_list_block()
+    assert block.count("\n") == len(idx) - 1 and "buckwheat (" in block
+
+
+def test_attach_ingredients_and_cost():
+    plan = mealplan.attach_ingredients(RAW_PLAN, mealplan.normalize_plan(RAW_PLAN))
+    lunch = plan["days"][0]["slots"]["lunch"]["ingredients"]
+    assert [i["id"] for i in lunch] == ["buckwheat", "chicken_drumstick", "other"]  # bad grams dropped
+    assert plan["days"][0]["slots"]["breakfast"]["ingredients"][2]["id"] == "banana"
+    assert plan["days"][2]["slots"]["breakfast"] is None
+    cost = mealplan.plan_cost(plan)
+    idx = mealplan.price_index()
+    day0 = (idx["oats"]["price_uah"] * 0.08 + idx["milk_2_5"]["price_uah"] * 0.2
+            + idx["banana"]["price_uah"] * 0.1 + idx["buckwheat"]["price_uah"] * 0.09
+            + idx["chicken_drumstick"]["price_uah"] * 0.2)
+    assert cost["per_day"][0] == round(day0)
+    assert cost["per_day"][2] == 0 and cost["unpriced"] == 1
+    assert cost["avg_per_day"] == round((day0 + idx["eggs"]["price_uah"] * 0.2) / 2)
+
+
+def test_generate_priced_plan_prompt_and_budget(monkeypatch):
+    seen = {}
+
+    def fake(**kw):
+        seen.update(kw)
+        return json.dumps(RAW_PLAN)
+
+    monkeypatch.setattr(mealplan, "chat_completion", fake)
+    plan = mealplan.generate_priced_plan(
+        cal_target=2000, p_target=120, c_target=200, f_target=70,
+        remaining={"calories": 1500}, goal="maintain", pantry="гречка", budget_uah_day=150)
+    user = seen["messages"][1]["content"]
+    assert "PRICE LIST" in user and "BUDGET" in user and "150 UAH" in user
+    assert '"ingredients"' in seen["messages"][0]["content"]
+    assert seen["max_output_tokens"] == mealplan.PRICED_PLAN_MAX_TOKENS
+    assert plan["budget_uah_day"] == 150 and plan["pantry"] == "гречка" and plan["cost"]["total"] > 0
+    mealplan.generate_priced_plan(cal_target=2000, p_target=1, c_target=1, f_target=1,
+                                  remaining={}, goal="x")
+    assert "BUDGET" not in seen["messages"][1]["content"]
+
+
+def test_plan_prefs_sql():
+    conn = _Conn(lambda sql, p: {"one": (250, None)} if "FROM plan_prefs" in sql else None)
+    assert mealplan.get_plan_prefs(conn, UID) == {"budget_uah_day": 250, "trial_used": False}
+    mealplan.set_budget(conn, UID, 150)
+    mealplan.mark_budget_trial_used(conn, UID)
+    assert conn.sql("INSERT INTO plan_prefs")[0][1] == (UID, 150)
+    assert "COALESCE(plan_prefs.budget_trial_used_at, NOW())" in conn.sql("budget_trial_used_at, updated_at)")[0][0]
+    assert mealplan.get_plan_prefs(_Conn(lambda s, p: 1 / 0), UID) == {"budget_uah_day": 0, "trial_used": False}
+
+
+@pytest.fixture
+def plan_env(monkeypatch, flag_on):
+    env = {"messages": [], "toasts": [], "generated": [], "trial": [], "built": [],
+           "prefs": {"budget_uah_day": 150, "trial_used": False}, "premium": False}
+    monkeypatch.setattr(plan_handlers, "send_message",
+                        lambda chat_id, text, reply_markup=None: env["messages"].append((text, reply_markup)))
+    monkeypatch.setattr(plan_handlers, "answer_callback_query", lambda cb_id, text=None: env["toasts"].append(text))
+    monkeypatch.setattr(mealplan, "get_plan_prefs", lambda conn, uid: dict(env["prefs"]))
+    monkeypatch.setattr(mealplan, "set_budget", lambda conn, uid, b: env["prefs"].update(budget_uah_day=b))
+    monkeypatch.setattr(mealplan, "mark_budget_trial_used", lambda conn, uid: env["trial"].append(uid))
+    monkeypatch.setattr("lib.billing.is_premium", lambda conn, uid: env["premium"])
+
+    def priced(budget_uah_day=None, **kw):
+        env["generated"].append(("priced", budget_uah_day))
+        plan = mealplan.attach_ingredients(RAW_PLAN, mealplan.normalize_plan(RAW_PLAN))
+        plan.update(cost=mealplan.plan_cost(plan), budget_uah_day=budget_uah_day or 0)
+        return plan
+
+    monkeypatch.setattr(mealplan, "generate_priced_plan", priced)
+    monkeypatch.setattr(mealplan, "generate_meal_plan",
+                        lambda **kw: env["generated"].append(("plain", None)) or {"days": []})
+    return env
+
+
+KW = dict(cal_target=2000, p_target=1, c_target=1, f_target=1, remaining={}, goal="x")
+
+
+def test_plan_flag_off_keeps_old_generator(plan_env, monkeypatch):
+    monkeypatch.delenv("FEATURES")
+    plan_handlers._k_generate_plan(_Conn(), UID, UID, PROFILE, **KW)
+    assert plan_env["generated"] == [("plain", None)]
+
+
+def test_budget_free_sample_then_premium_only(plan_env):
+    plan = plan_handlers._k_generate_plan(_Conn(), UID, UID, PROFILE, **KW)
+    assert plan_env["generated"] == [("priced", 150)] and plan_env["trial"] == [UID]
+    assert plan["budget_trial"] is True
+    plan_env["prefs"]["trial_used"] = True
+    plan_handlers._k_generate_plan(_Conn(), UID, UID, PROFILE, **KW)
+    assert plan_env["generated"][-1] == ("priced", 0)  # budget dropped, still priced
+    assert plan_env["messages"][-1][0] == i18n.t("recognition_k.plan_budget_premium", locale="uk")
+    plan_env["premium"] = True
+    plan_handlers._k_generate_plan(_Conn(), UID, UID, PROFILE, **KW)
+    assert plan_env["generated"][-1] == ("priced", 150) and plan_env["trial"] == [UID]
+
+
+def test_plan_day_shows_cost_and_budget_button(plan_env):
+    plan = plan_handlers._k_generate_plan(_Conn(), UID, UID, PROFILE, **KW)
+    plan_handlers._send_plan_day(UID, 77, plan, 0, locale="uk")
+    text, kb = plan_env["messages"][-1]
+    assert f"₴{plan['cost']['total']}" in text and "16.12.2026" in text
+    assert i18n.t("recognition_k.plan_budget_trial", locale="uk") in text
+    rows = kb["inline_keyboard"]
+    assert rows[-2][0]["callback_data"] == "plan:bud:77"
+    assert rows[-1][0]["callback_data"] == "plan:cancel"
+    # an old plan without cost renders exactly as before
+    plan_handlers._send_plan_day(UID, 78, {"days": plan["days"]}, 0, locale="uk")
+    assert all("plan:bud" not in b["callback_data"] for r in plan_env["messages"][-1][1]["inline_keyboard"] for b in r)
+
+
+def test_budget_callbacks(plan_env, monkeypatch):
+    monkeypatch.setattr(plan_handlers, "get_meal_plan", lambda conn, pid, uid: {"pantry": "курка, рис"})
+    monkeypatch.setattr(plan_handlers, "_build_and_send_plan",
+                        lambda conn, chat, uid, profile, pantry: plan_env["built"].append(pantry))
+    plan_handlers.handle_plan_callback(_Conn(), _cb("plan:bud:77"), PROFILE)
+    kb = plan_env["messages"][-1][1]["inline_keyboard"]
+    data = [b["callback_data"] for r in kb for b in r]
+    assert data == [f"plan:bset:77:{n}" for n in mealplan.BUDGET_OPTIONS]
+    assert [b["text"] for r in kb for b in r if b["text"].startswith("✓")] == ["✓ ₴150/день"]
+    plan_handlers.handle_plan_callback(_Conn(), _cb("plan:bset:77:250"), PROFILE)
+    assert plan_env["prefs"]["budget_uah_day"] == 250 and plan_env["built"] == ["курка, рис"]
+    # forged amount
+    plan_handlers.handle_plan_callback(_Conn(), _cb("plan:bset:77:5"), PROFILE)
+    assert plan_env["built"] == ["курка, рис"]
+    # after the free sample, a non-Premium user cannot switch budget on
+    plan_env["prefs"]["trial_used"] = True
+    plan_handlers.handle_plan_callback(_Conn(), _cb("plan:bset:77:400"), PROFILE)
+    assert plan_env["prefs"]["budget_uah_day"] == 250
+    assert plan_env["messages"][-1][0] == i18n.t("recognition_k.plan_budget_premium", locale="uk")
+    # switching it off is always allowed
+    plan_handlers.handle_plan_callback(_Conn(), _cb("plan:bset:77:0"), PROFILE)
+    assert plan_env["prefs"]["budget_uah_day"] == 0 and len(plan_env["built"]) == 2
+
+
+def test_plan_callback_data_fits():
+    for option in mealplan.BUDGET_OPTIONS:
+        assert len(f"plan:bset:{2**63}:{option}".encode()) <= 64

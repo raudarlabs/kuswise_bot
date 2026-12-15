@@ -233,3 +233,239 @@ def slot_to_analysis(slot: dict) -> dict:
         "overall_assessment": "",
         "_source": {"kind": "meal_plan"},
     }
+
+
+# ---------- Stream K (N17): grocery prices and budget mode ----------
+#
+# With the ``image_router`` flag on, /plan asks the model for each slot's
+# ingredients as ids from ``lib/data/food_prices_uk.json`` with grams, and
+# prices them here from the table: the hryvnia figures never come from the
+# model. Budget mode adds a per-day limit to the prompt. The cost is the
+# pro-rata cost of the grams used (not whole packages), at regular shelf
+# prices (``price_uah``, not promo prices).
+
+import os as _os
+import re as _re
+from functools import lru_cache as _lru_cache
+
+_PRICES_PATH = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "data", "food_prices_uk.json")
+
+BUDGET_OPTIONS = (0, 150, 250, 400)  # UAH per day; 0 = no limit
+PRICED_PLAN_MAX_TOKENS = 2600        # the ingredient lists add ~600 tokens
+_MAX_INGREDIENTS_PER_SLOT = 12
+_MAX_INGREDIENT_G = 2000.0
+
+# Grams in one price unit. ``pcs`` items carry their size in the product
+# name ("... 70 g"), parsed by ``unit_grams``; eggs are ~60 g each.
+_UNIT_GRAMS = {"kg": 1000.0, "l": 920.0, "10pcs": 600.0}
+_PCS_SIZE_RE = _re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:g|г)\b", _re.I)  # noqa: i18n
+_PCS_DEFAULT_G = 100.0
+
+
+@_lru_cache(maxsize=1)
+def load_prices() -> dict:
+    with open(_PRICES_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@_lru_cache(maxsize=1)
+def price_index() -> dict[str, dict]:
+    return {item["id"]: item for item in load_prices()["items"]}
+
+
+def prices_date() -> str:
+    """The table's update date as DD.MM.YYYY (for the "prices as of" note)."""
+    raw = str(load_prices()["_meta"].get("updated") or "")
+    parts = raw.split("-")
+    return f"{parts[2]}.{parts[1]}.{parts[0]}" if len(parts) == 3 else raw
+
+
+def unit_grams(item: dict) -> float:
+    unit = item.get("unit")
+    if unit in _UNIT_GRAMS:
+        return _UNIT_GRAMS[unit]
+    m = _PCS_SIZE_RE.search(str(item.get("product") or ""))
+    if m:
+        return float(m.group(1).replace(",", "."))
+    return _PCS_DEFAULT_G
+
+
+def ingredient_cost(item_id: str, grams: float) -> float | None:
+    """Hryvnias for ``grams`` of a table item; None when the id is unknown."""
+    item = price_index().get(item_id)
+    if item is None:
+        return None
+    return float(item["price_uah"]) * max(0.0, float(grams)) / unit_grams(item)
+
+
+def price_list_block() -> str:
+    """Compact price list for the prompt: ``id name: UAH per unit``."""
+    lines = []
+    for item in load_prices()["items"]:
+        lines.append(f"{item['id']} ({item['name']['en']}): {item['price_uah']:.0f} UAH/{item['unit']}")
+    return "\n".join(lines)
+
+
+_PRICED_RULES = """
+INGREDIENTS (required in this mode): every slot also has
+  "ingredients": [{{"id": "<id from PRICE LIST>", "g": 120}}, ...]
+- raw grams of each ingredient for ONE portion; 2-8 ingredients per slot;
+- use ids from the PRICE LIST only; an ingredient that is not on the list gets
+  "id": "other" (it is not priced). Salt, spices and water are left out.
+"""
+
+
+def _budget_block(budget_uah_day: int | None) -> str:
+    if not budget_uah_day:
+        return ""
+    return (
+        f"\nBUDGET: the groceries for each day must cost at most {int(budget_uah_day)} UAH "
+        "at the PRICE LIST prices (cost = price per unit x grams used). Prefer cheap staples: "
+        "grains, legumes, eggs, cabbage, beets, carrots, potatoes, chicken drumsticks, "
+        "seasonal fruit. Keep the calorie and protein targets as far as the budget allows.\n"
+    )
+
+
+def _clean_ingredients(raw: object) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for ing in raw[:_MAX_INGREDIENTS_PER_SLOT]:
+        if not isinstance(ing, dict):
+            continue
+        item_id = str(ing.get("id") or "").strip().lower()[:40] or "other"
+        try:
+            grams = float(ing.get("g") or 0)
+        except (TypeError, ValueError):
+            continue
+        if grams != grams or grams <= 0:
+            continue
+        out.append({"id": item_id, "g": round(min(grams, _MAX_INGREDIENT_G))})
+    return out
+
+
+def attach_ingredients(raw: dict, plan: dict) -> dict:
+    """Copy the (sanitised) ingredient lists of ``raw`` model output onto the
+    slots of the normalised ``plan``. ``normalize_plan`` drops them."""
+    days_in = (raw or {}).get("days") if isinstance(raw, dict) else None
+    for i, day in enumerate(plan.get("days") or []):
+        src = days_in[i] if isinstance(days_in, list) and i < len(days_in) and isinstance(days_in[i], dict) else {}
+        slots_src = src.get("slots") if isinstance(src.get("slots"), dict) else {}
+        for key, slot in (day.get("slots") or {}).items():
+            if slot is None:
+                continue
+            s = slots_src.get(key) if isinstance(slots_src.get(key), dict) else {}
+            slot["ingredients"] = _clean_ingredients(s.get("ingredients"))
+    return plan
+
+
+def plan_cost(plan: dict) -> dict:
+    """``{"total", "per_day": [..], "avg_per_day", "unpriced"}`` in UAH,
+    rounded to whole hryvnias. ``unpriced`` counts ingredients with no price."""
+    per_day: list[float] = []
+    unpriced = 0
+    for day in plan.get("days") or []:
+        day_sum = 0.0
+        for slot in (day.get("slots") or {}).values():
+            for ing in (slot or {}).get("ingredients") or []:
+                cost = ingredient_cost(ing["id"], ing["g"])
+                if cost is None:
+                    unpriced += 1
+                else:
+                    day_sum += cost
+        per_day.append(day_sum)
+    days_with_food = [c for c in per_day if c > 0] or [0.0]
+    total = sum(per_day)
+    return {
+        "total": round(total),
+        "per_day": [round(c) for c in per_day],
+        "avg_per_day": round(total / len(days_with_food)),
+        "unpriced": unpriced,
+    }
+
+
+def generate_priced_plan(
+    *,
+    cal_target: int,
+    p_target: int,
+    c_target: int,
+    f_target: int,
+    remaining: dict,
+    goal: str,
+    pantry: str = "",
+    health_addendum: str = "",
+    language: str = "English",
+    budget_uah_day: int | None = None,
+) -> dict:
+    """Like ``generate_meal_plan``, plus ingredients priced from the table
+    (``plan["cost"]``) and an optional daily budget. Extra plan keys:
+    ``cost``, ``budget_uah_day``, ``pantry``, and ``ingredients`` per slot."""
+    user_msg = _user_message(
+        cal_target=cal_target, p_target=p_target,
+        c_target=c_target, f_target=f_target,
+        remaining=remaining, goal=goal,
+        pantry=pantry, health_addendum=health_addendum,
+    )
+    user_msg += "\n\nPRICE LIST (Kyiv supermarkets):\n" + price_list_block() + "\n" + _budget_block(budget_uah_day)
+    raw = chat_completion(
+        model=OPENAI_MODEL_TEXT,
+        max_output_tokens=PRICED_PLAN_MAX_TOKENS,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": _build_system_prompt(language=language) + _PRICED_RULES.format()},
+            {"role": "user", "content": user_msg},
+        ],
+    ) or "{}"
+    data = json.loads(raw)
+    plan = attach_ingredients(data, normalize_plan(data))
+    plan["cost"] = plan_cost(plan)
+    plan["budget_uah_day"] = int(budget_uah_day or 0)
+    plan["pantry"] = (pantry or "")[:300]
+    return plan
+
+
+# Budget settings (table plan_prefs, migration 282).
+
+def get_plan_prefs(conn, user_id: int) -> dict:
+    """``{"budget_uah_day": int, "trial_used": bool}``; defaults on any error."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT budget_uah_day, budget_trial_used_at FROM plan_prefs WHERE user_id = %s",
+                (user_id,),
+            )
+            row = cur.fetchone()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {"budget_uah_day": 0, "trial_used": False}
+    if not row:
+        return {"budget_uah_day": 0, "trial_used": False}
+    return {"budget_uah_day": int(row[0] or 0), "trial_used": row[1] is not None}
+
+
+def set_budget(conn, user_id: int, budget_uah_day: int) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO plan_prefs (user_id, budget_uah_day, updated_at)
+               VALUES (%s, %s, NOW())
+               ON CONFLICT (user_id) DO UPDATE
+               SET budget_uah_day = EXCLUDED.budget_uah_day, updated_at = NOW()""",
+            (user_id, int(budget_uah_day)),
+        )
+    conn.commit()
+
+
+def mark_budget_trial_used(conn, user_id: int) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO plan_prefs (user_id, budget_trial_used_at, updated_at)
+               VALUES (%s, NOW(), NOW())
+               ON CONFLICT (user_id) DO UPDATE
+               SET budget_trial_used_at = COALESCE(plan_prefs.budget_trial_used_at, NOW()),
+                   updated_at = NOW()""",
+            (user_id,),
+        )
+    conn.commit()

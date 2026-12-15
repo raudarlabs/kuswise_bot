@@ -327,7 +327,8 @@ def _build_and_send_plan(
         error("plan_health_addendum_failed", exc=_hx, user_id=user_id)
 
     try:
-        plan = mealplan_mod.generate_meal_plan(
+        plan = _k_generate_plan(  # stream K: priced plan + budget when the flag is on
+            conn, chat_id, user_id, profile,
             cal_target=cal_target,
             p_target=int(macros["protein"]),
             c_target=int(macros["carbs"]),
@@ -365,7 +366,10 @@ def _send_plan_day(chat_id: int, plan_id: int, plan: dict, day_idx: int, locale:
     # The `locale` parameter is already in scope; the previous code referenced
     # an undefined `profile` here which crashed every /plan day render with
     # NameError. Use the parameter directly.
-    send_message(chat_id, body, reply_markup=plan_day_keyboard(plan_id, day_idx, day, locale=locale))
+    keyboard = plan_day_keyboard(plan_id, day_idx, day, locale=locale)
+    if plan.get("cost"):  # stream K: priced plan (flag image_router)
+        body, keyboard = _k_cost_and_budget(plan_id, plan, body, keyboard, locale)
+    send_message(chat_id, body, reply_markup=keyboard)
 
 
 def handle_plan_pantry_input(
@@ -412,6 +416,10 @@ def handle_plan_callback(conn, cb: dict, profile: dict) -> None:
     if data == "plan:nopantry":
         answer_callback_query(cb_id, _t("toast.preparing", profile))
         _build_and_send_plan(conn, chat_id, user_id, profile, pantry="")
+        return
+
+    if data.startswith(("plan:bud:", "plan:bset:")):  # stream K: budget mode
+        _k_budget_callback(conn, cb, profile)
         return
 
     parts = data.split(":")
@@ -640,3 +648,112 @@ def handle_suggest_callback(conn, cb: dict, profile: dict) -> None:
         return
 
     answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+
+
+# ---------- Stream K (N17): budget mode and plan cost ----------
+
+def _k_priced(user_id: int) -> bool:
+    from lib import flags
+    return flags.is_enabled("image_router", user_id)
+
+
+def _k_budget_label(budget: int, locale: str) -> str:
+    if not budget:
+        return i18n_mod.t("recognition_k.plan_budget_none", locale)
+    return i18n_mod.t("recognition_k.plan_budget_value", locale, n=int(budget))
+
+
+def _k_budget_allowed(conn, user_id: int, prefs: dict) -> tuple[bool, bool]:
+    """(may use budget mode, this would be the free sample). Premium always
+    may; everyone else gets one budget plan (``budget_trial_used_at``)."""
+    from lib import billing
+    try:
+        if billing.is_premium(conn, user_id):
+            return True, False
+    except Exception as exc:
+        error("plan_is_premium_failed", exc=exc, user_id=user_id)
+    if prefs.get("trial_used"):
+        return False, False
+    return True, True
+
+
+def _k_generate_plan(conn, chat_id: int, user_id: int, profile: dict, **kw) -> dict:
+    """The model call behind /plan. Flag off: the old plan, unchanged. Flag
+    on: ingredients priced from the table, plus the user's daily budget if
+    they may use budget mode (else the budget is dropped and they are told)."""
+    if not _k_priced(user_id):
+        return mealplan_mod.generate_meal_plan(**kw)
+    prefs = mealplan_mod.get_plan_prefs(conn, user_id)
+    budget = prefs["budget_uah_day"]
+    trial = False
+    if budget:
+        allowed, trial = _k_budget_allowed(conn, user_id, prefs)
+        if not allowed:
+            budget = 0
+            send_message(chat_id, _t("recognition_k.plan_budget_premium", profile))
+    plan = mealplan_mod.generate_priced_plan(budget_uah_day=budget, **kw)
+    if budget and trial:
+        try:
+            mealplan_mod.mark_budget_trial_used(conn, user_id)
+        except Exception as exc:
+            error("plan_budget_trial_stamp_failed", exc=exc, user_id=user_id)
+        plan["budget_trial"] = True
+    return plan
+
+
+def _k_cost_and_budget(plan_id: int, plan: dict, body: str, keyboard: dict, locale: str) -> tuple[str, dict]:
+    """Cost lines under the day text and a budget button above "Close"."""
+    cost = plan["cost"]
+    budget = int(plan.get("budget_uah_day") or 0)
+    lines = [i18n_mod.t("recognition_k.plan_cost", locale, total=cost["total"], per_day=cost["avg_per_day"])]
+    if cost.get("unpriced"):
+        lines.append(i18n_mod.t("recognition_k.plan_cost_partial", locale, n=cost["unpriced"]))
+    if budget and cost["avg_per_day"] > budget * 1.1:
+        lines.append(i18n_mod.t("recognition_k.plan_over_budget", locale, per_day=cost["avg_per_day"], budget=budget))
+    lines.append(i18n_mod.t("recognition_k.plan_cost_note", locale, date=mealplan_mod.prices_date()))
+    if plan.get("budget_trial"):
+        lines.append(i18n_mod.t("recognition_k.plan_budget_trial", locale))
+    body = body.rstrip() + "\n\n" + "\n".join(lines)
+    rows = list((keyboard or {}).get("inline_keyboard") or [])
+    button = [{"text": i18n_mod.t("recognition_k.plan_btn_budget", locale, label=_k_budget_label(budget, locale)),
+               "callback_data": f"plan:bud:{int(plan_id)}"}]
+    rows.insert(max(0, len(rows) - 1), button)
+    return body, {"inline_keyboard": rows}
+
+
+def _k_budget_callback(conn, cb: dict, profile: dict) -> None:
+    """``plan:bud:<plan_id>`` — show the budget options;
+    ``plan:bset:<plan_id>:<uah>`` — save it and rebuild the plan with the
+    same pantry list."""
+    cb_id = cb["id"]
+    user_id = cb["from"]["id"]
+    chat_id = (cb.get("message") or {}).get("chat", {}).get("id", user_id)
+    parts = cb["data"].split(":")
+    locale = i18n_mod.locale_of(profile)
+    plan_id = int(parts[2])
+
+    if parts[1] == "bud":
+        answer_callback_query(cb_id)
+        current = mealplan_mod.get_plan_prefs(conn, user_id)["budget_uah_day"]
+        row = []
+        for option in mealplan_mod.BUDGET_OPTIONS:
+            label = _k_budget_label(option, locale)
+            row.append({"text": ("✓ " if option == current else "") + label,
+                        "callback_data": f"plan:bset:{plan_id}:{option}"})
+        send_message(chat_id, _t("recognition_k.plan_budget_prompt", profile),
+                     reply_markup={"inline_keyboard": [row[:2], row[2:]]})
+        return
+
+    budget = int(parts[3])
+    if budget not in mealplan_mod.BUDGET_OPTIONS:
+        answer_callback_query(cb_id, _t("toast.invalid_amount", profile))
+        return
+    prefs = mealplan_mod.get_plan_prefs(conn, user_id)
+    if budget and not _k_budget_allowed(conn, user_id, prefs)[0]:
+        answer_callback_query(cb_id)
+        send_message(chat_id, _t("recognition_k.plan_budget_premium", profile))
+        return
+    mealplan_mod.set_budget(conn, user_id, budget)
+    answer_callback_query(cb_id, _t("recognition_k.plan_budget_set", profile, label=_k_budget_label(budget, locale)))
+    old = get_meal_plan(conn, plan_id, user_id) or {}
+    _build_and_send_plan(conn, chat_id, user_id, profile, pantry=str(old.get("pantry") or ""))
