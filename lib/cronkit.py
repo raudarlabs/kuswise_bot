@@ -2,8 +2,11 @@
 
 * :func:`authorized` — constant-time ``Authorization: Bearer $CRON_SECRET``
   check, fails closed when the secret is unset.
-* :func:`send_with_autoblock` — send and stamp ``blocked_at`` on Telegram
-  400/403 (CLAUDE.md "Telegram auto-block"); never raises on a refusal.
+* :func:`send_with_autoblock` — send; ``"sent"`` only on ``ok: true``
+  (FIX_PLAN 1.8), ``blocked_at`` only when ``is_blocked_response`` says the
+  user cannot receive messages (403, or 400 "chat not found" / "user is
+  deactivated" …, FIX_PLAN 1.6 — a plain 400 such as a bad entity is *not*
+  a block). Never raises on a refusal (CLAUDE.md "Telegram auto-block").
 * :class:`TimeBudget` — stop starting new users before the function hits
   ``maxDuration`` (FIX_PLAN 1.15). Whoever is left is picked up by the next
   fire inside the cohort's catch-up window, and the run still records its
@@ -17,7 +20,7 @@ import time
 
 from lib.config import CRON_SECRET
 from lib.database import set_blocked
-from lib.telegram_helpers import send_message
+from lib.telegram_helpers import is_blocked_response, send_message
 
 # Telegram's global cap is 30 msg/s; 40 ms between sends stays under it.
 SEND_DELAY_S = 0.04
@@ -38,19 +41,21 @@ def authorized(headers, secret: str | None = None) -> bool:
 
 def send_with_autoblock(conn, user_id: int, text: str, reply_markup: dict | None = None,
                         *, sender=None) -> str:
-    """``"sent"``, ``"blocked"`` (400/403 → ``blocked_at`` stamped) or
-    ``"failed"`` (anything else; caller may retry on a later fire)."""
+    """``"sent"`` (Telegram answered ``ok: true``), ``"blocked"``
+    (``is_blocked_response`` → ``blocked_at`` stamped) or ``"failed"``
+    (anything else, including no answer; the caller does not stamp its
+    "sent" marker, so a later fire retries)."""
     sender = sender or send_message
     if reply_markup is not None:
         resp = sender(user_id, text, reply_markup=reply_markup)
     else:
         resp = sender(user_id, text)
-    if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
-            set_blocked(conn, user_id, True)
-            return "blocked"
-        return "failed"
-    return "sent"
+    if isinstance(resp, dict) and resp.get("ok") is True:
+        return "sent"
+    if is_blocked_response(resp):
+        set_blocked(conn, user_id, True)
+        return "blocked"
+    return "failed"
 
 
 class TimeBudget:

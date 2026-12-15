@@ -21,8 +21,9 @@ Gates: `nudge_optout = 0`, `blocked_at IS NULL`, per-local-day dedup.
 visible 🔕 button (``nudge:off``) and goes out less often to users who have
 not logged for a while (``lib.cohorts.cadence_allows``).
 
-A time budget stops the run cleanly before ``maxDuration`` (1.15). Telegram
-400/403 stamps `blocked_at`.
+A time budget stops the run cleanly before ``maxDuration`` (1.15). Stamps
+are written only on ``ok: true`` (1.8); `blocked_at` only for
+``is_blocked_response`` (1.6).
 """
 # Defer annotations to strings at module load — bulletproof against the
 # `callable | None` class of typo (lowercase builtin used as a type) that
@@ -89,7 +90,7 @@ class handler(BaseHTTPRequestHandler):
 
 
 def _send_with_autoblock(conn, user_id: int, text: str, reply_markup=None) -> str:
-    """Send + auto-stamp blocked_at on Telegram 400/403."""
+    """Send; ``blocked_at`` only for ``is_blocked_response`` (see cronkit)."""
     return send_with_autoblock(conn, user_id, text, reply_markup)
 
 

@@ -22,8 +22,11 @@ cron only picks the cohort and sends.
 🔕 button (``nudge:off``, already handled by the webhook) and users who have
 not logged for a while get it less often (``lib.cohorts.cadence_allows``).
 
-Telegram 400/403 stamps ``blocked_at`` so the user leaves every cohort
-until they message the bot again.
+A send counts only when Telegram answers ``ok: true``; otherwise no stamp
+is written and the next fire in the window retries (FIX_PLAN 1.8).
+``blocked_at`` is stamped only for responses ``is_blocked_response``
+recognises (403, 400 "chat not found" …; FIX_PLAN 1.6), so the user leaves
+every cohort until they message the bot again.
 """
 from __future__ import annotations
 

@@ -14,7 +14,7 @@ Per due user:
     their state; the next fire in the window tries again.
   * Send ``weight.checkin_prompt``; only on success set
     ``awaiting_input_type = 'weight'`` and stamp ``weekly_checkin_sent_at``.
-    Telegram 400/403 → ``blocked_at``; other failures retry next hour.
+    ``is_blocked_response`` → ``blocked_at``; other failures retry next hour.
   * Piggyback the weekly recap PNG (F-12), computed for the user's own
     last 7 local days. Best effort.
 
@@ -196,4 +196,4 @@ def _send_weekly_recap_for(conn, user_id: int, end_date: _date | None = None) ->
         days=stats["days_logged"],
     )
     resp = send_photo(user_id, png, caption=caption)
-    return bool(resp.get("ok"))
+    return isinstance(resp, dict) and resp.get("ok") is True

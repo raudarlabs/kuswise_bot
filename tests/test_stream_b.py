@@ -293,7 +293,8 @@ def _no_db_bracket(monkeypatch, mod):
     monkeypatch.setattr(mod, "finish_cron_run",
                         lambda conn, run_id, status, result, err: finished.append(status))
     monkeypatch.setattr(mod, "_SEND_DELAY_S", 0, raising=False)
-    monkeypatch.setattr(mod.time, "sleep", lambda s: None, raising=False)
+    if hasattr(mod, "time"):
+        monkeypatch.setattr(mod.time, "sleep", lambda s: None)
     return finished
 
 
@@ -400,7 +401,7 @@ def test_good_morning_mid_onboarding_has_no_button_done_has_with_flag(monkeypatc
 
 def test_midnight_reset_premarks_per_user_tz():
     src = open(os.path.join(_ROOT, "api", "cron_midnight_reset.py")).read()
-    assert "cohorts.premark_finished_days(conn)" in src
+    assert "cohorts.premark_finished_days" in src
     assert "mark_all_previous_summaries_sent" not in src
 
 
@@ -719,3 +720,108 @@ def test_scheduled_jobs_migration_in_stream_b_range():
     assert "CREATE TABLE IF NOT EXISTS scheduled_jobs" in ddl
     assert "DROP" not in ddl.upper()
     assert "WHERE status = 'pending' AND dedupe_key IS NOT NULL" in ddl
+
+
+# ---------- release-2-0 follow-ups: A (1.6, 1.8, 1.9) and G (retention) ----------
+
+
+@pytest.mark.parametrize("resp, outcome, blocked", [
+    ({"ok": True, "result": {}}, "sent", False),
+    ({"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"},
+     "blocked", True),
+    ({"ok": False, "error_code": 400, "description": "Bad Request: chat not found"},
+     "blocked", True),
+    # A plain 400 (e.g. bad entity) is not a block — FIX_PLAN 1.6.
+    ({"ok": False, "error_code": 400, "description": "Bad Request: can't parse entities"},
+     "failed", False),
+    ({"ok": False, "error_code": 429, "parameters": {"retry_after": 30}}, "failed", False),
+    # No clear ok:true → not "sent", so no stamp — FIX_PLAN 1.8.
+    ({"error": "timeout"}, "failed", False),
+    (None, "failed", False),
+])
+def test_send_with_autoblock_uses_is_blocked_response(monkeypatch, resp, outcome, blocked):
+    from lib import cronkit
+    stamped = []
+    monkeypatch.setattr(cronkit, "set_blocked", lambda conn, uid, b: stamped.append((uid, b)))
+    out = cronkit.send_with_autoblock(None, 5, "hi", sender=lambda *a, **k: resp)
+    assert out == outcome
+    assert stamped == ([(5, True)] if blocked else [])
+
+
+def test_no_cron_matches_raw_400_403():
+    for path in glob.glob(os.path.join(_ROOT, "api", "cron_*.py")) + [
+            os.path.join(_ROOT, "lib", "cronkit.py")]:
+        src = open(path).read()
+        assert "(400, 403)" not in src, path
+
+
+def _midnight(monkeypatch):
+    mod = importlib.import_module("api.cron_midnight_reset")
+    _no_db_bracket(monkeypatch, mod)
+    calls = []
+    monkeypatch.setattr(mod.cohorts, "premark_finished_days", lambda c: calls.append("premark") or 2)
+    monkeypatch.setattr(mod, "_delete_stale_pending_photos", lambda c: calls.append("photos") or 0)
+    monkeypatch.setattr(mod, "cleanup_old_quotas", lambda c, keep_days: calls.append("quotas"))
+    monkeypatch.setattr(mod, "cleanup_old_menu_ocr_results", lambda c, max_age_hours: None)
+    monkeypatch.setattr(mod, "cleanup_old_meal_plans", lambda c, max_age_days: None)
+    monkeypatch.setattr(mod, "cleanup_service_tables",
+                        lambda c: calls.append("service") or {"processed_updates": 4})
+    monkeypatch.setattr(mod, "finalize_stuck_tz_users", lambda c, max_age_hours: [])
+    monkeypatch.setattr(mod, "get_users_to_auto_quiet", lambda c, days: [])
+    rolled = []
+    monkeypatch.setattr(mod, "safe_rollback", lambda c: rolled.append(1))
+    return mod, calls, rolled
+
+
+def test_midnight_calls_service_cleanup_and_privacy_purge(monkeypatch):
+    mod, calls, _ = _midnight(monkeypatch)
+    seen = {}
+
+    def purge(conn, warn=None):
+        seen["warn"] = warn
+        return {"ok": True, "ai_raw_cleared": 3, "inactive_deleted": 0}
+    monkeypatch.setattr(mod.privacy, "purge_expired", purge)
+    out = mod.run_midnight_reset()
+    assert out["service_cleanup"] == {"processed_updates": 4}
+    assert out["privacy_purge"]["ai_raw_cleared"] == 3
+    assert out["summaries_premarked"] == 2
+    assert out["errors"] == []
+    assert seen["warn"] is mod._privacy_warn
+    assert calls[:2] == ["premark", "photos"] and "service" in calls
+
+
+def test_midnight_step_failure_rolls_back_and_continues(monkeypatch):
+    mod, calls, rolled = _midnight(monkeypatch)
+    import psycopg
+
+    def boom(conn):
+        raise psycopg.errors.UniqueViolation("Key (user_id)=(42) already exists")
+    monkeypatch.setattr(mod, "_delete_stale_pending_photos", boom)
+    monkeypatch.setattr(mod.privacy, "purge_expired", lambda c, warn=None: {"ok": True})
+    out = mod.run_midnight_reset()
+    assert rolled == [1]
+    assert out["errors"] == [{"step": "pending_photos", "error": "UniqueViolation"}]
+    assert "service" in calls and out["privacy_purge"] == {"ok": True}
+    # Only the exception type is stored: no user ids in result_json.
+    assert "42" not in str(out["errors"])
+
+
+def test_privacy_purge_is_noop_without_flag(monkeypatch):
+    from lib import privacy
+    monkeypatch.delenv("FEATURES", raising=False)
+    assert privacy.purge_expired(_Conn()) == {"ok": True, "skipped": "flag_off"}
+
+
+def test_privacy_warn_uses_cron_send_helper(monkeypatch):
+    mod = importlib.import_module("api.cron_midnight_reset")
+    monkeypatch.setattr(mod, "get_profile", lambda c, uid: {"lang": "en"})
+    sent = []
+    monkeypatch.setattr(mod, "send_with_autoblock",
+                        lambda c, uid, text, markup=None: sent.append((uid, text)) or "blocked")
+    assert mod._privacy_warn(None, 8) == "blocked"
+    assert sent and sent[0][0] == 8
+
+
+def test_scheduled_jobs_registered_for_delete_and_export():
+    from lib import privacy
+    assert dict(privacy.deletable_tables())["scheduled_jobs"] == "user_id"
