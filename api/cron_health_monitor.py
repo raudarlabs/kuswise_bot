@@ -359,6 +359,19 @@ def _safe_check(name: str, fn, conn) -> dict:
                 "alerts": [f"{name} check failed: {type(exc).__name__}"]}
 
 
+def _check_spend(conn) -> dict:
+    """Global OpenAI spend cap (stream C, lib/spend.py)."""
+    from lib import spend
+    hc = spend.health_check(conn)
+    y = hc.get("yesterday") or {}
+    cap = hc.get("cap_usd")
+    est = y.get("est_usd") if isinstance(y, dict) else None
+    line = (f"💸 OpenAI spend yesterday: ${est:.2f} of ${cap} cap"
+            if isinstance(est, (int, float)) and cap else
+            f"💸 OpenAI spend cap: {cap or 'off'}")
+    return {"ok": not hc.get("alerts"), "lines": [line], "alerts": list(hc.get("alerts") or [])}
+
+
 def _check_timezones(conn) -> dict:
     """Stored `tz` values Postgres does not know (FIX_PLAN 1.13). The
     cron cohorts fall back to Europe/Kyiv for them, so nothing breaks, but
@@ -422,6 +435,7 @@ def _build_report(conn) -> tuple[str, dict]:
     block       = _check_block_spike(conn)
     tz_check    = _safe_check("timezone", _check_timezones, conn)
     sched_check = _safe_check("scheduler", _check_scheduler, conn)
+    spend_check = _safe_check("spend", _check_spend, conn)
 
     # Counters from the morning + midnight crons — rolled across 24h.
     morning_counters = sum_counters_24h(
@@ -454,6 +468,7 @@ def _build_report(conn) -> tuple[str, dict]:
     parts.append("CRONS (last 24h):")
     parts.extend(cron_firing["lines"])
     parts.extend(sched_check["lines"])
+    parts.extend(spend_check["lines"])
     parts.append("")
     parts.append("NOTIFICATIONS SENT:")
     parts.append(
@@ -522,7 +537,7 @@ def _build_report(conn) -> tuple[str, dict]:
     # --- footer: pass or alert list ---
     all_alerts: list[str] = []
     for c in (cron_firing, cron_errors, user_errors, auto_quiet,
-              funnel, summary, block, tz_check, sched_check):
+              funnel, summary, block, tz_check, sched_check, spend_check):
         all_alerts.extend(c["alerts"])
 
     parts.append("")

@@ -416,6 +416,7 @@ def test_clone_does_not_copy_raw_model_json(monkeypatch):
            "photo_file_id": "ph", "ai_raw_response": "{huge}"}
     monkeypatch.setattr(db, "get_meal_by_id", lambda conn, mid, uid: src)
     monkeypatch.setattr(db, "recalc_daily_log", lambda conn, uid, d: None)
+    monkeypatch.setattr(db, "_user_today_str", lambda conn, uid: "2027-01-01")  # stream B user tz
     conn = _Conn(rows=[(99,)])
     assert db.clone_meal_for_today(conn, 1, 1, "lunch") == 99
     params = conn.calls[0][1]

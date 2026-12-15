@@ -1,0 +1,86 @@
+"""Cross-stream rules checked at integration (release-2-0, see
+RELEASE_2_0_INTEGRATION.md)."""
+from datetime import datetime, timezone
+
+from lib import database as db
+from lib import privacy
+
+
+def test_diary_history_is_never_time_limited():
+    # Owner decision 2026-12-16: Premium promises the whole history.
+    assert not db.DIARY_TABLES & set(db.RETENTION_DAYS)
+
+
+class _Cur:
+    def __init__(self, conn):
+        self.conn = conn
+        self.rowcount = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=()):
+        self.conn.sql.append(sql)
+        self._last = sql
+
+    def fetchone(self):
+        return (0,)
+
+    def fetchall(self):
+        if "inactive_warned_at IS NULL" in self._last:
+            return [(1,), (2,)]
+        if "inactive_warned_at IS NOT NULL" in self._last:
+            return [(3,), (4,)]
+        return []
+
+
+class _Conn:
+    def __init__(self):
+        self.sql = []
+
+    def cursor(self):
+        return _Cur(self)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+def test_premium_users_are_never_purged_as_inactive(monkeypatch):
+    monkeypatch.setattr(privacy.flags, "mode", lambda name: "on")
+    import lib.billing as billing
+    monkeypatch.setattr(billing, "is_premium", lambda conn, uid: uid in (2, 4))
+    warned, deleted = [], []
+    monkeypatch.setattr(privacy, "delete_user_data", lambda conn, uid: deleted.append(uid))
+    out = privacy.purge_expired(_Conn(), warn=lambda conn, uid: warned.append(uid) or "sent",
+                                now=datetime(2027, 1, 1, tzinfo=timezone.utc))
+    assert warned == [1]
+    assert deleted == [3]
+    assert out["inactive_deleted"] == 1
+
+
+def test_cross_stream_cron_wiring():
+    import inspect
+    import api.cron_good_morning as gm
+    import api.cron_health_monitor as hm
+    import api.cron_midnight_reset as mr
+    assert "send_due_notifications" in inspect.getsource(gm.run_good_morning)     # D
+    assert "_check_spend" in inspect.getsource(hm._build_report)                  # C
+    src = inspect.getsource(mr)
+    assert "purge_expired" in src and "cleanup_service_tables" in src             # G, A
+
+
+def test_spend_check_renders_and_alerts(monkeypatch):
+    import api.cron_health_monitor as hm
+    from lib import spend
+    monkeypatch.setattr(spend, "health_check", lambda conn: {
+        "cap_usd": 25, "yesterday": {"calls": 10, "est_usd": 21.5, "blocked_calls": 0},
+        "today": None, "alerts": ["spend: yesterday at 86% of cap"]})
+    out = hm._check_spend(None)
+    assert "$21.50 of $25" in out["lines"][0]
+    assert out["alerts"] == ["spend: yesterday at 86% of cap"]

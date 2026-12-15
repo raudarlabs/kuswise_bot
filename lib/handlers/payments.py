@@ -44,7 +44,7 @@ from lib.config import ADMIN_NOTIFY_CHAT_ID
 from lib.database import get_conn, get_profile, init_db, set_blocked
 from lib.datehelpers import user_tz
 from lib.log import error, info
-from lib.telegram_helpers import answer_callback_query, edit_message_text, send_message
+from lib.telegram_helpers import answer_callback_query, edit_message_text, is_blocked_response, send_message
 
 _PLAN_KEYS = {
     billing.PLAN_MONTH: "month",
@@ -486,7 +486,7 @@ def _refund_do(conn, uid: int, profile, show) -> None:
 def _send_user(conn, uid: int, text: str, reply_markup: dict | None = None) -> str:
     resp = send_message(uid, text, reply_markup=reply_markup)
     if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
+        if is_blocked_response(resp):
             try:
                 set_blocked(conn, uid, True)
             except Exception:

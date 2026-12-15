@@ -257,6 +257,8 @@ from lib.handlers.body import (  # noqa: E402,F401
     _weight_change_reply,
     handle_weight_input,
 )
+from lib.security import is_private_chat  # noqa: E402
+from lib import spend as _spend  # noqa: E402,F401  stream C: registers the openai.before_call spend cap
 from lib.handlers.barcode_flow import (  # noqa: E402,F401
     _save_barcode_meal,
     handle_barcode_callback,
@@ -466,6 +468,11 @@ def process_update(update: dict) -> None:
     except Exception as exc:
         error("webhook_payment_update_failed", exc=exc, update_id=update.get("update_id"))
         return
+    # Stream C (FIX_PLAN 2.16): stay silent outside private chats, so profile
+    # data and meal logs never land in a group. The family circle (2.1)
+    # will opt groups in explicitly.
+    if not is_private_chat(update):
+        return
     conn = None
     try:
         conn = get_conn()
@@ -602,6 +609,7 @@ def process_update(update: dict) -> None:
             return
 
         if message.get("voice") or message.get("audio"):
+            # handle_voice refuses `audio` (music files) with a hint.
             handle_voice(conn, message)
             return
 

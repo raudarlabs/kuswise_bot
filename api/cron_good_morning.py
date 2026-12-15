@@ -52,6 +52,7 @@ from lib.database import (
     get_conn,
     init_db,
     mark_morning_sent,
+    safe_rollback,
     set_activation_step,
     start_cron_run,
 )
@@ -236,9 +237,21 @@ def run_good_morning() -> dict:
                 errors.append({"user_id": uid, "error": str(e)})
                 error("morning_user_failed", exc=e, user_id=uid)
 
+        # Stream D: trial-ending / half-price / year-ending reminders. Hourly
+        # is enough (each is stamped and sent once); a no-op while the
+        # `billing` flag is off.
+        try:
+            from lib.handlers.payments import send_due_notifications
+            billing_counts = send_due_notifications(conn)
+        except Exception as e:
+            safe_rollback(conn)
+            error("billing_notifications_failed", exc=e)
+            billing_counts = {"error": type(e).__name__}
+
         result = {
             "ok": True,
             "sent": sent,
+            "billing_notifications": billing_counts,
             "activation_sent_demo": counters["activation_sent_demo"],
             "activation_sent_d4":   counters["activation_sent_d4"],
             "activation_sent_d7":   counters["activation_sent_d7"],

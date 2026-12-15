@@ -464,14 +464,14 @@ def _default_warn(conn, user_id: int) -> str:
     """Send the inactivity warning. ``sent`` / ``blocked`` / ``failed``."""
     from lib import i18n
     from lib.database import get_profile, set_blocked
-    from lib.telegram_helpers import send_message
+    from lib.telegram_helpers import is_blocked_response, send_message
 
     profile = get_profile(conn, user_id)
     text = i18n.t("privacy.inactive_warning", locale=i18n.locale_of(profile),
                   months=INACTIVE_MONTHS, days=INACTIVE_GRACE_DAYS)
     resp = send_message(user_id, text)
     if isinstance(resp, dict) and resp.get("ok") is False:
-        if resp.get("error_code") in (400, 403):
+        if is_blocked_response(resp):
             try:
                 set_blocked(conn, user_id, True)
             except Exception:
@@ -527,6 +527,9 @@ def purge_expired(conn, *, dry_run: bool = False,
             "WHERE inactive_warned_at IS NULL AND last_seen_at < %s "
             "ORDER BY last_seen_at LIMIT %s", (warn_before, PURGE_BATCH))
         to_warn = [r[0] for r in cur.fetchall()]
+    # A paying user is never "inactive" (owner decision 2026-12-16: Premium
+    # keeps the whole history), even if they have not logged for months.
+    to_warn = [uid for uid in to_warn if not _premium(conn, uid)]
     warned = {"sent": 0, "blocked": 0, "failed": 0}
     for uid in to_warn:
         if dry_run:
@@ -554,6 +557,7 @@ def purge_expired(conn, *, dry_run: bool = False,
             "AND last_seen_at < inactive_warned_at "
             "ORDER BY inactive_warned_at LIMIT %s", (delete_before, PURGE_BATCH))
         to_delete = [r[0] for r in cur.fetchall()]
+    to_delete = [uid for uid in to_delete if not _premium(conn, uid)]
     deleted = errors = 0
     for uid in to_delete:
         if dry_run:
@@ -567,6 +571,21 @@ def purge_expired(conn, *, dry_run: bool = False,
     result["inactive_deleted"] = deleted
     result["inactive_delete_errors"] = errors
     return result
+
+
+def _premium(conn, user_id: int) -> bool:
+    """Premium users are exempt from inactivity deletion. A failed check
+    counts as Premium: wrongly keeping an account is recoverable, wrongly
+    deleting a paying user's history is not."""
+    try:
+        from lib.billing import is_premium
+        return bool(is_premium(conn, user_id))
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return True
 
 
 def _months(n: int) -> timedelta:
