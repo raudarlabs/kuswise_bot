@@ -138,6 +138,9 @@ class _Conn:
     def commit(self):
         self.commits += 1
 
+    def rollback(self):
+        pass
+
     def close(self):
         pass
 
@@ -161,10 +164,10 @@ def test_cohort_queries_guard_unknown_timezones_and_use_windows():
         assert "AT TIME ZONE up.tz" not in flat
         assert params["fallback_tz"] == "Europe/Kyiv"
         # 1.14: a window of local hours, not one exact hour.
-        assert "EXTRACT(HOUR FROM ul.lnow) >= %(h_from)s" in flat
-        assert "< %(h_to)s" in flat
+        assert "EXTRACT(HOUR FROM ul.lnow) >= %(h_from)s::int" in flat
+        assert "< %(h_to)s::int" in flat
         assert "= %s" not in flat
-        assert "LIMIT %(limit)s" in flat
+        assert "LIMIT %(limit)s::int" in flat
         assert "blocked_at IS NULL" in flat
     conn = _Conn()
     cohorts.summary_cohort(conn)
@@ -203,7 +206,7 @@ def test_morning_cohort_drops_unfinished_onboarding_after_n_days():
     flat = _sql(conn)
     params = conn.calls[0][1]
     assert "ul.onboarding_step = 'done' OR" in flat
-    assert "make_interval(days => %(unfinished_days)s)" in flat
+    assert "make_interval(days => %(unfinished_days)s::int)" in flat
     assert params["unfinished_days"] == cohorts.UNFINISHED_ONBOARDING_DAYS == 9
 
 
@@ -241,7 +244,7 @@ def test_weekly_cohort_uses_local_week_and_window():
                     "local_date": date(2026, 12, 14)}]
     flat = _sql(conn)
     params = conn.calls[0][1]
-    assert "EXTRACT(ISODOW FROM ul.lnow) BETWEEN %(d_from)s AND %(d_to)s" in flat
+    assert "EXTRACT(ISODOW FROM ul.lnow) BETWEEN %(d_from)s::int AND %(d_to)s::int" in flat
     assert "date_trunc('week', ul.lnow)" in flat
     assert "COALESCE(ul.nudge_optout, 0) = 0" in flat  # obeys /quiet (5.4)
     assert (params["d_from"], params["d_to"]) == (1, 3)
@@ -458,3 +461,261 @@ def test_health_monitor_reports_unknown_timezones(monkeypatch):
     # A check that cannot run turns into an alert, not an exception.
     bad = cm._safe_check("x", lambda c: 1 / 0, None)
     assert bad["ok"] is False and "x check failed" in bad["alerts"][0]
+
+
+# ---------- lib/scheduler.py ----------
+
+
+@pytest.fixture
+def sched(monkeypatch):
+    from lib import scheduler
+    scheduler._reset_for_tests()
+    for k in ("QSTASH_TOKEN", "SCHEDULER_WAKE_URL", "VERCEL_PROJECT_PRODUCTION_URL",
+              "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    yield scheduler
+    scheduler._reset_for_tests()
+
+
+def test_scheduler_register_validates_kind_and_rejects_double(sched):
+    def h(conn, job):
+        return None
+    sched.register("wellbeing.ask", h)
+    sched.register("wellbeing.ask", h)  # idempotent for the same function
+    with pytest.raises(ValueError):
+        sched.register("wellbeing.ask", lambda c, j: None)
+    with pytest.raises(ValueError):
+        sched.register("NoDot", h)
+
+
+def test_scheduler_autoloads_provider_module_by_kind_prefix(sched, monkeypatch):
+    imported = []
+
+    def fake_import(name):
+        imported.append(name)
+        if name == "lib.wellbeing":
+            sched.register("wellbeing.ask", lambda c, j: None)
+            return object()
+        raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(sched.importlib, "import_module", fake_import)
+    assert sched.get_handler("wellbeing.ask") is not None
+    assert sched.get_handler("nothere.job") is None
+    assert sched.get_handler("nothere.job") is None   # import tried once
+    assert imported == ["lib.wellbeing", "lib.nothere"]
+
+
+def test_schedule_inserts_commits_then_publishes(sched, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    order = []
+    conn = _Conn(rows=[(41,)])
+    conn.commit = lambda: order.append("commit")
+    monkeypatch.setattr(sched, "publish_wakeup",
+                        lambda job_id, due_at: order.append(("publish", job_id, due_at)))
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    jid = sched.schedule(conn, "wellbeing.ask", 7, timedelta(hours=1), {"meal_ids": [1]},
+                         dedupe_key="wb:7", now=now)
+    assert jid == 41
+    sql, params = conn.calls[0]
+    assert "ON CONFLICT (kind, dedupe_key) WHERE status = 'pending'" in sql
+    assert params["due_at"] == now + timedelta(hours=1)
+    assert params["dedupe_key"] == "wb:7" and params["user_id"] == 7
+    assert order == ["commit", ("publish", 41, now + timedelta(hours=1))]
+    with pytest.raises(ValueError):
+        sched.schedule(_Conn(rows=[(1,)]), "wellbeing.ask", 7, datetime(2026, 12, 16, 12))
+
+
+def _job(sched, jid=1, kind="test.job", attempts=1, max_attempts=3):
+    from datetime import datetime, timezone
+    return sched.Job(id=jid, kind=kind, user_id=5,
+                     due_at=datetime(2026, 12, 16, tzinfo=timezone.utc),
+                     payload={"x": 1}, attempts=attempts, max_attempts=max_attempts)
+
+
+def _run_with_jobs(sched, monkeypatch, jobs, budget=None):
+    batches = [list(jobs), []]
+    monkeypatch.setattr(sched, "_claim", lambda conn, limit, grace: batches.pop(0))
+    executed = []
+
+    def fake_exec(conn, sql, params):
+        for name in ("_SQL_DONE", "_SQL_FAIL", "_SQL_RETRY", "_SQL_RELEASE",
+                     "_SQL_MARK_LOST", "_SQL_EXPIRE", "_SQL_PRUNE"):
+            if sql is getattr(sched, name):
+                executed.append((name, params.get("id")))
+        return 0
+
+    monkeypatch.setattr(sched, "_exec_count", fake_exec)
+    out = sched.run_due(_Conn(), budget=budget)
+    return out, [e for e in executed if e[0] not in ("_SQL_MARK_LOST", "_SQL_EXPIRE")]
+
+
+def test_run_due_dispatches_and_records_outcomes(sched, monkeypatch):
+    seen = []
+    sched.register("test.ok", lambda conn, job: seen.append((job.id, job.payload)))
+
+    def flaky(conn, job):
+        raise sched.Retry(60, "not yet")
+    sched.register("test.retry", flaky)
+
+    def broken(conn, job):
+        raise RuntimeError("boom")
+    sched.register("test.broken", broken)
+    monkeypatch.setattr(sched, "_log", lambda *a, **k: None)
+
+    jobs = [_job(sched, 1, "test.ok"), _job(sched, 2, "test.retry"),
+            _job(sched, 3, "test.broken", attempts=3, max_attempts=3),
+            _job(sched, 4, "missing.kind")]
+    monkeypatch.setattr(sched.importlib, "import_module",
+                        lambda name: (_ for _ in ()).throw(ModuleNotFoundError(name)))
+    out, executed = _run_with_jobs(sched, monkeypatch, jobs)
+    assert seen == [(1, {"x": 1})]
+    assert executed == [("_SQL_DONE", 1), ("_SQL_RETRY", 2), ("_SQL_FAIL", 3), ("_SQL_FAIL", 4)]
+    assert (out["done"], out["retried"], out["failed"], out["no_handler"]) == (1, 1, 1, 1)
+    assert out["errors"][0]["job_id"] == 3
+
+
+def test_run_due_releases_claimed_jobs_when_budget_runs_out(sched, monkeypatch):
+    calls = []
+    sched.register("test.ok", lambda conn, job: calls.append(job.id))
+
+    class _Budget:
+        def __init__(self):
+            self.n = 0
+
+        def exhausted(self):
+            self.n += 1
+            return self.n > 2   # loop check + first job ok, then out
+
+    out, executed = _run_with_jobs(sched, monkeypatch,
+                                   [_job(sched, 1, "test.ok"), _job(sched, 2, "test.ok"),
+                                    _job(sched, 3, "test.ok")], budget=_Budget())
+    assert calls == [1]
+    assert executed == [("_SQL_DONE", 1), ("_SQL_RELEASE", 2), ("_SQL_RELEASE", 3)]
+    assert out["released"] == 2
+
+
+def test_scheduler_sql_never_retries_running_jobs_and_claims_atomically(sched):
+    claim = " ".join(sched._SQL_CLAIM.split())
+    assert "FOR UPDATE SKIP LOCKED" in claim
+    assert "status = 'pending'" in claim and "SET status = 'running'" in claim
+    lost = " ".join(sched._SQL_MARK_LOST.split())
+    assert "SET status = 'lost'" in lost and "status = 'running'" in lost
+    # Finishing only touches a job this dispatcher still owns.
+    for sql in (sched._SQL_DONE, sched._SQL_FAIL, sched._SQL_RETRY, sched._SQL_RELEASE):
+        assert "AND status = 'running'" in sql
+
+
+def test_publish_wakeup_headers(sched, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setenv("QSTASH_TOKEN", "tok")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "kuswise.example.app")
+    sent = {}
+
+    class _Resp:
+        status_code = 201
+
+    def poster(url, headers, content, timeout):
+        sent.update(url=url, headers=headers, content=content)
+        return _Resp()
+
+    due = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    assert sched.publish_wakeup(9, due, poster=poster) is True
+    assert sent["url"] == ("https://qstash.upstash.io/v2/publish/"
+                           "https://kuswise.example.app/api/cron_scheduler")
+    h = sent["headers"]
+    assert h["Authorization"] == "Bearer tok"
+    assert int(h["Upstash-Not-Before"]) == int(due.timestamp()) + 2
+    assert h["Upstash-Deduplication-Id"].startswith("kw-job-9-")
+    assert '"job_id": 9' in sent["content"]
+
+
+def test_publish_wakeup_is_off_without_token_and_never_raises(sched):
+    from datetime import datetime, timezone
+    due = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    assert sched.publish_wakeup(1, due, poster=lambda *a, **k: 1 / 0) is False
+    import os as _os
+    _os.environ["QSTASH_TOKEN"] = "tok"
+    _os.environ["SCHEDULER_WAKE_URL"] = "https://x.example/api/cron_scheduler"
+    try:
+        assert sched.publish_wakeup(1, due, poster=lambda *a, **k: 1 / 0) is False
+    finally:
+        del _os.environ["QSTASH_TOKEN"], _os.environ["SCHEDULER_WAKE_URL"]
+
+
+def _jwt(key, claims, alg="HS256"):
+    import base64
+    import hashlib
+    import hmac
+    import json
+
+    def enc(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+    head = enc({"alg": alg, "typ": "JWT"})
+    body = enc(claims)
+    sig = hmac.new(key.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    return f"{head}.{body}." + base64.urlsafe_b64encode(sig).decode().rstrip("=")
+
+
+def test_verify_qstash_signature(sched):
+    import base64
+    import hashlib
+    url = "https://kuswise.example.app/api/cron_scheduler"
+    raw = b'{"job_id": 9}'
+    body_hash = base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode()
+    claims = {"iss": "Upstash", "sub": url, "exp": 2000, "nbf": 1000, "body": body_hash}
+    good = _jwt("sig_current", claims)
+    kw = dict(url=url, keys=["sig_current", "sig_next"], now=1500)
+    assert sched.verify_qstash_signature(good, raw, **kw) is True
+    assert sched.verify_qstash_signature(_jwt("sig_next", claims), raw, **kw) is True
+    assert sched.verify_qstash_signature(_jwt("other", claims), raw, **kw) is False
+    assert sched.verify_qstash_signature(good, b"tampered", **kw) is False
+    assert sched.verify_qstash_signature(good, raw, **{**kw, "now": 5000}) is False
+    assert sched.verify_qstash_signature(
+        _jwt("sig_current", {**claims, "sub": "https://evil/"}), raw, **kw) is False
+    assert sched.verify_qstash_signature(_jwt("sig_current", claims, alg="none"), raw, **kw) is False
+    assert sched.verify_qstash_signature("garbage", raw, **kw) is False
+    # No signing keys configured → fail closed.
+    assert sched.verify_qstash_signature(good, raw, url=url, keys=[], now=1500) is False
+
+
+def test_cron_scheduler_endpoint_auth(monkeypatch):
+    import io
+    mod = importlib.import_module("api.cron_scheduler")
+    ran = []
+    monkeypatch.setattr(mod, "run_scheduler", lambda source: ran.append(source) or {"ok": True})
+
+    def call(method, headers, body=b""):
+        h = mod.handler.__new__(mod.handler)
+        h.headers = headers
+        h.rfile = io.BytesIO(body)
+        h.wfile = io.BytesIO()
+        codes = []
+        h.send_response = codes.append
+        h.send_header = lambda *a: None
+        h.end_headers = lambda: None
+        getattr(h, method)()
+        return codes[0]
+
+    assert call("do_GET", {}) == 401
+    assert call("do_GET", {"Authorization": "Bearer test-cron-secret"}) == 200
+    monkeypatch.setattr(mod.scheduler, "verify_qstash_signature", lambda sig, body: False)
+    assert call("do_POST", {"Content-Length": "2", "Upstash-Signature": "x"}, b"{}") == 401
+    monkeypatch.setattr(mod.scheduler, "verify_qstash_signature", lambda sig, body: True)
+    assert call("do_POST", {"Content-Length": "2", "Upstash-Signature": "x"}, b"{}") == 200
+    assert ran == ["cron", "qstash"]
+
+
+def test_scheduled_jobs_migration_in_stream_b_range():
+    from lib import migrations
+    ids = [i for i, name in migrations.discover() if name.startswith("m12")]
+    assert 120 in ids
+    lo, hi = migrations.RANGES["B"]
+    assert all(lo <= i <= hi for i in ids)
+    m = importlib.import_module("lib.migrations.m120_scheduled_jobs")
+    conn = _Conn()
+    with conn.cursor() as cur:
+        m.up(cur)
+    ddl = " ".join(" ".join(s.split()) for s, _ in conn.calls)
+    assert "CREATE TABLE IF NOT EXISTS scheduled_jobs" in ddl
+    assert "DROP" not in ddl.upper()
+    assert "WHERE status = 'pending' AND dedupe_key IS NOT NULL" in ddl

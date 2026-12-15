@@ -25,6 +25,10 @@
     {
       "path": "/api/cron_health_monitor",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron_scheduler",
+      "schedule": "0 * * * *"
     }
   ]
 }

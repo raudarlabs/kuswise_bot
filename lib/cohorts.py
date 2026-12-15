@@ -89,8 +89,8 @@ def _sent_before_today(col: str) -> str:
 
 def _in_hours(window: tuple[int, int]) -> str:
     del window  # bound as parameters; kept for readability at call sites
-    return ("EXTRACT(HOUR FROM ul.lnow) >= %(h_from)s "
-            "AND EXTRACT(HOUR FROM ul.lnow) < %(h_to)s")
+    return ("EXTRACT(HOUR FROM ul.lnow) >= %(h_from)s::int "
+            "AND EXTRACT(HOUR FROM ul.lnow) < %(h_to)s::int")
 
 
 def _params(window: Optional[tuple[int, int]] = None, limit: int = DEFAULT_LIMIT,
@@ -127,7 +127,7 @@ def summary_cohort(conn, window: tuple[int, int] = SUMMARY_WINDOW,
           AND EXISTS (SELECT 1 FROM meals m
                       WHERE m.user_id = dl.user_id AND m.date = dl.date)
         ORDER BY dl.user_id
-        LIMIT %(limit)s
+        LIMIT %(limit)s::int
     """
     return [(r[0], r[1]) for r in _fetch(conn, sql, _params(window, limit))]
 
@@ -154,7 +154,7 @@ def nudge_cohort(conn, window: tuple[int, int] = SUMMARY_WINDOW,
                             AND m.date = TO_CHAR(ul.lnow, 'YYYY-MM-DD'))
           AND {_sent_before_today('last_nudge_sent_at')}
         ORDER BY ul.user_id
-        LIMIT %(limit)s
+        LIMIT %(limit)s::int
     """
     return [
         {"user_id": r[0], "lang": r[1], "inactive_days": r[2], "days_since_sent": r[3]}
@@ -208,10 +208,10 @@ def morning_cohort(conn, window: tuple[int, int] = MORNING_WINDOW,
               ul.onboarding_step = 'done'
               OR (ul.u_created_at IS NOT NULL
                   AND ul.u_created_at::timestamptz
-                      > NOW() - make_interval(days => %(unfinished_days)s))
+                      > NOW() - make_interval(days => %(unfinished_days)s::int))
           )
         ORDER BY ul.user_id
-        LIMIT %(limit)s
+        LIMIT %(limit)s::int
     """
     rows = _fetch(conn, sql, _params(window, limit,
                                      unfinished_days=UNFINISHED_ONBOARDING_DAYS))
@@ -254,7 +254,7 @@ def activation_cohort(conn, stage: str, window: tuple[int, int] = MORNING_WINDOW
           AND ul.u_created_at IS NOT NULL
           AND NOW() - ul.u_created_at::timestamptz >= %(min_age)s::interval
         ORDER BY ul.user_id
-        LIMIT %(limit)s
+        LIMIT %(limit)s::int
     """
     rows = _fetch(conn, sql, _params(window, limit, prev_step=prev_step,
                                      min_age=min_age))
@@ -281,13 +281,13 @@ def weekly_checkin_cohort(conn, days: tuple[int, int] = WEEKLY_DAYS,
         FROM ul
         WHERE ul.onboarding_step = 'done'
           AND COALESCE(ul.nudge_optout, 0) = 0
-          AND EXTRACT(ISODOW FROM ul.lnow) BETWEEN %(d_from)s AND %(d_to)s
+          AND EXTRACT(ISODOW FROM ul.lnow) BETWEEN %(d_from)s::int AND %(d_to)s::int
           AND {_in_hours(hours)}
           AND (ul.weekly_checkin_sent_at IS NULL
                OR (ul.weekly_checkin_sent_at::timestamptz AT TIME ZONE ul.etz)
                   < date_trunc('week', ul.lnow))
         ORDER BY ul.user_id
-        LIMIT %(limit)s
+        LIMIT %(limit)s::int
     """
     rows = _fetch(conn, sql, _params(hours, limit, d_from=int(days[0]),
                                      d_to=int(days[1])))

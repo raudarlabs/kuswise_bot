@@ -376,6 +376,30 @@ def _check_timezones(conn) -> dict:
     }
 
 
+def _check_scheduler(conn) -> dict:
+    """Delayed jobs (`lib/scheduler.py`): is the hourly sweep firing, are
+    jobs running on time, did any fail or get lost (stream B)."""
+    from lib import scheduler
+    b = count_cron_runs_24h_by_status(conn, "cron_scheduler")
+    st = scheduler.stats_24h(conn, late_minutes=180)
+    lines = [
+        f"{'✅' if b['started'] >= _HOURLY_OK_FLOOR else '🚨'} scheduler        "
+        f"{b['started']} sweeps; jobs 24h: {st['done']} done, "
+        f"{st['failed']} failed, {st['lost']} lost, {st['expired']} expired; "
+        f"{st['pending']} pending; delay median {st['median_delay_s']:.0f}s, "
+        f"max {st['max_delay_s']:.0f}s"
+        + ("" if scheduler.qstash_enabled() else " (QStash off: hourly precision)")
+    ]
+    alerts: list[str] = []
+    if b["started"] < _HOURLY_OK_FLOOR:
+        alerts.append(f"cron_scheduler: only {b['started']}/{_HOURLY_EXPECTED} sweeps in 24h")
+    if st["overdue"]:
+        alerts.append(f"scheduler: {st['overdue']} jobs overdue by >3h (sweep not running?)")
+    if st["failed"] or st["lost"]:
+        alerts.append(f"scheduler: {st['failed']} failed, {st['lost']} lost jobs in 24h")
+    return {"ok": not alerts, "lines": lines, "alerts": alerts}
+
+
 # ---------- Report builder ----------
 
 
@@ -397,6 +421,7 @@ def _build_report(conn) -> tuple[str, dict]:
     summary     = _check_summary_cohort(conn)
     block       = _check_block_spike(conn)
     tz_check    = _safe_check("timezone", _check_timezones, conn)
+    sched_check = _safe_check("scheduler", _check_scheduler, conn)
 
     # Counters from the morning + midnight crons — rolled across 24h.
     morning_counters = sum_counters_24h(
@@ -428,6 +453,7 @@ def _build_report(conn) -> tuple[str, dict]:
     parts.append("")
     parts.append("CRONS (last 24h):")
     parts.extend(cron_firing["lines"])
+    parts.extend(sched_check["lines"])
     parts.append("")
     parts.append("NOTIFICATIONS SENT:")
     parts.append(
@@ -496,7 +522,7 @@ def _build_report(conn) -> tuple[str, dict]:
     # --- footer: pass or alert list ---
     all_alerts: list[str] = []
     for c in (cron_firing, cron_errors, user_errors, auto_quiet,
-              funnel, summary, block, tz_check):
+              funnel, summary, block, tz_check, sched_check):
         all_alerts.extend(c["alerts"])
 
     parts.append("")
