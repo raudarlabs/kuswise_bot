@@ -494,6 +494,7 @@ COST_RATES = {
     "suggest":          0.001,   # recipe suggest
     "menu_ocr":         0.008,   # vision multi-photo menu
     "plan_generate":    0.010,   # 3-day plan
+    "guest_query":      0.005,   # stream J: @KusWise in other chats (photo or text)
 }
 
 

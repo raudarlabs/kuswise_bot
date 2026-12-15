@@ -303,6 +303,9 @@ from lib.handlers.commands import (  # noqa: E402,F401
 )
 # stream D: Telegram Stars payments (lib/handlers/payments.py)
 from lib.handlers import payments as _payments  # noqa: E402
+# stream J: guest mode (N28), referrals (N14), share buttons (N27)
+from lib.handlers import guest as _guest  # noqa: E402
+from lib import referrals as _referrals, share as _share  # noqa: E402
 
 
 MAX_WEBHOOK_BYTES = 512 * 1024
@@ -468,6 +471,10 @@ def process_update(update: dict) -> None:
     except Exception as exc:
         error("webhook_payment_update_failed", exc=exc, update_id=update.get("update_id"))
         return
+    # stream J: @KusWise mentioned in a chat the bot is not in (guest mode).
+    if "guest_message" in update:
+        _guest.handle_update(update)
+        return
     # Stream C (FIX_PLAN 2.16): stay silent outside private chats, so profile
     # data and meal logs never land in a group. The family circle (2.1)
     # will opt groups in explicitly.
@@ -567,6 +574,10 @@ def process_update(update: dict) -> None:
                 error("expire_input_state_failed", exc=exc, user_id=user_id)
         text = (message.get("text") or "").strip()
         is_start = text.lower().startswith("/start")
+        # stream J: invite link /start ref_<code> (N14). Records the inviter
+        # for a brand-new user only; onboarding (stream E) runs as usual.
+        if is_start and user_id and source.startswith(_referrals.PREFIX):
+            _referrals.attach(conn, user_id, source, profile, via="start")
 
         # stream G: /privacy /terms /delete /export (work mid-onboarding too),
         # activity stamp for retention, health-consent checks. No-op unless
@@ -1001,6 +1012,10 @@ def _dispatch_callback(conn, cb: dict) -> None:
         handle_recipes_callback(conn, cb, profile)
     elif data.startswith("pay:"):  # stream D
         _payments.handle_callback(conn, cb, profile)
+    elif data.startswith("ref:"):  # stream J
+        _referrals.handle_callback(conn, cb, profile)
+    elif data.startswith("shr:"):  # stream J
+        _share.handle_callback(conn, cb, profile)
     elif data == "noop":
         answer_callback_query(cb["id"])
     else:
