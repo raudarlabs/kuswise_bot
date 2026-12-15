@@ -1983,7 +1983,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-radius: 10px; padding: 10px 14px; font-size: 0.95em;
     font-family: inherit; cursor: pointer;
   }
-  .g-btns button.secondary { background: var(--bg-secondary); color: var(--text); }
+  .g-btns button.secondary { background: transparent; color: var(--link); border: 1px solid var(--separator); }
   .g-btns button[disabled] { opacity: 0.5; }
   .g-status { color: var(--hint); font-size: 0.85em; min-height: 1.2em; margin-top: 6px; }
   .g-status.ok { color: var(--accent); }
