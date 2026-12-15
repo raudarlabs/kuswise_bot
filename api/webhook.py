@@ -298,6 +298,7 @@ from lib.handlers.meal_flow import (  # noqa: E402,F401
     handle_undo_callback,
 )
 from lib.handlers import privacy as privacy_handlers  # noqa: E402  # stream G
+from lib.handlers import wellbeing as wellbeing_handlers  # noqa: E402  # stream F: registers card/summary hooks + wellbeing.ask job
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
@@ -849,6 +850,11 @@ def process_update(update: dict) -> None:
             handle_health_input(conn, chat_id, user_id, text, profile["awaiting_input_type"])
             return
 
+        # stream F: a note after "Other" or a "how I feel" message is a
+        # wellbeing mark, not a meal (no-op unless the wellbeing flag is on).
+        if user_id and wellbeing_handlers.on_text(conn, chat_id, user_id, text, profile):
+            return
+
         if text.startswith("/"):
             handle_command(conn, message, text, first_name, profile)
             return
@@ -945,6 +951,9 @@ def _dispatch_callback(conn, cb: dict) -> None:
         return
     if data.startswith("onb:"):
         handle_onboarding_callback(conn, cb)
+        return
+    if data.startswith(wellbeing_handlers.PREFIXES):  # stream F: wb: / tone: (tone is picked in onboarding)
+        wellbeing_handlers.handle_callback(conn, cb)
         return
     # Everything below requires a completed profile.
     user_id = cb["from"]["id"]
