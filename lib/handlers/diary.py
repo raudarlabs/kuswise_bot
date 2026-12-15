@@ -61,6 +61,7 @@ from lib.draft_stream import DraftStream
 from lib.formatters import format_meal_card
 from lib.health import addendum_for_profile
 from lib.log import error
+from lib.security import validate_analysis
 from lib.openai_vision import (
     analyze_photo,
     analyze_text,
@@ -550,13 +551,16 @@ def _after_save(conn, user_id: int, profile: dict, analysis: dict) -> None:
         error("upsert_alias_failed", exc=exc, user_id=user_id)
 
 
-def _start_trial_if_eligible(conn, user_id: int) -> None:
-    """Stream D asks for this after the first saved meal (idempotent there)."""
+def _start_trial_if_eligible(conn, chat_id: int, user_id: int, profile: dict) -> None:
+    """Stream D: the 7-day trial starts after the first saved meal
+    (idempotent; no-op unless the ``billing`` flag is on for the user)."""
     try:
         from lib import billing
-        fn = getattr(billing, "start_trial_if_eligible", None)
-        if fn:
-            fn(conn, user_id)
+        end = billing.start_trial_if_eligible(conn, user_id)
+        if end:
+            from lib.handlers.payments import _date
+            send_message(chat_id, i18n_mod.t("billing_d.trial_started", locale=i18n_mod.locale_of(profile),
+                                             days=billing.TRIAL_DAYS, date=_date(end, profile)))
     except Exception as exc:
         error("diary_trial_start_failed", exc=exc, user_id=user_id)
 
@@ -608,7 +612,8 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
     locale = i18n_mod.locale_of(profile)
     note = (text if text is not None else message.get("caption") or "").strip()
 
-    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
+    # Stream C: photos have their own bucket once billing is on (lib/quotas.py).
+    if not _enforce_quota(conn, chat_id, user_id, "meal_photo" if file_id else "meal_analysis"):
         return None
 
     draft = DraftStream(chat_id)
@@ -632,6 +637,13 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
         draft.finish(_t("errors.photo_analysis_failed" if file_id else "errors.text_analysis_failed", locale))
         return None
 
+    # Stream C (FIX_PLAN 2.14): refuse NaN / Infinity / absurd numbers.
+    checked = validate_analysis(analysis)
+    if checked is None:
+        error("analysis_rejected", user_id=user_id)
+        draft.finish(_t("security_c.analysis_invalid", locale))
+        return None
+    analysis = checked
     if not diary.is_food(analysis):
         draft.finish(_t("diary_e.not_food", locale))
         return None
@@ -663,7 +675,7 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
     _remember_card(conn, meal_id, user_id, resp)
 
     if prev is None:
-        _start_trial_if_eligible(conn, user_id)
+        _start_trial_if_eligible(conn, chat_id, user_id, profile)
     if prefs.get("stage") == "new" and not prefs.get("purpose"):
         send_purpose_question(conn, chat_id, user_id, locale)
     return meal_id
@@ -710,6 +722,12 @@ def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
         error("diary_fix_failed", exc=exc, user_id=user_id)
         draft.finish(_t("errors.text_analysis_failed", locale))
         return True
+    checked = validate_analysis(analysis)
+    if checked is None:
+        error("analysis_rejected", user_id=user_id)
+        draft.finish(_t("security_c.analysis_invalid", locale))
+        return True
+    analysis = checked
     if not diary.is_food(analysis):
         draft.finish(_t("diary_e.fix_not_understood", locale))
         return True

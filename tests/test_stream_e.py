@@ -941,3 +941,80 @@ def test_process_update_routes_a_new_users_photo_straight_to_logging(monkeypatch
     wh.process_update({"update_id": 1, "message": _msg(photo=True)})
     assert adopted and logged == [{"file_id": "big"}]
     assert not refused
+
+
+# ---------- wave 1 (release-2-0): trial, validation, quotas, menu ----------
+
+def test_first_saved_meal_starts_the_trial_once(env, monkeypatch):
+    from lib import billing
+    from lib.handlers import payments
+    calls = []
+    end = datetime(2027, 1, 17, tzinfo=timezone.utc)
+    monkeypatch.setattr(billing, "start_trial_if_eligible",
+                        lambda conn, uid: calls.append(uid) or end)
+    monkeypatch.setattr(payments, "_date", lambda dt, profile: "17.01")
+    env["prefs"]["purpose"] = "diary"
+    dh.log_meal(None, _msg(text="omelette"), env["profile"], text="omelette")
+    assert calls == [UID]
+    trial = i18n.t("billing_d.trial_started", locale="uk", days=billing.TRIAL_DAYS, date="17.01")
+    assert trial in env["bot"].texts()
+    dh.log_meal(None, _msg(text="coffee"), env["profile"], text="coffee")
+    assert calls == [UID]                      # not the first meal any more
+
+
+def test_trial_failure_never_breaks_logging(env, monkeypatch):
+    from lib import billing
+
+    def boom(conn, uid):
+        raise RuntimeError("billing down")
+    monkeypatch.setattr(billing, "start_trial_if_eligible", boom)
+    env["prefs"]["purpose"] = "diary"
+    assert dh.log_meal(None, _msg(text="omelette"), env["profile"], text="omelette") in env["meals"]
+
+
+def test_implausible_analysis_is_rejected_not_saved(env):
+    env["analysis"] = {"dish_name": "Soup", "ingredients": [],
+                       "nutrition": {"calories": float("nan"), "protein_g": 1}}
+    assert dh.log_meal(None, _msg(text="soup"), env["profile"], text="soup") is None
+    assert not env["saved"]
+    assert env["bot"].texts()[-1] == i18n.t("security_c.analysis_invalid", locale="uk")
+
+
+def test_photo_and_text_use_their_own_quota_buckets(env, monkeypatch):
+    import lib.handlers.common as common
+    kinds = []
+    monkeypatch.setattr(common, "_enforce_quota", lambda c, ch, u, kind: kinds.append(kind) or True)
+    env["prefs"]["purpose"] = "diary"
+    dh.log_meal(None, _msg(photo=True), env["profile"], file_id="big")
+    dh.log_meal(None, _msg(text="tea"), env["profile"], text="tea")
+    assert kinds == ["meal_photo", "meal_analysis"]
+
+
+def test_v2_menu_has_premium_and_hides_paysupport():
+    from lib import bot_commands
+    assert "premium" in bot_commands.COMMAND_NAMES_V2
+    assert "paysupport" not in bot_commands.COMMAND_NAMES_V2
+    assert "paysupport" not in bot_commands.COMMAND_NAMES
+
+
+def test_diary_code_never_deletes_by_age():
+    """Owner decision (release 2.0): the diary is kept forever; only the user
+    deletes a meal (meal:del). No DELETE / retention SQL in stream E code."""
+    root = os.path.join(os.path.dirname(__file__), "..")
+    for rel in ("lib/diary.py", "lib/handlers/diary.py", "lib/draft_stream.py"):
+        src = open(os.path.join(root, rel), encoding="utf-8").read()
+        assert not re.search(r"\bDELETE\s+FROM\b", src, re.I), rel
+
+
+def test_meal_analysis_asks_for_json_mode(monkeypatch):
+    from lib import openai_vision
+    seen = []
+
+    def fake(**kw):
+        seen.append(kw.get("response_format"))
+        return json.dumps(ANALYSIS)
+    monkeypatch.setattr(openai_vision, "chat_completion", fake)
+    openai_vision.analyze_text("tea")
+    openai_vision.analyze_photo(b"jpeg")
+    assert seen == [openai_vision.MEAL_RESPONSE_FORMAT] * 2
+    assert openai_vision.MEAL_RESPONSE_FORMAT == {"type": "json_object"}

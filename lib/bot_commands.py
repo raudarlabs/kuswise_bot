@@ -48,8 +48,10 @@ COMMAND_NAMES: tuple[str, ...] = (
 
 # diary_v2 (RELEASE_2_0_PLAN 3.8, path 5.1): 26 commands -> 8. Every
 # legacy command keeps working when typed; it is just not in the menu.
-# History, streak and goals move to the dashboard. /report (stream I) and
-# /premium (stream D) answer with a short "coming soon" until they land.
+# History, streak and goals move to the dashboard. /premium is stream D's
+# (a "coming soon" stub answers while the ``billing`` flag is off); /report
+# (stream I) is a stub until it lands. /paysupport is a hidden service
+# command: stream D answers it, it is never in the menu.
 COMMAND_NAMES_V2: tuple[str, ...] = (
     "start",
     "today",
