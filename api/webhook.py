@@ -1030,6 +1030,9 @@ def _dispatch_callback(conn, cb: dict) -> None:
     elif data.startswith("mem:"):  # stream H: /memory card, "remember?" buttons
         from lib.handlers.ask import handle_memory_callback
         handle_memory_callback(conn, cb, profile)
+    elif data.startswith(("rep:", "ins:")):  # stream I: reports, insights
+        from lib.handlers.insights import handle_callback as _insights_callback
+        _insights_callback(conn, cb, profile)
     elif data == "noop":
         answer_callback_query(cb["id"])
     else:

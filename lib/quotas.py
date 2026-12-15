@@ -55,6 +55,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "pantry_photo":     10,  # fridge / pantry photo (vision) — FIX_PLAN 2.1
         "share_recap":       5,  # dashboard "share results" PNG — FIX_PLAN 2.5
         "image_route":      60,  # stream K: photo router, one low-detail vision call
+        "insight":           3,  # stream I: AI day / weekly review
     },
     "free": {
         "meal_photo":        3,
@@ -68,6 +69,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "share_recap":       3,
         "barcode":          30,  # no OpenAI call, flood protection only
         "image_route":      60,  # stream K: photo router (cheap; flood protection)
+        "insight":           0,  # stream I: AI reviews are Premium
     },
     "premium": {
         "meal_photo":       40,
@@ -81,6 +83,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "share_recap":      10,
         "barcode":          60,
         "image_route":     100,  # stream K: photo router
+        "insight":           3,  # stream I: AI day / weekly review
     },
 }
 

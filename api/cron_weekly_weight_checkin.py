@@ -126,6 +126,13 @@ def run_weekly_checkin() -> dict:
                         c["recaps_sent"] += 1
                 except Exception as recap_exc:
                     error("weekly_recap_failed", exc=recap_exc, user_id=user_id)
+                # stream I: weekly review text + next week's goal (N10);
+                # no-op while the `insights` flag is off for the user.
+                try:
+                    if recap_mod.send_weekly_review(conn, user_id, end_date=u.get("local_date")):
+                        c["reviews_sent"] = c.get("reviews_sent", 0) + 1
+                except Exception as review_exc:
+                    error("weekly_review_failed", exc=review_exc, user_id=user_id)
                 time.sleep(SEND_DELAY_S)
             except Exception as e:
                 c["errors"].append({"user_id": user_id, "error": str(e)})
