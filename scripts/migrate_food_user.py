@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""One-shot: migrate user 100000022's data from the legacy `food` bot to KusWise.
+"""One-shot: migrate one user's data from the legacy `food` bot to KusWise.
 
 What gets moved:
 - Meals: every row from Food's `meals` table for the user, copied into
   KusWise's `meals` with ``photo_file_id`` stripped to NULL (Telegram
   file_ids are bot-bound and won't resolve in KusWise).
-- Health profile: writes ``user_health_profile.allergens`` (8 canonical IDs),
-  ``conditions`` (``["crohns"]``), and ``notes`` (audit trail of the original
-  natural-language list from Food's hardcoded ``USER_PROFILE``).
+- Health profile (only if ``--allergens`` / ``--conditions`` / ``--notes``
+  are given): writes ``user_health_profile`` with canonical IDs from
+  ``lib/health.py``. The user's health values are passed on the command
+  line, never kept in this file (FIX_PLAN 3.6), and need the user's health
+  consent under 2.0 (``lib/privacy.py``).
 - ``daily_logs``: NOT copied directly. Recomputed via ``recalc_daily_log()``
   per affected date so totals reflect any prior KusWise activity correctly.
 
@@ -22,7 +24,8 @@ calories)``. Health profile is UPSERT — re-runs overwrite the same values.
 
 Usage::
 
-    .venv/bin/python scripts/migrate_food_user.py [--dry-run] [--user-id 100000022]
+    .venv/bin/python scripts/migrate_food_user.py --user-id <id> [--dry-run] \
+        [--allergens gluten,egg] [--conditions crohns] [--notes "..."]
 
 Env::
 
@@ -56,31 +59,8 @@ except ImportError:  # pragma: no cover — dev-only dependency
 from lib.database import get_conn
 
 
-# ---- Migration constants ----------------------------------------------------
-
-# Crohn's disease — canonical KusWise condition ID (lib/health.py:24).
-CONDITIONS_TO_SET: list[str] = ["crohns"]
-
-# Mapping from Food's USER_PROFILE.allergies_and_intolerances
-# natural-language items → canonical allergen IDs from lib/health.py.
-# The four ``tomato/emmental/rye/rapeseed`` IDs were added in Phase A
-# of this migration; the rest already existed in the EFSA-14 list.
-ALLERGENS_TO_SET: list[str] = [
-    "gluten",     # "gluten"
-    "egg",        # "eggs"
-    "mustard",    # "mustard"
-    "tree_nut",   # "cashews" + "pistachios"
-    "tomato",     # "tomatoes"
-    "emmental",   # "emmental cheese" (kept specific, not collapsed to dairy)
-    "rye",        # "rye" (kept specific, not collapsed to gluten)
-    "rapeseed",   # "rapeseed (canola oil)"
-]
-
-NOTES_AUDIT = (
-    "Migrated from Food bot 2026-04-28. Original list: tomatoes, gluten, "
-    "eggs, mustard, emmental cheese, rye, rapeseed (canola oil), cashews, "
-    "pistachios."
-)
+def _csv(raw: str) -> list[str]:
+    return [x.strip() for x in (raw or "").split(",") if x.strip()]
 
 
 def _now_iso() -> str:
@@ -155,7 +135,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Migrate one user's data from Food bot → KusWise.",
     )
-    parser.add_argument("--user-id", type=int, default=100000022)
+    parser.add_argument("--user-id", type=int, required=True)
+    parser.add_argument("--allergens", default="",
+                        help="Comma-separated canonical allergen IDs (lib/health.py).")
+    parser.add_argument("--conditions", default="",
+                        help="Comma-separated canonical condition IDs (lib/health.py).")
+    parser.add_argument("--notes", default="", help="Free-text health notes.")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -220,8 +205,14 @@ def main() -> int:
         print(f"Food source: {len(food_meals)} meal rows for user_id={args.user_id}")
 
         # 3. Health profile — single atomic UPSERT (so partial state can't
-        #    leak if the run is interrupted mid-write).
-        if args.dry_run:
+        #    leak if the run is interrupted mid-write). Skipped unless the
+        #    operator passes the values.
+        ALLERGENS_TO_SET = _csv(args.allergens)
+        CONDITIONS_TO_SET = _csv(args.conditions)
+        NOTES_AUDIT = args.notes or ""
+        if not (ALLERGENS_TO_SET or CONDITIONS_TO_SET or NOTES_AUDIT):
+            print("Health profile: nothing passed, skipped.")
+        elif args.dry_run:
             print(
                 f"[dry-run] would UPSERT user_health_profile: "
                 f"allergens={ALLERGENS_TO_SET} conditions={CONDITIONS_TO_SET} "

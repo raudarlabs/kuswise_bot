@@ -295,6 +295,7 @@ from lib.handlers.meal_flow import (  # noqa: E402,F401
     handle_relog_callback,
     handle_undo_callback,
 )
+from lib.handlers import privacy as privacy_handlers  # noqa: E402  # stream G
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
@@ -543,6 +544,12 @@ def process_update(update: dict) -> None:
                 error("expire_input_state_failed", exc=exc, user_id=user_id)
         text = (message.get("text") or "").strip()
         is_start = text.lower().startswith("/start")
+
+        # stream G: /privacy /terms /delete /export (work mid-onboarding too),
+        # activity stamp for retention, health-consent checks. No-op unless
+        # the privacy_cmds flag is on for this user.
+        if user_id and privacy_handlers.on_message(conn, chat_id, user_id, text, profile):
+            return
 
         if is_start:
             # /start: always (re)introduce + begin onboarding if incomplete
@@ -905,6 +912,13 @@ def handle_callback(conn, cb: dict) -> None:
 
 def _dispatch_callback(conn, cb: dict) -> None:
     data = cb.get("data", "")
+    # stream G: privacy buttons, and the health-consent gate in front of
+    # the /health input buttons (both no-op unless privacy_cmds is on).
+    if data.startswith(privacy_handlers.PREFIX):
+        privacy_handlers.handle_privacy_callback(conn, cb)
+        return
+    if data.startswith("h:set:") and privacy_handlers.health_consent_gate(conn, cb):
+        return
     if data.startswith("onb:"):
         handle_onboarding_callback(conn, cb)
         return

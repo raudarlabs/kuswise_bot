@@ -364,7 +364,7 @@ def _finalize_onboarding(conn, chat_id: int, user_id: int, first_name: str | Non
 
 
 def _notify_admin_new_user(conn, user_id: int, first_name: str | None) -> bool:
-    """Post a freshly-onboarded user's profile to the configured admin channel.
+    """Post a freshly-onboarded user's id and goal to the configured admin channel.
 
     Returns ``True`` when the message was accepted by Telegram, ``False``
     otherwise (no chat id configured, bad chat id format, exception
@@ -386,15 +386,10 @@ def _notify_admin_new_user(conn, user_id: int, first_name: str | None) -> bool:
         return False
     try:
         profile = get_profile(conn, user_id) or {}
-        username = ""
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT username FROM users WHERE user_id = %s", (user_id,))
-                row = cur.fetchone()
-            username = (row[0] if row else "") or ""
-        except Exception:
-            username = ""
-        text = format_new_user_notification(profile, username, first_name)
+        # stream G (FIX_PLAN 3.5): only id + goal go to the channel; name,
+        # @username, weight, height, age, sex stay in the admin panel.
+        from lib.privacy import admin_new_user_text
+        text = admin_new_user_text(profile)
         resp = send_message(chat_id, text)
         if isinstance(resp, dict) and resp.get("ok"):
             return True

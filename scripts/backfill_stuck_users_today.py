@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
 """Three-cohort rescue for users stranded by today's onboarding cleanup.
 
-Action A (13 users at `awaiting_lang_confirm`)
+Action A (users at `awaiting_lang_confirm`)
     → advance to `awaiting_sex`, stamp `lang_confirmed_at`, send the
       new welcome + sex question. Same end state as if they had tapped
       one of the cached lang_confirm buttons.
 
-Action B (12 users at `awaiting_age` / `awaiting_target_weight` /
+Action B (users at `awaiting_age` / `awaiting_target_weight` /
         `awaiting_gym` / `awaiting_weight`)
     → send a "👋 one step away" kicker + re-send the question for
       their current step (with the right keyboard). No state change.
       Stamps `nudge_mid_flow_sent_at` for idempotency.
 
-Action C (1 user at `awaiting_tz_custom`)
+Action C (users at `awaiting_tz_custom`)
     → stranded mid-tz-step when we removed that step today.
       Stamp `tz='Europe/Kyiv'`, advance to `done`, water-target
       upsert, send the "🎉 All set" message, post the admin-channel
       notification (stamping `admin_notified_at` on success).
 
-Hardcoded user_id lists per cohort. Idempotent — re-runs become
+User ids per cohort are passed on the command line. Idempotent — re-runs become
 no-ops because each user's step / stamp value changes after the
 first successful pass.
 
 Usage::
 
-    .venv/bin/python scripts/backfill_stuck_users_today.py
-    .venv/bin/python scripts/backfill_stuck_users_today.py --dry-run
+    .venv/bin/python scripts/backfill_stuck_users_today.py --action-a 1,2 --action-b 3 --action-c 4
+    .venv/bin/python scripts/backfill_stuck_users_today.py --action-a 1,2 --dry-run
 
 Reads `TELEGRAM_BOT_TOKEN`, `ADMIN_NOTIFY_CHAT_ID`, `DATABASE_URL`
 from env / `.env`.
@@ -59,7 +59,7 @@ from lib.database import (
     update_profile,
     upsert_water_target_from_profile,
 )
-from lib.formatters import format_new_user_notification
+from lib.privacy import admin_new_user_text
 from lib.telegram_helpers import (
     gym_keyboard,
     main_menu_keyboard,
@@ -68,48 +68,17 @@ from lib.telegram_helpers import (
 )
 
 
-# ---------- Cohort lists (hardcoded, audited from 2026-05-27 18:00 UTC) ----------
+# ---------- Cohorts ----------
+# User ids per action come from the command line (--action-a/-b/-c). Real
+# ids and names are never kept in this file (FIX_PLAN 3.6); the 2026-05-27
+# cohorts this script was written for are closed.
 
-_ACTION_A_LANG_CONFIRM = [
-    100000003,  # Zeyn      en  site_blog_best-telegram-diet-bot
-    100000008,   # user_phone_redacted uk
-    100000004,  # Valeri    uk
-    100000030,   # 𝒜𝓃𝒶𝓈𝓉𝒶𝓈𝒾𝒶 uk
-    100000021,   # Богдан    uk
-    100000032,   # Настя     uk
-    100000023,   # Olga      uk
-    100000015,   # Victoria  uk
-    100000027,   # A         uk
-    100000007,   # Vitalina  en
-    100000025,   # Iryna     uk  site_banner_home_uk
-    100000013,   # Анна      uk
-    100000033,   # Elena     uk  site_banner_home_uk
-]
 
-_ACTION_B_MID_FLOW = [
-    # awaiting_age (8)
-    100000028,   # Aron
-    100000031,    # Denys
-    100000010,    # Sergii
-    100000009,    # Mykhailo
-    100000005,   # Yura
-    100000026,    # Анастасия
-    100000006,   # Оля Шевченко-Зарудняя
-    100000024,   # Maryna | Head of QC
-    # awaiting_target_weight (2)
-    100000012,    # Julia
-    100000017,   # Margo
-    # awaiting_gym (1)
-    100000014,    # Діана
-    # awaiting_weight (1)
-    100000011,    # Mariia
-]
+def _parse_ids(raw: str) -> list[int]:
+    return [int(x) for x in (raw or "").replace(" ", "").split(",") if x]
 
-_ACTION_C_TZ_CUSTOM = [
-    100000018,    # Алена
-]
 
-# Inter-send delay. 26 messages total — well under Telegram's 30 msg/s
+# Inter-send delay. Well under Telegram's 30 msg/s
 # global cap. Matches the morning cron's pacing.
 _SEND_DELAY_S = 0.04
 
@@ -260,20 +229,19 @@ def _process_action_c(conn, uid: int, dry_run: bool) -> str:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT COALESCE(first_name, ''), COALESCE(username, '') "
+                "SELECT COALESCE(first_name, '') "
                 "FROM users WHERE user_id = %s", (uid,))
             row = cur.fetchone()
         first_name_row = (row[0] if row else "") or ""
-        username = (row[1] if row else "") or ""
     except Exception:
-        username = ""
+        first_name_row = ""
     cal = int(profile.get("daily_calorie_target") or
               profile.get("recommended_calorie_target") or 2000)
     weight = profile.get("weight_kg")
 
     if dry_run:
         return (f"DRY uid={uid:>10} C ({lang}) would finalize "
-                f"@ {cal} kcal, tz=Europe/Kyiv, name={first_name_row!r}")
+                f"@ {cal} kcal, tz=Europe/Kyiv")
 
     # Step 1: stamp the finalised state.
     update_profile(
@@ -310,12 +278,7 @@ def _process_action_c(conn, uid: int, dry_run: bool) -> str:
     if ADMIN_NOTIFY_CHAT_ID:
         try:
             admin_chat = int(ADMIN_NOTIFY_CHAT_ID)
-            admin_text = format_new_user_notification(
-                {**profile, "tz": "Europe/Kyiv",
-                 "daily_calorie_target": cal,
-                 "onboarding_step": "done"},
-                username, first_name_row,
-            )
+            admin_text = admin_new_user_text(profile)
             resp = send_message(admin_chat, admin_text)
             if isinstance(resp, dict) and resp.get("ok"):
                 admin_sent = True
@@ -337,7 +300,12 @@ def main() -> None:
         help="Print what would happen for each user without writing "
              "to the DB or calling Telegram.",
     )
+    parser.add_argument("--action-a", default="", help="Comma-separated ids for action A.")
+    parser.add_argument("--action-b", default="", help="Comma-separated ids for action B.")
+    parser.add_argument("--action-c", default="", help="Comma-separated ids for action C.")
     args = parser.parse_args()
+    ids_a, ids_b, ids_c = (_parse_ids(args.action_a), _parse_ids(args.action_b),
+                           _parse_ids(args.action_c))
 
     conn = get_conn()
     a_done = b_done = c_done = 0
@@ -348,7 +316,7 @@ def main() -> None:
         init_db(conn)
 
         print("=== Action A: lang_confirm rescue ===")
-        for uid in _ACTION_A_LANG_CONFIRM:
+        for uid in ids_a:
             outcome = _process_action_a(conn, uid, dry_run=args.dry_run)
             print(outcome, flush=True)
             if outcome.startswith("✓"):
@@ -356,7 +324,7 @@ def main() -> None:
             time.sleep(_SEND_DELAY_S)
 
         print("\n=== Action B: mid-flow kicker ===")
-        for uid in _ACTION_B_MID_FLOW:
+        for uid in ids_b:
             outcome = _process_action_b(conn, uid, dry_run=args.dry_run)
             print(outcome, flush=True)
             if outcome.startswith("✓"):
@@ -364,14 +332,15 @@ def main() -> None:
             time.sleep(_SEND_DELAY_S)
 
         print("\n=== Action C: finalize awaiting_tz_custom ===")
-        for uid in _ACTION_C_TZ_CUSTOM:
+        for uid in ids_c:
             outcome = _process_action_c(conn, uid, dry_run=args.dry_run)
             print(outcome, flush=True)
             if outcome.startswith("✓"):
                 c_done += 1
             time.sleep(_SEND_DELAY_S)
 
-        print(f"\nDone. A={a_done}/13, B={b_done}/12, C={c_done}/1.")
+        print(f"\nDone. A={a_done}/{len(ids_a)}, B={b_done}/{len(ids_b)}, "
+              f"C={c_done}/{len(ids_c)}.")
     finally:
         try:
             conn.close()
