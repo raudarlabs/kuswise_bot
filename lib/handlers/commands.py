@@ -252,6 +252,13 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         )
         return
 
+    # stream D: /premium, /paysupport (lib/handlers/payments.py); False while
+    # the `billing` flag is off, so the command stays "unknown".
+    if cmd in ("/premium", "/paysupport"):
+        from lib.handlers import payments as _payments
+        if _payments.handle_command(conn, message, cmd, profile):
+            return
+
     if cmd == "/help":
         send_message(chat_id, help_message(i18n_mod.locale_of(profile)), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return

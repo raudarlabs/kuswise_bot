@@ -106,6 +106,8 @@ USER_TABLES: dict[str, str] = {
     "user_consents": "user_id",
     "user_activity": "user_id",
     "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
+    "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
+    "billing_support": "user_id",     # stream D: /paysupport requests
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
@@ -126,7 +128,13 @@ HEALTH_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
 # Kept after /delete: (user column, why). Exported, never deleted here.
 # Stream D adds its payment tables, e.g.
 #   RETAINED_TABLES["star_payments"] = ("user_id", "accounting, refunds")
-RETAINED_TABLES: dict[str, tuple[str, str]] = {}
+RETAINED_TABLES: dict[str, tuple[str, str]] = {
+    # stream D (Telegram Stars), kept PAYMENTS_RETENTION_YEARS for accounting
+    "billing_payments": ("user_id", "accounting and refunds"),
+    "billing_subscriptions": ("user_id", "accounting; renewals are billed by Telegram"),
+    "billing_grants": ("user_id", "trial / gift is granted once per user"),
+    "billing_terms": ("user_id", "proof the terms were accepted before paying"),
+}
 
 # The account root. Deleted last.
 ROOT_TABLE = ("users", "user_id")
