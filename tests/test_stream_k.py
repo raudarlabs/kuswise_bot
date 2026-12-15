@@ -915,3 +915,28 @@ def test_photo_without_size_is_refused_before_quota(barcode_env, sent):
     barcode_flow.handle_barcode_photo(_Conn(), msg, PROFILE)
     assert barcode_env["quota"] == [] and barcode_env["reads"] == 0
     assert sent["messages"][-1]["text"] == i18n.t("errors.photo_too_large", locale="uk")
+
+
+def test_menu_photo_through_router_reaches_real_menu_handler(monkeypatch, flag_on):
+    """/menu without the command: a menu photo is routed to the existing
+    F-9 OCR handler, which shows one "log" button per dish."""
+    from lib.handlers import menu as menu_mod
+    out, quota = [], []
+    monkeypatch.setattr("lib.quotas.consume", lambda conn, uid, action: _quota(True))
+    monkeypatch.setattr("lib.telegram_helpers.get_file_bytes", lambda fid: b"thumb")
+    monkeypatch.setattr(image_router, "classify_image",
+                        lambda image, caption="": {"kind": "menu", "confidence": 0.95,
+                                                   "barcode": None, "service": None})
+    monkeypatch.setattr(menu_mod, "_enforce_quota", lambda c, ch, u, a: quota.append(a) or True)
+    monkeypatch.setattr(menu_mod, "get_file_bytes", lambda fid: b"full")
+    monkeypatch.setattr(menu_mod, "set_awaiting_input", lambda c, u, s: None)
+    monkeypatch.setattr(menu_mod, "analyze_menu", lambda imgs, language: (
+        [{"name": "Борщ", "calories": 320, "protein_g": 12, "carbs_g": 30, "fat_g": 15,
+          "confidence": 0.8}], "{}"))
+    monkeypatch.setattr(menu_mod, "save_menu_ocr_result", lambda c, u, d: None)
+    monkeypatch.setattr(menu_mod, "send_message",
+                        lambda chat_id, text, reply_markup=None: out.append((text, reply_markup)))
+    assert image_router.route_photo(_ctx()) is True
+    assert quota == ["menu_ocr"]
+    text, kb = out[-1]
+    assert "Борщ" in text and kb["inline_keyboard"][0][0]["callback_data"] == "menu:log:0"
