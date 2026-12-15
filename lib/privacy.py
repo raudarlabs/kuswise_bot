@@ -108,12 +108,15 @@ USER_TABLES: dict[str, str] = {
     "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
     "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
     "billing_support": "user_id",     # stream D: /paysupport requests
+    "wellbeing_asks": "user_id",      # stream F: delayed wellbeing questions sent
+    "wellbeing_prefs": "user_id",     # stream F: question delay / off, assistant tone
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
 # health consent. Stream F adds its wellbeing tables here.
 HEALTH_TABLES: dict[str, str] = {
     "user_health_profile": "user_id",
+    "wellbeing_logs": "user_id",      # stream F: wellbeing marks (N3)
 }
 
 # Columns of otherwise-kept tables that are derived from health data and

@@ -1,0 +1,29 @@
+{
+  "_doc": "Stream F (lib/wellbeing.py, lib/tone.py). Python regular expressions, matched case-insensitively against the lower-cased text. Kept out of .py files so the i18n gate does not need a marker per line. symptoms: free-text classification (first match wins, in this order). markers: words that make a message a wellbeing note even when no symptom matched. red_flags: danger signs (RELEASE_2_0_PLAN.md section 7, legal/uk/disclaimer_wellbeing.md) -> wellbeing.red_flag, no food advice. red_flag_food: food names that contain a red-flag word and must not trigger it. guilt: words of guilt/punishment about food (section 7) -> soften, offer no-numbers mode. treats: sweets for the direct-tone question.",
+  "symptoms": {
+    "heartburn": ["печі[яїюєй]", "изжог", "heartburn", "reflux", "рефлюкс", "відрижк", "отрыжк", "\\bburp"],
+    "bloat": ["здут", "здуло", "вздут", "пучит", "пучить", "\\bгази\\b", "газів", "метеоризм", "bloat", "gassy"],
+    "nausea": ["нудит", "нудот", "нудить", "тошн", "nause", "feel sick", "queasy"],
+    "stool": ["пронос", "діаре", "диаре", "запор", "закреп", "розлад шлунк", "diarrh", "constipat", "loose stool"],
+    "pain": ["болить", "болит", "\\bбіль(?!ш)", "\\bболь(?!ш)", "спазм", "колик", "\\bрізь", "\\bрезь", "cramp", "\\bpain(?! au)", "\\bache", "stomachache", "hurts"],
+    "heavy": ["важк[іо]ст", "важко в шлунку", "важко в животі", "тяжест", "тяжело в желуд", "heaviness", "feel(ing)? heavy", "переїв", "переел", "overate", "too full"],
+    "tired": ["\\bвтом", "сонлив", "нема сил", "немає сил", "без сил", "мало енергії", "устал", "сонлив", "tired", "sleepy", "no energy", "low energy", "fatigue"],
+    "ok": ["все добре", "все ок", "усе добре", "почуваю(ся|сь) (добре|чудово|нормально)", "все хорошо", "хорошо себя чувств", "feel (fine|good|great|ok)", "feeling (fine|good|great|ok)"]
+  },
+  "markers": ["почуваю", "самопочут", "самочувств", "чувствую себя", "почуття після", "живіт", "живот", "шлун[ок]", "желуд", "stomach", "tummy", "belly", "feel (bad|unwell|awful|terrible|sick)", "feeling (bad|unwell|awful|terrible|sick)"],
+  "red_flags": [
+    "\\bкров(?![’'ʼ]?ян|ат)", "\\bкрови\\b", "кровотеч", "\\bblood", "bleed",
+    "чорн\\w* кал", "черн\\w* кал", "black stool", "tarry stool",
+    "\\bблюв", "\\bблюю", "вирвало", "вырвало", "\\bрвот", "\\bрвет", "vomit", "throwing up", "threw up",
+    "непритом", "знепритом", "втрат\\w* свідом", "потерял\\w* сознан", "обморок", "\\bfaint", "passed out", "lost consciousness",
+    "задиха", "задыха", "важко дихати", "тяжело дышать", "не можу дихати", "не могу дышать", "утруднен\\w* дихан", "can[’']?t breathe", "short(ness)? of breath", "trouble breathing", "difficulty breathing",
+    "набр[яе]к", "\\bотек", "\\bотёк", "опух\\w* (губ|язик|язык|горл|обличч|лиц)", "анафілак", "анафилак", "anaphyla", "swollen (lips|tongue|throat|face)", "swelling",
+    "висип\\w* по всьому", "сыпь по всему", "hives all over", "rash all over",
+    "сильн\\w* бол", "сильн\\w* біль", "сильно болить", "сильно болит", "дуже болить", "очень болит", "нестерпн", "невыносим", "гостр\\w* біль", "остр\\w* боль", "severe pain", "unbearable", "excruciating",
+    "(біль|болить)[^.!?]{0,30}не (минає|проходить)", "(боль|болит)[^.!?]{0,30}не проход",
+    "болить (вже |уже )?(кілька|декілька|два|три|\\d+) д", "болит (уже )?(несколько|два|три|\\d+) д", "pain for (days|\\d+ days)"
+  ],
+  "red_flag_food": ["кров[’'ʼ]?ян", "blood orange", "blood sausage", "black pudding"],
+  "guilt": ["зірвал", "\\bзрив", "соромно", "\\bвинна\\b", "\\bвинен\\b", "покара", "ненавиджу себе", "\\bсрыв", "сорвал", "стыдно", "виновата", "\\bвиноват\\b", "наказать", "ненавижу себя", "guilty", "ashamed", "punish", "hate myself", "\\bbinge"],
+  "treats": ["\\bторт", "тістеч", "пирожн", "цукерк", "шоколад", "морозив", "печиво", "пончик", "донат", "чізкейк", "десерт", "\\bcake", "pastry", "candy", "chocolate", "ice cream", "cookie", "donut", "doughnut", "dessert", "cheesecake"]
+}
