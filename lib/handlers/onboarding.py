@@ -195,6 +195,7 @@ from lib.health import (
 )
 from lib import i18n as i18n_mod
 from lib.bot_commands import build_commands
+from lib.handlers import diary as diary_handlers
 from lib.handlers.common import (  # noqa: F401
     _VALID_GOALS,
     _VALID_GYM_FREQ,
@@ -215,6 +216,10 @@ def handle_start(
     profile: dict | None,
     language_code: str | None = None,
 ) -> None:
+    # diary_v2 (3.1, N1): no questionnaire before the first meal.
+    if diary_handlers.enabled(user_id):
+        diary_handlers.start(conn, chat_id, user_id, first_name, profile, language_code)
+        return
     try:
         set_chat_menu_button(chat_id=chat_id, locale=i18n_mod.locale_of(profile))
     except Exception as e:
@@ -533,6 +538,14 @@ def handle_onboarding_callback(conn, cb: dict) -> None:
     first_name = cb["from"].get("first_name")
     message = cb.get("message", {})
     chat_id = message.get("chat", {}).get("id", user_id)
+
+    # diary_v2: purpose and the questions that follow it (N1).
+    # "Start over" from /profile asks the purpose again instead of the
+    # old six questions.
+    if data.startswith(diary_handlers.ONB_PREFIX) or (
+            data == "onb:restart" and diary_handlers.enabled(user_id)):
+        diary_handlers.handle_onb_callback(conn, cb)
+        return
 
     profile = ensure_profile_row(conn, user_id)
     step = profile.get("onboarding_step") or "awaiting_age"

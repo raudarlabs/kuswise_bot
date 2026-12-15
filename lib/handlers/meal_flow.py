@@ -214,6 +214,8 @@ from lib.handlers.plan import (  # noqa: F401
     handle_fridge_input,
     handle_plan_pantry_input,
 )
+from lib import diary as diary_mod
+from lib.handlers import diary as diary_handlers
 
 
 
@@ -230,6 +232,18 @@ def handle_photo(conn, message: dict) -> None:
     if file_size > MAX_PHOTO_BYTES:
         send_message(chat_id, _t("errors.photo_too_large", profile))
         return
+    # Photo router (stream K, hook ``photo.route``): barcode, delivery
+    # screenshot, menu… are answered there. Context: see
+    # lib.handlers.diary.route_photo.
+    if diary_handlers.route_photo(conn, message, profile, file_id):
+        return
+    if diary_mod.enabled(user_id):
+        # diary_v2 (3.2): analyse at once, save, show the card. A photo
+        # abandons a pending "✏️ fix" — it is a new meal.
+        if (profile or {}).get("awaiting_input_type") == diary_mod.FIX_STATE:
+            set_awaiting_input(conn, user_id, None)
+        diary_handlers.log_meal(conn, message, profile, file_id=file_id)
+        return
     save_pending_photo(conn, user_id, file_id)
     send_message(chat_id, _t("prompts.photo_meal_type", profile), reply_markup=meal_type_keyboard(locale=i18n_mod.locale_of(profile)))
 
@@ -238,6 +252,9 @@ def handle_text_entry(conn, message: dict, text: str) -> None:
     chat_id = message["chat"]["id"]
     user_id = message["from"]["id"]
     profile = get_profile(conn, user_id)
+    if diary_mod.enabled(user_id):
+        diary_handlers.log_meal(conn, message, profile, text=text)
+        return
     save_pending_text(conn, user_id, text)
     send_message(chat_id, _t("prompts.text_meal_type", profile), reply_markup=meal_type_keyboard(locale=i18n_mod.locale_of(profile)))
 
@@ -304,6 +321,11 @@ def handle_voice(conn, message: dict) -> None:
         handle_manual_text_input(conn, message, transcript, pending, fresh_profile)
         return
 
+    # diary_v2: "✏️ fix" input, a voice reply to a meal card, or a spoken
+    # correction ("there were 2 eggs, not 3") of the last meal (N2).
+    if diary_handlers.on_text(conn, message, transcript, fresh_profile):
+        return
+
     # F-11 / F-10 extension: a voice message during fridge / plan pantry
     # input is treated as the typed pantry list — same length cap, same
     # downstream handler.
@@ -362,6 +384,10 @@ def handle_voice(conn, message: dict) -> None:
     # next typed message. (Scar 5.10.)
     if user_id and (fresh_profile or {}).get("awaiting_input_type") in _TEXT_INPUT_STATES:
         set_awaiting_input(conn, user_id, None)
+
+    if diary_mod.enabled(user_id):
+        diary_handlers.log_meal(conn, message, fresh_profile, text=transcript)
+        return
 
     # Otherwise reuse the existing text-entry flow: saves as pending and asks meal type.
     save_pending_text(conn, user_id, transcript)

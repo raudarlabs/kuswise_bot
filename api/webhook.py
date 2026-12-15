@@ -296,6 +296,7 @@ from lib.handlers.meal_flow import (  # noqa: E402,F401
     handle_undo_callback,
 )
 from lib.handlers import privacy as privacy_handlers  # noqa: E402  # stream G
+from lib.handlers import diary as diary_handlers  # noqa: E402  # stream E
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
@@ -559,6 +560,12 @@ def process_update(update: dict) -> None:
             )
             return
 
+        # stream E: diary_v2 — a new user's food is logged before any
+        # question (value first, N1); the profile is completed with defaults.
+        if user_id and not profile_is_complete(profile) and diary_handlers.adopt_new_user(
+                conn, chat_id, user_id, message, profile):
+            profile = get_profile(conn, user_id)
+
         # If onboarding not complete, route every message through onboarding handler.
         if user_id and not profile_is_complete(profile):
             # Allow /help without a profile
@@ -655,6 +662,11 @@ def process_update(update: dict) -> None:
             if mapped:
                 handle_command(conn, message, mapped, first_name, profile)
                 return
+
+        # stream E: diary_v2 — purpose questions, "✏️ fix", a reply to a
+        # meal card, "there were 2 eggs" (N1, N2). No-op when the flag is off.
+        if user_id and diary_handlers.on_text(conn, message, text, profile):
+            return
 
         # F4: meal-edit / manual-correction takes priority over every
         # awaiting_input_type branch below, mirroring the order
@@ -937,7 +949,9 @@ def _dispatch_callback(conn, cb: dict) -> None:
         answer_callback_query(cb["id"], _t("core_a.preview_outdated", profile))
         return
 
-    if data.startswith("meal_type:"):
+    if data.startswith(diary_handlers.MEAL_PREFIX):  # stream E: meal card buttons
+        diary_handlers.handle_meal_callback(conn, cb, profile)
+    elif data.startswith("meal_type:"):
         handle_meal_type_callback(conn, cb, profile)
     elif data.startswith("mod:"):
         handle_moderation_callback(conn, cb, profile)

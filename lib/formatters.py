@@ -319,6 +319,88 @@ def format_meal_logged(
     return "\n".join(lines)
 
 
+# --- Stream E (diary_v2): the one-step meal card ---
+
+MEAL_CARD_MAX_INGREDIENTS = 6
+
+
+def format_meal_card(
+    meal_type: str,
+    analysis: dict,
+    *,
+    locale: str = "en",
+    eaten_local: datetime | None = None,
+    day_calories: float | None = None,
+    day_target: int | None = None,
+    health_profile: dict | None = None,
+    tip_key: str | None = None,
+    extra_lines: list[str] | None = None,
+) -> str:
+    """The saved-meal card of the diary_v2 flow (RELEASE_2_0_PLAN 3.2).
+
+    The meal is already in the diary when this is shown, so there is no
+    "confirm?" line. ``day_target`` is None for users whose purpose is not
+    about weight: they see the day total without a target. ``tip_key`` is
+    the optional "one thing worth adding" line (N23); ``extra_lines`` are
+    the ``meal_card.footer`` hook lines (stream F), already plain text.
+    """
+    from lib.i18n import t
+    dish = _esc(analysis.get("dish_name") or analysis.get("description") or t("meal.default_name", locale))
+    mt = (meal_type or "").lower()
+    meal_label = t(f"meal_type.{mt}", locale) if mt in ("breakfast", "lunch", "dinner", "snack") else _esc(meal_type)
+    when = eaten_local.strftime("%H:%M") if eaten_local else ""
+    lines = [t("diary_e.card_header", locale, dish=dish, meal=meal_label, time=when).rstrip(" ,·")]
+
+    ing_lines = _format_ingredients(analysis, locale)
+    if ing_lines:
+        body = ing_lines[2:]  # drop the blank line + "Ingredients:" header
+        extra = len(body) - MEAL_CARD_MAX_INGREDIENTS
+        lines.extend(body[:MEAL_CARD_MAX_INGREDIENTS])
+        if extra > 0:
+            lines.append(t("diary_e.card_more_ingredients", locale, n=extra))
+    lines.append(_format_nutrition_line(analysis.get("nutrition") or {}, locale))
+
+    if health_profile:
+        scoped = dict(analysis)
+        if not (health_profile.get("allergens") or []):
+            scoped["allergen_flags"] = []
+        if "crohns" not in (health_profile.get("conditions") or []):
+            scoped["crohn_flags"] = []
+        lines.extend(_format_warnings(scoped, locale))
+
+    if day_calories is not None:
+        kcal = t("macro.calories_short", locale)
+        if day_target:
+            lines.append(t("diary_e.card_day_target", locale, cal=round(day_calories),
+                           target=day_target, kcal_unit=kcal))
+        else:
+            lines.append(t("diary_e.card_day", locale, cal=round(day_calories), kcal_unit=kcal))
+    if tip_key:
+        lines.append("")
+        lines.append(t(tip_key, locale))
+    for extra_line in extra_lines or []:
+        if extra_line:
+            lines.append(_esc(extra_line))
+    return "\n".join(lines)
+
+
+def format_day_plain(log: dict, locale: str = "en") -> str:
+    """Day totals without a calorie target (diary_v2, purposes that are
+    not about weight)."""
+    from lib.i18n import t
+    return t(
+        "diary_e.day_plain", locale,
+        cal=round(log.get("calories", 0) or 0),
+        kcal_unit=t("macro.calories_short", locale),
+        p=round(log.get("protein", 0) or 0),
+        c=round(log.get("carbs", 0) or 0),
+        f=round(log.get("fat", 0) or 0),
+        fib=round(log.get("fiber", 0) or 0),
+        g=t("macro.gram_short", locale),
+        n=log.get("meal_count", 0) or 0,
+    )
+
+
 # --- Meal management list ---
 
 def format_meals_list(
