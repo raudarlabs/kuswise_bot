@@ -229,7 +229,8 @@ def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -
     # very first reply doesn't get cluttered.
     n = count_chat_messages(conn, user_id, minutes=60)
     footer = ("\n\n" + _t("ask.thread_footer", profile, n=n)) if n >= 4 else ""
-    send_message(chat_id, answer + footer,
+    # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
+    send_message(chat_id, _html.escape(answer or "", quote=False) + footer,
                  reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
 
 
@@ -278,5 +279,6 @@ def handle_ask_photo(conn, message: dict, profile: dict) -> None:
     set_awaiting_input(conn, user_id, "ask_thread")
     n = count_chat_messages(conn, user_id, minutes=60)
     footer = ("\n\n" + _t("ask.thread_footer", profile, n=n)) if n >= 4 else ""
-    send_message(chat_id, answer + footer,
+    # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
+    send_message(chat_id, _html.escape(answer or "", quote=False) + footer,
                  reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))

@@ -1,5 +1,8 @@
 """Postgres (Neon) database layer: connection, schema migration, and CRUD helpers."""
+import functools
+import inspect
 import json
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
@@ -7,10 +10,45 @@ import psycopg
 
 from lib.config import DATABASE_URL, LOCAL_TZ
 
+# FIX_PLAN 1.7 / 1.17: without a connect timeout a cold Neon endpoint can
+# hang the whole function; one short retry absorbs a wake-up blip.
+CONNECT_TIMEOUT_S = 5
+CONNECT_RETRY_DELAY_S = 0.5
+
 
 def get_conn():
-    """Return a fresh psycopg3 connection. Call per invocation (serverless)."""
-    return psycopg.connect(DATABASE_URL, autocommit=False)
+    """Return a fresh psycopg3 connection. Call per invocation (serverless).
+
+    ``connect_timeout`` bounds a hung connect; one retry on
+    ``OperationalError`` covers a Neon cold start or pooler hiccup."""
+    last_exc: Exception | None = None
+    for attempt in (0, 1):
+        try:
+            return psycopg.connect(
+                DATABASE_URL, autocommit=False, connect_timeout=CONNECT_TIMEOUT_S,
+            )
+        except psycopg.OperationalError as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(CONNECT_RETRY_DELAY_S)
+    raise last_exc  # type: ignore[misc]
+
+
+def safe_rollback(conn) -> None:
+    """Roll back the current transaction, swallowing any error.
+
+    FIX_PLAN 1.9: after a failed statement psycopg keeps the transaction
+    in the aborted state and every later statement on the same connection
+    raises InFailedSqlTransaction. Whoever swallows a DB error must roll
+    back, or the "best-effort" failure poisons the rest of the request
+    (and, in a cron loop, every following user)."""
+    rollback = getattr(conn, "rollback", None)
+    if rollback is None:
+        return
+    try:
+        rollback()
+    except Exception:
+        pass
 
 
 def _now_iso() -> str:
@@ -701,20 +739,24 @@ def save_pending_text(conn, user_id: int, text_description: str) -> None:
 
 
 def pop_pending_entry(conn, user_id: int) -> Optional[tuple[Optional[str], Optional[str]]]:
-    """Return (photo_file_id, text_description) then delete all pending for user."""
+    """Return (photo_file_id, text_description) of the newest pending entry
+    and delete all pending entries for the user.
+
+    One ``DELETE … RETURNING`` statement (FIX_PLAN 1.10): two concurrent
+    callers (double tap, redelivered update) can't both get the entry —
+    the second DELETE finds nothing and returns None."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT photo_file_id, text_description FROM pending_photos "
-            "WHERE user_id = %s ORDER BY id DESC LIMIT 1",
+            "DELETE FROM pending_photos WHERE user_id = %s "
+            "RETURNING id, photo_file_id, text_description",
             (user_id,),
         )
-        row = cur.fetchone()
-        if not row:
-            return None
-        file_id, text = row[0], row[1]
-        cur.execute("DELETE FROM pending_photos WHERE user_id = %s", (user_id,))
+        rows = cur.fetchall() or []
     conn.commit()
-    return (file_id, text)
+    if not rows:
+        return None
+    newest = max(rows, key=lambda r: r[0] or 0)
+    return (newest[1], newest[2])
 
 
 def cleanup_stale_pending(conn, minutes: int = 10) -> None:
@@ -788,24 +830,15 @@ def get_pending_analysis(conn, user_id: int) -> Optional[dict]:
     """
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT id, meal_type, analysis_json, photo_file_id, text_description,
-                      raw_response, awaiting_manual, created_at, candidates_json,
-                      replaces_meal_id
-               FROM pending_analyses WHERE user_id = %s ORDER BY id DESC LIMIT 1""",
+            f"SELECT {_PENDING_ANALYSIS_COLUMNS} "
+            "FROM pending_analyses WHERE user_id = %s ORDER BY id DESC LIMIT 1",
             (user_id,),
         )
         row = cur.fetchone()
     if not row:
         return None
-    candidates = []
-    if row[8]:
-        try:
-            candidates = json.loads(row[8]) or []
-        except (TypeError, ValueError):
-            candidates = []
-    try:
-        analysis_value = json.loads(row[2]) if row[2] else {}
-    except (TypeError, ValueError):
+    entry = _pending_row_to_dict(row)
+    if entry is None:
         # Drop the corrupt row in a fresh cursor and surface to Sentry.
         # Returning None puts the user back in a clean state — they can
         # re-send the meal photo / text without admin intervention.
@@ -815,6 +848,29 @@ def get_pending_analysis(conn, user_id: int) -> Optional[dict]:
         with conn.cursor() as cur_drop:
             cur_drop.execute("DELETE FROM pending_analyses WHERE id = %s", (row[0],))
         conn.commit()
+        return None
+    return entry
+
+
+_PENDING_ANALYSIS_COLUMNS = (
+    "id, meal_type, analysis_json, photo_file_id, text_description, "
+    "raw_response, awaiting_manual, created_at, candidates_json, "
+    "replaces_meal_id, preview_message_id"
+)
+
+
+def _pending_row_to_dict(row) -> Optional[dict]:
+    """Row in ``_PENDING_ANALYSIS_COLUMNS`` order → dict; None when
+    ``analysis_json`` is corrupt."""
+    candidates = []
+    if row[8]:
+        try:
+            candidates = json.loads(row[8]) or []
+        except (TypeError, ValueError):
+            candidates = []
+    try:
+        analysis_value = json.loads(row[2]) if row[2] else {}
+    except (TypeError, ValueError):
         return None
     return {
         "id": row[0],
@@ -827,18 +883,43 @@ def get_pending_analysis(conn, user_id: int) -> Optional[dict]:
         "created_at": row[7],
         "candidates": candidates,
         "replaces_meal_id": row[9],
+        "preview_message_id": row[10] if len(row) > 10 else None,
     }
 
 
 def pop_pending_analysis(conn, user_id: int) -> Optional[dict]:
-    """Read + delete the user's pending analysis."""
-    entry = get_pending_analysis(conn, user_id)
-    if entry is None:
-        return None
+    """Delete the user's pending analysis and return it.
+
+    One ``DELETE … RETURNING`` (FIX_PLAN 1.10): when ✅ Accept is tapped
+    twice, or the same update is delivered twice, only one caller gets the
+    row; the other gets None and must not save anything."""
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM pending_analyses WHERE user_id = %s", (user_id,))
+        cur.execute(
+            f"DELETE FROM pending_analyses WHERE user_id = %s "
+            f"RETURNING {_PENDING_ANALYSIS_COLUMNS}",
+            (user_id,),
+        )
+        rows = cur.fetchall() or []
     conn.commit()
+    if not rows:
+        return None
+    newest = max(rows, key=lambda r: r[0] or 0)
+    entry = _pending_row_to_dict(newest)
+    if entry is None:
+        from lib.log import error as _log_error
+        _log_error("pending_analysis_corrupt_json", user_id=user_id, row_id=newest[0])
     return entry
+
+
+def set_pending_preview_message(conn, user_id: int, message_id: int) -> None:
+    """Remember which chat message shows the current preview, so ✅ Accept
+    on an older preview can't save the newer analysis (FIX_PLAN 1.10)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE pending_analyses SET preview_message_id = %s WHERE user_id = %s",
+            (message_id, user_id),
+        )
+    conn.commit()
 
 
 def set_awaiting_manual(conn, user_id: int, meal_type: Optional[str] = None) -> None:
@@ -1448,7 +1529,10 @@ def clone_meal_for_today(conn, meal_id: int, user_id: int, meal_type: str) -> Op
                 json.dumps(src["crohn_warnings"], ensure_ascii=False),
                 src["calories"], src["protein_g"], src["carbs_g"],
                 src["fat_g"], src["fiber_g"], src["sugar_g"],
-                src["photo_file_id"], src["ai_raw_response"],
+                # FIX_PLAN 1.26: the raw model JSON is not copied into a
+                # re-log (it was duplicated on every repeat). Editing the
+                # copy falls back to the column-derived analysis.
+                src["photo_file_id"], None,
                 0, now,
             ),
         )
@@ -1612,14 +1696,161 @@ def get_weight_history(conn, user_id: int, limit: int = 20) -> list[dict]:
 
 
 def set_awaiting_input(conn, user_id: int, input_type: Optional[str]) -> None:
-    """Flag the user as awaiting a specific free-text input. None clears it."""
+    """Flag the user as awaiting a specific free-text input. None clears it.
+
+    Also stamps ``awaiting_input_at`` (migration 102) so a forgotten state
+    expires — see ``expire_input_state_if_stale``."""
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE user_profiles SET awaiting_input_type = %s, updated_at = %s "
+            "UPDATE user_profiles SET awaiting_input_type = %s, "
+            "awaiting_input_at = CASE WHEN %s::text IS NULL THEN NULL ELSE now() END, "
+            "updated_at = %s "
             "WHERE user_id = %s",
-            (input_type, _now_iso(), user_id),
+            (input_type, input_type, _now_iso(), user_id),
         )
     conn.commit()
+
+
+# FIX_PLAN 1.21: how long an input state stays live. After that the next
+# message is handled as if no prompt were pending (a meal text two days
+# after /ask is a meal, not a chat question; a food photo after an
+# abandoned /menu is a meal, not a menu).
+INPUT_STATE_TTL_MIN: dict[str, int] = {
+    "weight": 24 * 60,      # weekly check-in is pushed by a cron, reply may come later
+    "ask_thread": 60,       # same window as the chat history (cleanup_stale_chat)
+}
+DEFAULT_INPUT_STATE_TTL_MIN = 30
+
+
+def input_state_ttl_minutes(state: Optional[str]) -> int:
+    return INPUT_STATE_TTL_MIN.get(state or "", DEFAULT_INPUT_STATE_TTL_MIN)
+
+
+def expire_input_state_if_stale(conn, user_id: int, state: Optional[str]) -> bool:
+    """Clear the user's input state if it is older than its TTL.
+
+    Returns True when the state was cleared. A state without a timestamp
+    (set before migration 102) counts as stale."""
+    if not state:
+        return False
+    minutes = input_state_ttl_minutes(state)
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE user_profiles SET awaiting_input_type = NULL, "
+            "awaiting_input_at = NULL, updated_at = %s "
+            "WHERE user_id = %s AND awaiting_input_type IS NOT NULL "
+            "AND (awaiting_input_at IS NULL "
+            "     OR awaiting_input_at < now() - make_interval(mins => %s)) "
+            "RETURNING user_id",
+            (_now_iso(), user_id, minutes),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return row is not None
+
+
+def expire_stale_input_states(conn) -> int:
+    """Nightly sweep: clear every input state older than the longest TTL
+    of its kind. Returns the number of users cleared."""
+    cleared = 0
+    special = list(INPUT_STATE_TTL_MIN)
+    with conn.cursor() as cur:
+        for state, minutes in INPUT_STATE_TTL_MIN.items():
+            cur.execute(
+                "UPDATE user_profiles SET awaiting_input_type = NULL, awaiting_input_at = NULL "
+                "WHERE awaiting_input_type = %s AND (awaiting_input_at IS NULL "
+                "OR awaiting_input_at < now() - make_interval(mins => %s))",
+                (state, minutes),
+            )
+            cleared += max(cur.rowcount or 0, 0)
+        cur.execute(
+            "UPDATE user_profiles SET awaiting_input_type = NULL, awaiting_input_at = NULL "
+            "WHERE awaiting_input_type IS NOT NULL AND NOT (awaiting_input_type = ANY(%s)) "
+            "AND (awaiting_input_at IS NULL "
+            "     OR awaiting_input_at < now() - make_interval(mins => %s))",
+            (special, DEFAULT_INPUT_STATE_TTL_MIN),
+        )
+        cleared += max(cur.rowcount or 0, 0)
+    conn.commit()
+    return cleared
+
+
+# ---------- Update idempotency (FIX_PLAN 1.10) ----------
+
+def claim_update(conn, update_id) -> bool:
+    """Record ``update_id`` as processed. False when it was already there:
+    Telegram redelivered the update and it must not run twice (second
+    meal analysis, second water add, second quota charge)."""
+    if update_id is None:
+        return True
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO processed_updates (update_id) VALUES (%s) "
+            "ON CONFLICT (update_id) DO NOTHING RETURNING update_id",
+            (int(update_id),),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return row is not None
+
+
+# ---------- Service-table retention (FIX_PLAN 1.26) ----------
+
+# Days to keep. Service tables only; user food/weight history is not
+# touched here (retention of personal data is FIX_PLAN 3.7).
+RETENTION_DAYS: dict[str, int] = {
+    "processed_updates": 2,
+    "cron_runs": 90,
+    "daily_recommendations": 90,
+    "corrections": 180,
+    "water_logs": 400,
+}
+
+
+def cleanup_service_tables(conn) -> dict[str, int]:
+    """Delete old rows from tables that otherwise grow forever, and expire
+    abandoned input states. Safe to run any number of times; meant for the
+    nightly cron (also run now and then from the webhook). Each step is
+    independent: one failure is rolled back and the rest still run."""
+    statements = {
+        "processed_updates": (
+            "DELETE FROM processed_updates WHERE created_at < now() - make_interval(days => %s)"
+        ),
+        "cron_runs": (
+            "DELETE FROM cron_runs WHERE started_at < now() - make_interval(days => %s)"
+        ),
+        "water_logs": (
+            "DELETE FROM water_logs WHERE logged_at < now() - make_interval(days => %s)"
+        ),
+        # These two store created_at as ISO-8601 UTC TEXT, which sorts
+        # chronologically, so a text comparison with an ISO cutoff works.
+        "daily_recommendations": "DELETE FROM daily_recommendations WHERE created_at < %s",
+        "corrections": "DELETE FROM corrections WHERE created_at < %s",
+    }
+    out: dict[str, int] = {}
+    for table, sql in statements.items():
+        days = RETENTION_DAYS[table]
+        param = days if "make_interval" in sql else (
+            datetime.now(timezone.utc) - timedelta(days=days)
+        ).isoformat()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, (param,))
+                out[table] = max(cur.rowcount or 0, 0)
+            conn.commit()
+        except Exception as exc:
+            safe_rollback(conn)
+            from lib.log import error as _log_error
+            _log_error("cleanup_service_table_failed", exc=exc, table=table)
+            out[table] = -1
+    try:
+        out["input_states"] = expire_stale_input_states(conn)
+    except Exception as exc:
+        safe_rollback(conn)
+        from lib.log import error as _log_error
+        _log_error("cleanup_input_states_failed", exc=exc)
+        out["input_states"] = -1
+    return out
 
 
 def mark_weekly_checkin_sent(conn, user_id: int) -> None:
@@ -3398,3 +3629,42 @@ def count_cron_runs_24h_by_status(conn, cron_name: str) -> dict:
         "errored":            int(row[2] or 0) if row else 0,
         "running_unfinished": int(row[3] or 0) if row else 0,
     }
+
+
+# ---------- Roll back on error (FIX_PLAN 1.9) ----------
+#
+# Every public helper above that takes `conn` first is wrapped so that a
+# failing statement rolls the transaction back before the exception leaves
+# the helper. Callers swallow DB errors in many places ("best-effort" streak,
+# alias, favorite updates; per-user loops in crons); without the rollback the
+# connection stays in the aborted state and the NEXT, unrelated query of the
+# request fails with InFailedSqlTransaction. One mechanism here instead of a
+# rollback in every caller's `except`.
+
+def _rollback_on_error(fn):
+    @functools.wraps(fn)
+    def wrapper(conn, *args, **kwargs):
+        try:
+            return fn(conn, *args, **kwargs)
+        except Exception:
+            safe_rollback(conn)
+            raise
+    wrapper._rollback_wrapped = True
+    return wrapper
+
+
+def _install_rollback_wrappers() -> None:
+    g = globals()
+    for name, obj in list(g.items()):
+        if name.startswith("_") or name in ("get_conn", "safe_rollback"):
+            continue
+        if not inspect.isfunction(obj) or obj.__module__ != __name__:
+            continue
+        if getattr(obj, "_rollback_wrapped", False):
+            continue
+        params = list(inspect.signature(obj).parameters)
+        if params and params[0] == "conn":
+            g[name] = _rollback_on_error(obj)
+
+
+_install_rollback_wrappers()

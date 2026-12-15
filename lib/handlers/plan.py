@@ -265,7 +265,7 @@ def handle_recipes_callback(conn, cb: dict, profile: dict) -> None:
             answer_callback_query(cb_id, _t("toast.unknown_action", profile))
             return
         answer_callback_query(cb_id)
-        send_message(chat_id, rec["body"])
+        send_message(chat_id, _html.escape(rec["body"] or "", quote=False))
         return
 
     if data.startswith("rec:del:"):
@@ -504,7 +504,8 @@ def _run_suggest_meal(
         print("suggest error:", e, flush=True)
         send_message(chat_id, _t("suggest.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
-    send_message(chat_id, recipe, reply_markup=suggest_followup_keyboard(locale=i18n_mod.locale_of(profile)))
+    # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
+    send_message(chat_id, _html.escape(recipe or "", quote=False), reply_markup=suggest_followup_keyboard(locale=i18n_mod.locale_of(profile)))
 
 
 def handle_fridge_input(

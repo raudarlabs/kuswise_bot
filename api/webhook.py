@@ -181,6 +181,11 @@ from lib.database import (
     save_meal_plan,
     get_meal_plan,
     get_meals_in_range,
+    safe_rollback,
+    claim_update,
+    cleanup_service_tables,
+    expire_input_state_if_stale,
+    set_blocked,
 )
 from lib import goals as goals_mod
 from lib import personalization as personalization_mod
@@ -351,7 +356,10 @@ class handler(BaseHTTPRequestHandler):
         try:
             process_update(update)
         except Exception as exc:
-            error("webhook_process_update_failed", exc=exc)
+            # process_update handles its own errors; this is the last net
+            # (e.g. a bug in the failure path itself).
+            error("webhook_process_update_failed", exc=exc,
+                  update_id=update.get("update_id") if isinstance(update, dict) else None)
 
     def do_GET(self):
         # The webhook only handles POST from Telegram. Don't leak deployment
@@ -367,15 +375,105 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({"ok": True}).encode())
 
 
+# ---------- Failure path / service updates ----------
+
+# Run the service-table cleanup from the webhook on roughly one update in
+# CLEANUP_EVERY_N_UPDATES (the nightly cron should run it too). The user's
+# reply has already been sent by then, so the extra DELETEs cost no latency.
+CLEANUP_EVERY_N_UPDATES = 500
+
+
+def _update_locale(conn, update: dict) -> str:
+    """Best-effort locale for the failure message: stored profile first,
+    Telegram's language_code if the DB is unusable."""
+    src = update.get("callback_query") or update.get("message") or {}
+    user = src.get("from") or {}
+    if conn is not None and user.get("id"):
+        try:
+            profile = get_profile(conn, user["id"])
+            if profile and profile.get("lang"):
+                return i18n_mod.locale_of(profile)
+        except Exception:
+            safe_rollback(conn)
+    return i18n_mod.normalize_lang(user.get("language_code"))
+
+
+def _notify_failure(conn, update: dict) -> None:
+    """FIX_PLAN 1.7: we already answered 200, so Telegram won't redeliver.
+    Tell the user something went wrong instead of staying silent."""
+    try:
+        cb = update.get("callback_query")
+        message = (cb or {}).get("message") or update.get("message") or {}
+        chat_id = (message.get("chat") or {}).get("id")
+        if not cb and not update.get("message"):
+            return  # service update (my_chat_member, …): nobody to tell
+        locale = _update_locale(conn, update)
+        if cb and cb.get("id"):
+            answer_callback_query(cb["id"], i18n_mod.t("core_a.error_toast", locale=locale))
+        if chat_id:
+            send_message(chat_id, i18n_mod.t("core_a.error_generic", locale=locale))
+    except Exception as exc:
+        error("webhook_notify_failure_failed", exc=exc)
+
+
+def _handle_my_chat_member(conn, mcm: dict) -> None:
+    """FIX_PLAN 1.11: Telegram tells us directly when a user blocks
+    (`kicked`) or unblocks (`member`) the bot in a private chat."""
+    if (mcm.get("chat") or {}).get("type") != "private":
+        return
+    user_id = (mcm.get("from") or {}).get("id")
+    status = (mcm.get("new_chat_member") or {}).get("status")
+    if not user_id:
+        return
+    if status == "kicked":
+        set_blocked(conn, user_id, True)
+    elif status == "member":
+        set_blocked(conn, user_id, False)
+
+
+def _claim(conn, update: dict) -> bool:
+    """FIX_PLAN 1.10: skip an update_id we've already handled. Fails open:
+    if the idempotency table is unreachable, process rather than drop."""
+    try:
+        return claim_update(conn, update.get("update_id"))
+    except Exception as exc:
+        error("webhook_claim_update_failed", exc=exc, update_id=update.get("update_id"))
+        return True
+
+
+def _maybe_cleanup(conn, update: dict) -> None:
+    update_id = update.get("update_id")
+    if not isinstance(update_id, int) or update_id % CLEANUP_EVERY_N_UPDATES:
+        return
+    try:
+        cleanup_service_tables(conn)
+    except Exception as exc:
+        safe_rollback(conn)
+        error("webhook_cleanup_failed", exc=exc)
+
+
 # ---------- Main dispatcher ----------
 
 def process_update(update: dict) -> None:
-    conn = get_conn()
+    conn = None
     try:
+        conn = get_conn()
         init_db(conn)
+        if not _claim(conn, update):
+            return  # redelivered update — already handled
         cleanup_stale_pending(conn, minutes=10)
         cleanup_stale_analyses(conn, minutes=10)
         cleanup_stale_chat(conn, minutes=60)
+
+        # FIX_PLAN 1.11: an edit of an already-sent message is not a new
+        # message (it used to re-run the meal analysis, add water again,
+        # rebuild /plan). Ignore edits entirely.
+        if "edited_message" in update:
+            return
+
+        if "my_chat_member" in update:
+            _handle_my_chat_member(conn, update["my_chat_member"])
+            return
 
         if "callback_query" in update:
             cb_user_id = update["callback_query"].get("from", {}).get("id")
@@ -385,7 +483,7 @@ def process_update(update: dict) -> None:
             handle_callback(conn, update["callback_query"])
             return
 
-        message = update.get("message") or update.get("edited_message")
+        message = update.get("message")
         if not message:
             return
 
@@ -432,9 +530,17 @@ def process_update(update: dict) -> None:
         # us now, they've unblocked the bot — flip the flag so they re-enter
         # notification cohorts on the next cron fire.
         if user_id and profile and profile.get("blocked_at"):
-            from lib.database import set_blocked
             set_blocked(conn, user_id, False)
             profile["blocked_at"] = None
+        # FIX_PLAN 1.21: an input state left from long ago (an abandoned
+        # /menu, an /ask thread from two days back) must not capture this
+        # message. Clear it when older than its TTL and route normally.
+        if user_id and profile and profile.get("awaiting_input_type"):
+            try:
+                if expire_input_state_if_stale(conn, user_id, profile["awaiting_input_type"]):
+                    profile["awaiting_input_type"] = None
+            except Exception as exc:
+                error("expire_input_state_failed", exc=exc, user_id=user_id)
         text = (message.get("text") or "").strip()
         is_start = text.lower().startswith("/start")
 
@@ -459,6 +565,18 @@ def process_update(update: dict) -> None:
             return
 
         # ----- Normal flow (profile complete) -----
+
+        # FIX_PLAN 1.20: /cancel is advertised by almost every prompt, so it
+        # is handled once, before any state-specific branch can swallow it
+        # (the manual-correction branch used to send "/cancel" to OpenAI as
+        # a meal edit; other states answered "unknown command"). It drops
+        # every pending analysis / photo and clears the input state.
+        if user_id and (text.lower().strip() == "/cancel" or text.lower().startswith("/cancel@")):
+            pop_pending_analysis(conn, user_id)
+            pop_pending_entry(conn, user_id)
+            set_awaiting_input(conn, user_id, None)
+            send_message(chat_id, _t("meals_mgmt.cancelled", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+            return
 
         if message.get("voice") or message.get("audio"):
             handle_voice(conn, message)
@@ -701,17 +819,6 @@ def process_update(update: dict) -> None:
             return
 
         if text.startswith("/"):
-            if user_id and text.lower().strip() == "/cancel":
-                pending = get_pending_analysis(conn, user_id)
-                if pending and pending["awaiting_manual"]:
-                    pop_pending_analysis(conn, user_id)
-                    pop_pending_entry(conn, user_id)
-                    # F2: /cancel is the universal escape hatch — also clear
-                    # any lingering awaiting_input_type so the next typed
-                    # message routes to the default meal-logging path.
-                    set_awaiting_input(conn, user_id, None)
-                    send_message(chat_id, _t("meals_mgmt.cancelled", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
-                    return
             handle_command(conn, message, text, first_name, profile)
             return
 
@@ -741,16 +848,62 @@ def process_update(update: dict) -> None:
         # reach here, no FSM state matched — fall through to default
         # meal-logging text entry.
         handle_text_entry(conn, message, text)
+    except Exception as exc:
+        # FIX_PLAN 1.7: log, reset the connection, tell the user.
+        error("webhook_process_update_failed", exc=exc,
+              update_id=update.get("update_id"))
+        if conn is not None:
+            safe_rollback(conn)
+        _notify_failure(conn, update)
     finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        if conn is not None:
+            _maybe_cleanup(conn, update)
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 # ---------- Callback router ----------
 
+# Callbacks that act on the current pending analysis (meal preview).
+_PREVIEW_CALLBACK_PREFIXES = ("mod:", "pick:")
+
+
+def _preview_is_outdated(conn, cb: dict, user_id: int) -> bool:
+    """FIX_PLAN 1.10: True when the tapped preview is not the one the
+    pending analysis belongs to (the user sent a newer photo / text since).
+    Without this ✅ under an old preview saved the newer analysis."""
+    tapped = (cb.get("message") or {}).get("message_id")
+    if not tapped:
+        return False
+    pending = get_pending_analysis(conn, user_id)
+    current = (pending or {}).get("preview_message_id")
+    return bool(current) and current != tapped
+
+
 def handle_callback(conn, cb: dict) -> None:
+    """Route a callback; a malformed callback_data (FIX_PLAN 1.4 — a bare
+    `int()` on a forged, truncated or very old button payload) answers
+    "button out of date" instead of crashing the update."""
+    try:
+        _dispatch_callback(conn, cb)
+    except (ValueError, IndexError) as exc:
+        safe_rollback(conn)
+        # Logged as an error (Sentry): almost always a stale/forged button,
+        # but a real parsing bug deeper in a handler lands here too.
+        error("callback_bad_data", exc=exc, data=str(cb.get("data", ""))[:64])
+        profile = None
+        try:
+            profile = get_profile(conn, (cb.get("from") or {}).get("id"))
+        except Exception:
+            safe_rollback(conn)
+        locale = i18n_mod.locale_of(profile) if profile else i18n_mod.normalize_lang(
+            (cb.get("from") or {}).get("language_code"))
+        answer_callback_query(cb.get("id"), i18n_mod.t("core_a.button_outdated", locale=locale))
+
+
+def _dispatch_callback(conn, cb: dict) -> None:
     data = cb.get("data", "")
     if data.startswith("onb:"):
         handle_onboarding_callback(conn, cb)
@@ -764,6 +917,10 @@ def handle_callback(conn, cb: dict) -> None:
         chat_id = message.get("chat", {}).get("id")
         if chat_id:
             send_message(chat_id, _t("onboarding.required", profile))
+        return
+
+    if data.startswith(_PREVIEW_CALLBACK_PREFIXES) and _preview_is_outdated(conn, cb, user_id):
+        answer_callback_query(cb["id"], _t("core_a.preview_outdated", profile))
         return
 
     if data.startswith("meal_type:"):
