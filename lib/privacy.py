@@ -108,6 +108,7 @@ USER_TABLES: dict[str, str] = {
     "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
     "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
     "billing_support": "user_id",     # stream D: /paysupport requests
+    "user_memory_facts": "user_id",   # stream H: /memory card (lib/memory.py)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
