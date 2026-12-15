@@ -1,0 +1,8 @@
+KusWise — a food diary that remembers everything and gives useful hints.
+
+📸 Photo, ✍️ text or 🎙 voice — and it's logged, no questionnaires.
+💬 Ask what you ate on Friday.
+📄 Share your week with a coach or doctor.
+🔍 Find out what makes you feel worse.
+
+Gentle hints instead of bans. Not a medical service.
