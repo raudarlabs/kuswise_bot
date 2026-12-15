@@ -245,11 +245,28 @@ def _is_reply_to_ask_prompt(message: dict) -> bool:
     if not reply_to.get("from", {}).get("is_bot"):
         return False
     text = reply_to.get("text") or ""
-    prompts = (
-        i18n_mod.t("ask.prompt", "uk"),
-        i18n_mod.t("ask.prompt", "en"),
-    )
-    return text in prompts
+    return text in ask_prompts()
+
+
+# Stream H: with the ``memory`` flag the assistant sees the whole history, so
+# the /ask prompt says so. Replies are matched against every variant.
+_ASK_PROMPT_KEYS = ("ask.prompt", "memory_h.ask_prompt")
+
+
+def ask_prompts() -> tuple[str, ...]:
+    """Every /ask prompt text in every language (to recognise a reply)."""
+    return tuple(i18n_mod.t(k, lang) for k in _ASK_PROMPT_KEYS for lang in ("uk", "en"))
+
+
+def ask_prompt_text(user_id, profile) -> str:
+    key = "ask.prompt"
+    try:
+        from lib import memory
+        if memory.enabled(user_id):
+            key = "memory_h.ask_prompt"
+    except Exception:
+        pass
+    return i18n_mod.t(key, i18n_mod.locale_of(profile))
 
 
 def _classify_ai_intent(text: str) -> str:

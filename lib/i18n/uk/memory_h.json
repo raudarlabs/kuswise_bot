@@ -26,5 +26,6 @@
   "memory_h.toast_dismissed": "Добре, не запамʼятовую",
   "memory_h.toast_forgot": "Забув ✓",
   "memory_h.toast_gone": "Цього пункту вже немає",
-  "memory_h.toast_full": "Памʼять повна — видали щось у /memory"
+  "memory_h.toast_full": "Памʼять повна — видали щось у /memory",
+  "memory_h.ask_prompt": "💬 Що ти хочеш запитати? Напиши у відповіді — я врахую всю твою історію харчування."
 }

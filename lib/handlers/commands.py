@@ -481,9 +481,10 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         if question:
             handle_ask(conn, user_id, chat_id, question, profile)
         else:
+            from lib.handlers.common import ask_prompt_text
             send_message(
                 chat_id,
-                _t("ask.prompt", profile),
+                ask_prompt_text(user_id, profile),
                 reply_markup={"force_reply": True, "selective": True},
             )
         return

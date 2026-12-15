@@ -227,9 +227,10 @@ def handle_ai_menu_callback(conn, cb: dict, profile: dict) -> None:
 
     if data == "ai:ask":
         answer_callback_query(cb_id)
+        from lib.handlers.common import ask_prompt_text
         send_message(
             chat_id,
-            _t("ask.prompt", profile),
+            ask_prompt_text((cb.get("from") or {}).get("id"), profile),
             reply_markup={"force_reply": True, "selective": True},
         )
         return

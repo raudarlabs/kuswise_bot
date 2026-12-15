@@ -364,10 +364,8 @@ def handle_voice(conn, message: dict) -> None:
     # in-flight /ask thread (reply to any bot message + recent chat_sessions),
     # treat transcript as a chat question instead of a meal log.
     reply_to = message.get("reply_to_message") or {}
-    _ask_prompts = (
-        i18n_mod.t("ask.prompt", "uk"),
-        i18n_mod.t("ask.prompt", "en"),
-    )
+    from lib.handlers.common import ask_prompts
+    _ask_prompts = ask_prompts()
     replying_to_bot = bool(reply_to.get("from", {}).get("is_bot"))
     replying_to_ask_prompt = replying_to_bot and reply_to.get("text") in _ask_prompts
     in_active_thread = (

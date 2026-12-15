@@ -26,5 +26,6 @@
   "memory_h.toast_dismissed": "OK, not remembering",
   "memory_h.toast_forgot": "Forgotten ✓",
   "memory_h.toast_gone": "That item is already gone",
-  "memory_h.toast_full": "Memory is full — delete something in /memory"
+  "memory_h.toast_full": "Memory is full — delete something in /memory",
+  "memory_h.ask_prompt": "💬 What's your question? Reply here — I'll take your whole food history into account."
 }

@@ -181,3 +181,17 @@ def test_profile_card_skips_unanswered_numbers():
                            "height_cm": 180, "goal": "maintain", "daily_calorie_target": 2400},
                           locale="en")
     assert "80" in full and "2400" in full
+
+
+def test_ask_prompt_mentions_whole_history_with_memory(monkeypatch):
+    from lib import memory
+    from lib.handlers import common
+    monkeypatch.setattr(memory, "enabled", lambda uid: True)
+    text = common.ask_prompt_text(1, {"lang": "en"})
+    assert "whole" in text
+    assert text in common.ask_prompts()
+    monkeypatch.setattr(memory, "enabled", lambda uid: False)
+    old = common.ask_prompt_text(1, {"lang": "uk"})
+    assert old in common.ask_prompts() and old != common.ask_prompt_text.__name__
+    msg = {"reply_to_message": {"from": {"is_bot": True}, "text": text}}
+    assert common._is_reply_to_ask_prompt(msg)

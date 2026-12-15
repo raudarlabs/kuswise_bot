@@ -212,6 +212,7 @@ from lib.handlers.common import (  # noqa: E402,F401
     _enforce_quota,
     _INTENT_QUESTION_PREFIXES,
     _is_reply_to_ask_prompt,
+    ask_prompts,
     _classify_ai_intent,
     _VALID_GYM_FREQ,
     _VALID_GOALS,
@@ -886,10 +887,7 @@ def process_update(update: dict) -> None:
         reply_to = message.get("reply_to_message") or {}
         # F-2b: ASK_PROMPT now has UA + EN versions; compare against both so a
         # reply matches regardless of which locale the user was on when sent.
-        _ask_prompts = (
-            i18n_mod.t("ask.prompt", "uk"),
-            i18n_mod.t("ask.prompt", "en"),
-        )
+        _ask_prompts = ask_prompts()
         replying_to_bot = bool(reply_to.get("from", {}).get("is_bot"))
         replying_to_ask_prompt = replying_to_bot and reply_to.get("text") in _ask_prompts
         # Continue an in-flight /ask thread: a reply to ANY bot message when
