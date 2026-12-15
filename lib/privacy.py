@@ -105,11 +105,16 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "diary_prefs": "user_id",  # stream E (migration 200)
     "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
     "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
     "billing_support": "user_id",     # stream D: /paysupport requests
     "wellbeing_asks": "user_id",      # stream F: delayed wellbeing questions sent
     "wellbeing_prefs": "user_id",     # stream F: question delay / off, assistant tone
+    "dish_choices": "user_id",          # stream K: remembered dish variants
+    "image_route_pending": "user_id",   # stream K: routed photo awaiting a tap
+    "plan_prefs": "user_id",            # stream K: /plan budget settings
+    "user_memory_facts": "user_id",   # stream H: /memory card (lib/memory.py)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
@@ -390,8 +395,13 @@ def _same_id(value, user_id: int) -> bool:
 def delete_user_data(conn, user_id: int) -> dict[str, int]:
     """Delete everything about ``user_id`` except ``RETAINED_TABLES``, in one
     transaction. Returns rows deleted per table. Raises (after rollback) on
-    a DB error, so the caller can tell the user it did not happen."""
+    a DB error, so the caller can tell the user it did not happen.
+
+    First stops auto-renewal of a Stars subscription (stream D): the
+    subscription rows are retained, but Telegram would keep charging a user
+    who deleted their account."""
     counts: dict[str, int] = {}
+    _stop_auto_renew(conn, user_id)
     try:
         with conn.cursor() as cur:
             for table, col in deletable_tables():
@@ -405,6 +415,24 @@ def delete_user_data(conn, user_id: int) -> dict[str, int]:
         conn.rollback()
         raise
     return counts
+
+
+def _stop_auto_renew(conn, user_id: int) -> None:
+    """Best effort: a failure is logged and the deletion still happens (the
+    user asked to be deleted; the owner can cancel by hand from the log)."""
+    try:
+        from lib.billing import set_auto_renew
+        set_auto_renew(conn, user_id, False)
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        try:
+            from lib.log import error
+            error("delete_stop_auto_renew_failed", exc=exc, user_id=user_id)
+        except Exception:
+            pass
 
 
 # ---------- Export ----------

@@ -46,12 +46,44 @@ COMMAND_NAMES: tuple[str, ...] = (
 )
 
 
-def build_commands(locale: str = "en") -> list[dict]:
+# diary_v2 (RELEASE_2_0_PLAN 3.8, path 5.1): 26 commands -> 8. Every
+# legacy command keeps working when typed; it is just not in the menu.
+# History, streak and goals move to the dashboard. /premium is stream D's
+# (a "coming soon" stub answers while the ``billing`` flag is off); /report
+# (stream I) is a stub until it lands. /paysupport is a hidden service
+# command: stream D answers it, it is never in the menu.
+COMMAND_NAMES_V2: tuple[str, ...] = (
+    "start",
+    "today",
+    "ask",
+    "report",
+    "scan",
+    "profile",
+    "premium",
+    "help",
+)
+
+
+def command_names(user_id: int | None = None) -> tuple[str, ...]:
+    """The menu for ``user_id`` (``None`` = the bot-wide default menu,
+    which switches only when ``diary_v2`` is on for everyone)."""
+    from lib import flags
+    if user_id is None:
+        v2 = flags.mode("diary_v2") == "on"
+    else:
+        v2 = flags.is_enabled("diary_v2", user_id)
+    return COMMAND_NAMES_V2 if v2 else COMMAND_NAMES
+
+
+def build_commands(locale: str = "en", user_id: int | None = None) -> list[dict]:
     """Render the command list for one locale, ready to ship to setMyCommands.
 
     Each entry is ``{"command": "<name>", "description": "<localized>"}``.
+    The diary_v2 menu uses the ``diary_e.cmd.<name>`` descriptions.
     """
+    names = command_names(user_id)
+    prefix = "diary_e.cmd." if names is COMMAND_NAMES_V2 else "cmd."
     return [
-        {"command": name, "description": t(f"cmd.{name}", locale=locale)}
-        for name in COMMAND_NAMES
+        {"command": name, "description": t(f"{prefix}{name}", locale=locale)}
+        for name in names
     ]

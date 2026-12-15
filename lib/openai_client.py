@@ -96,3 +96,155 @@ def chat_completion(
     guard(model, "chat")
     resp = get_client().chat.completions.create(**kwargs)
     return resp.choices[0].message.content or ""
+
+
+# ---------- Tool calling (stream H: /ask over the user's own history) ----------
+
+# The loop has to fit the webhook (CLAUDE.md §2): the 200 goes to Telegram
+# before processing, but the user is waiting on "Thinking…" and the Vercel
+# function has a hard limit. One question = at most ``max_steps`` model
+# requests inside ``deadline_s`` wall-clock seconds.
+TOOL_LOOP_MAX_STEPS = 4
+TOOL_LOOP_DEADLINE_S = 50.0
+# One tool result shipped back to the model, in characters (≈ 1.5k tokens).
+TOOL_RESULT_MAX_CHARS = 6000
+# A request is not started with less time left than this.
+_MIN_REQUEST_S = 5.0
+# With less time left than this, the request must produce the answer (a tool
+# step would need one more request after it).
+_FORCE_ANSWER_BELOW_S = 25.0
+
+
+class ToolLoopResult:
+    """Outcome of ``chat_with_tools``.
+
+    ``text``        final reply ('' if the model gave none);
+    ``steps``       model requests made;
+    ``tool_calls``  [(name, args dict)] in the order they ran;
+    ``usage``       summed ``prompt_tokens`` / ``completion_tokens``;
+    ``stopped``     ``answer`` | ``max_steps`` | ``deadline``.
+    """
+
+    __slots__ = ("text", "steps", "tool_calls", "usage", "stopped")
+
+    def __init__(self) -> None:
+        self.text = ""
+        self.steps = 0
+        self.tool_calls: list[tuple[str, dict]] = []
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        self.stopped = "answer"
+
+
+def _add_usage(result: ToolLoopResult, resp) -> None:
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return
+    for key in ("prompt_tokens", "completion_tokens"):
+        try:
+            result.usage[key] += int(getattr(usage, key, 0) or 0)
+        except (TypeError, ValueError):
+            pass
+
+
+def _tool_message(call_id: str, payload) -> dict:
+    import json
+
+    if isinstance(payload, str):
+        content = payload
+    else:
+        content = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(content) > TOOL_RESULT_MAX_CHARS:
+        content = content[: TOOL_RESULT_MAX_CHARS - 20] + "…[truncated]"
+    return {"role": "tool", "tool_call_id": call_id, "content": content}
+
+
+def chat_with_tools(
+    *,
+    model: str,
+    messages: list[dict],
+    tools: list[dict],
+    run_tool,
+    max_output_tokens: int,
+    max_steps: int = TOOL_LOOP_MAX_STEPS,
+    deadline_s: float = TOOL_LOOP_DEADLINE_S,
+    clock=None,
+) -> ToolLoopResult:
+    """Chat Completions with function calling, run to a final answer.
+
+    ``tools`` are OpenAI tool specs (``{"type": "function", "function":
+    {...}}``). ``run_tool(name, args) -> dict | str`` executes one call; it
+    is the caller's job to scope it to the user (the model never writes SQL
+    and never chooses whose data it reads). An exception inside ``run_tool``
+    is returned to the model as ``{"error": ...}`` instead of aborting.
+
+    Every request in the loop goes through ``guard`` (spend cap). The last
+    allowed step, and any step started close to the deadline, is sent with
+    ``tool_choice="none"`` so the model has to answer with what it already
+    has. Each request's timeout is the smaller of ``OPENAI_TIMEOUT_S`` and
+    the time left. ``messages`` is not modified.
+    """
+    import json
+    import time
+
+    now = clock or time.monotonic
+    started = now()
+    result = ToolLoopResult()
+    convo = list(messages)
+    max_steps = max(1, int(max_steps))
+
+    while result.steps < max_steps:
+        left = deadline_s - (now() - started)
+        if left < _MIN_REQUEST_S:
+            result.stopped = "deadline"
+            break
+        last = result.steps == max_steps - 1 or left < _FORCE_ANSWER_BELOW_S
+        kwargs: dict = {
+            "model": model,
+            "messages": convo,
+            "max_completion_tokens": _completion_budget(max_output_tokens),
+            "tools": tools,
+            "tool_choice": "none" if last else "auto",
+            "timeout": min(float(OPENAI_TIMEOUT_S), left),
+        }
+        if OPENAI_REASONING_EFFORT:
+            kwargs["reasoning_effort"] = OPENAI_REASONING_EFFORT
+        guard(model, "chat")
+        resp = get_client().chat.completions.create(**kwargs)
+        result.steps += 1
+        _add_usage(result, resp)
+        msg = resp.choices[0].message
+        calls = list(getattr(msg, "tool_calls", None) or [])
+        if not calls:
+            result.text = (msg.content or "").strip()
+            result.stopped = "answer"
+            return result
+
+        convo.append({
+            "role": "assistant",
+            "content": msg.content or None,
+            "tool_calls": [
+                {"id": c.id, "type": "function",
+                 "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
+                for c in calls
+            ],
+        })
+        for c in calls:
+            name = c.function.name
+            try:
+                args = json.loads(c.function.arguments or "{}")
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be an object")
+            except ValueError as exc:
+                result.tool_calls.append((name, {}))
+                convo.append(_tool_message(c.id, {"error": f"bad arguments: {exc}"}))
+                continue
+            result.tool_calls.append((name, args))
+            try:
+                payload = run_tool(name, args)
+            except Exception as exc:  # tool errors go back to the model
+                payload = {"error": type(exc).__name__}
+            convo.append(_tool_message(c.id, payload))
+
+    if result.steps >= max_steps:
+        result.stopped = "max_steps"
+    return result

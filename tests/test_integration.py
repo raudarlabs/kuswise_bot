@@ -84,3 +84,50 @@ def test_spend_check_renders_and_alerts(monkeypatch):
     out = hm._check_spend(None)
     assert "$21.50 of $25" in out["lines"][0]
     assert out["alerts"] == ["spend: yesterday at 86% of cap"]
+
+
+def test_delete_stops_stars_auto_renew_first(monkeypatch):
+    import lib.billing as billing
+    calls = []
+    monkeypatch.setattr(billing, "set_auto_renew",
+                        lambda conn, uid, enabled: calls.append((uid, enabled)) or {"ok": True})
+    monkeypatch.setattr(privacy, "deletable_tables", lambda: [])
+    monkeypatch.setattr(privacy, "_scrub_cron_runs", lambda cur, uid: 0)
+    privacy.delete_user_data(_Conn(), 7)
+    assert calls == [(7, False)]
+
+
+def test_delete_proceeds_when_auto_renew_cancel_fails(monkeypatch):
+    import lib.billing as billing
+
+    def boom(conn, uid, enabled):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(billing, "set_auto_renew", boom)
+    monkeypatch.setattr(privacy, "deletable_tables", lambda: [])
+    monkeypatch.setattr(privacy, "_scrub_cron_runs", lambda cur, uid: 0)
+    assert "cron_runs.scrubbed" in privacy.delete_user_data(_Conn(), 7)
+
+
+def test_diary_log_meal_applies_ukrainian_dish_reference():
+    # E x K: the diary pipeline must call dishes.apply_reference after the
+    # analysis and pass _dish to the card for the variant buttons.
+    import inspect
+    from lib.handlers import diary
+    src = inspect.getsource(diary.log_meal)
+    assert "dishes.apply_reference(analysis, conn, user_id)" in src
+    assert src.index("apply_reference") < src.index("save_meal(")
+    assert '"_dish"' in src
+
+
+def test_dish_reference_replaces_numbers_for_borscht(monkeypatch):
+    from lib import dishes
+    monkeypatch.setattr(dishes.flags, "is_enabled", lambda name, uid=None: True)
+    monkeypatch.setattr(dishes, "get_choice", lambda conn, uid, did: None)
+    analysis = {"dish_name": "Борщ", "estimated_portion": "300 г",  # noqa: i18n
+                "nutrition": {"calories": 999, "protein_g": 1, "carbs_g": 1,
+                              "fat_g": 1, "fiber_g": 0, "sugar_g": 0}}
+    out = dishes.apply_reference(analysis, None, 1)
+    assert out is not None and out["_dish"]["grams"] == 300
+    assert out["nutrition"]["calories"] != 999
+    assert 50 < out["nutrition"]["calories"] < 400
