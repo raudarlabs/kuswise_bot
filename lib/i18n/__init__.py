@@ -20,16 +20,46 @@ _SUPPORTED = ("en", "uk")
 _dictionaries: dict[str, dict[str, str]] = {}
 
 
+def namespace_files(lang: str) -> list[str]:
+    """Per-workstream string files: ``lib/i18n/<lang>/<namespace>.json``.
+
+    2.0 work runs in parallel sessions; each one adds its strings to its own
+    namespace file so nobody edits the shared ``dict_<lang>.json`` at the same
+    time. Sorted for a deterministic load order.
+    """
+    folder = os.path.join(_HERE, lang)
+    if not os.path.isdir(folder):
+        return []
+    return sorted(
+        os.path.join(folder, name)
+        for name in os.listdir(folder)
+        if name.endswith(".json")
+    )
+
+
 def _load(lang: str) -> dict[str, str]:
+    """``dict_<lang>.json`` merged with every namespace file for ``lang``.
+
+    A key defined twice (in the base dict and a namespace file, or in two
+    namespace files) raises: silent overrides between parallel workstreams
+    are exactly the bug this split exists to prevent.
+    """
     if lang in _dictionaries:
         return _dictionaries[lang]
-    path = os.path.join(_HERE, f"dict_{lang}.json")
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            _dictionaries[lang] = json.load(f) or {}
-    except FileNotFoundError:
-        _dictionaries[lang] = {}
-    return _dictionaries[lang]
+    merged: dict[str, str] = {}
+    sources = [os.path.join(_HERE, f"dict_{lang}.json")] + namespace_files(lang)
+    for path in sources:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+        except FileNotFoundError:
+            continue
+        dupes = sorted(set(merged) & set(data))
+        if dupes:
+            raise ValueError(f"i18n: keys defined twice ({os.path.basename(path)}): {dupes[:5]}")
+        merged.update(data)
+    _dictionaries[lang] = merged
+    return merged
 
 
 def t(key: str, locale: str | None = None, **kwargs: Any) -> str:
