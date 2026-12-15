@@ -105,6 +105,7 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "diary_prefs": "user_id",  # stream E (migration 200)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
