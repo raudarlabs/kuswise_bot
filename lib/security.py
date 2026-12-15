@@ -174,3 +174,21 @@ def is_private_chat(update: dict) -> bool:
     if not chat:
         return True
     return chat.get("type", "private") == "private"
+
+
+# ---------- bounded user data (FIX_PLAN 2.16, 2.1) ----------
+
+# Saved recipes per user. ``list_recipes`` shows the latest 20, so a user
+# can always see (and delete) everything they saved.
+MAX_SAVED_RECIPES = 20
+
+
+def trim_list(text: str, max_chars: int) -> str:
+    """Shorten a comma/newline separated list to ``max_chars`` without
+    cutting an item in half (falls back to a hard cut)."""
+    s = (text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    cut = s[:max_chars]
+    pos = max(cut.rfind(","), cut.rfind("\n"))
+    return (cut[:pos] if pos > 0 else cut).rstrip(" ,\n")
