@@ -7,14 +7,11 @@ Layout: bottom-nav with 3 tabs (Overview / Meals / Profile), day spinner at the
 top for picking a historical date. The page follows Telegram's current theme
 (dark or light) via Telegram.WebApp.themeParams.
 """
-import hashlib
-import hmac
 import html
 import json
 import os
 import secrets
 import sys
-import time
 import traceback
 import urllib.parse
 from datetime import datetime, timedelta, date as _date
@@ -27,9 +24,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from lib.config import (
-    ALLOWED_USER_IDS,
     LOCAL_TZ,
-    TELEGRAM_BOT_TOKEN,
     TELEGRAM_BOT_USERNAME,
     macro_gram_targets,
     macro_gram_targets_from_profile,
@@ -49,6 +44,8 @@ from lib.database import (
     get_latest_recommendation,
 )
 from lib.log import setup_sentry, http_handler, error
+from lib import quotas  # stream C: share_recap limit (FIX_PLAN 2.5)
+from lib.initdata import verify_init_data  # FIX_PLAN 2.8: one implementation
 from lib.i18n import t as _i18n_t
 from lib.i18n.plurals import pluralize
 
@@ -133,7 +130,6 @@ def _locale_from_request(path: str, form: dict | None = None) -> str:
 setup_sentry("dashboard")
 
 
-INIT_DATA_MAX_AGE = 24 * 60 * 60  # 24h, per Telegram recommendation
 HISTORY_MAX_DAYS = 90              # how far back the day spinner is allowed
 PRELOAD_DAYS = 30                  # aggregates sent with the initial render
 
@@ -175,52 +171,11 @@ def _new_nonce() -> str:
 
 
 def _verify_init_data(init_data: str) -> dict | None:
-    """Validate Telegram WebApp initData. Returns parsed user dict on success."""
-    if not init_data or not TELEGRAM_BOT_TOKEN:
-        return None
+    """Validate Telegram WebApp initData. Returns parsed user dict on success.
 
-    pairs = urllib.parse.parse_qsl(init_data, keep_blank_values=True)
-    params = dict(pairs)
-
-    received_hash = params.pop("hash", None)
-    if not received_hash:
-        return None
-
-    try:
-        auth_date = int(params.get("auth_date", "0"))
-    except ValueError:
-        return None
-    if auth_date <= 0 or time.time() - auth_date > INIT_DATA_MAX_AGE:
-        return None
-
-    data_check_string = "\n".join(f"{k}={params[k]}" for k in sorted(params.keys()))
-
-    secret_key = hmac.new(
-        b"WebAppData", TELEGRAM_BOT_TOKEN.encode("utf-8"), hashlib.sha256
-    ).digest()
-    calculated_hash = hmac.new(
-        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-
-    if not hmac.compare_digest(calculated_hash, received_hash):
-        return None
-
-    user_json = params.get("user", "")
-    if not user_json:
-        return None
-    try:
-        user = json.loads(user_json)
-    except Exception:
-        return None
-
-    user_id = user.get("id")
-    if not isinstance(user_id, int):
-        return None
-
-    if ALLOWED_USER_IDS and user_id not in ALLOWED_USER_IDS:
-        return None
-
-    return user
+    FIX_PLAN 2.8: one implementation for all Mini App endpoints —
+    ``lib/initdata.py`` (1 h lifetime, integer ids, ALLOWED_USER_IDS)."""
+    return verify_init_data(init_data)
 
 
 def _esc(s) -> str:
@@ -483,6 +438,13 @@ class handler(BaseHTTPRequestHandler):
             conn = get_conn()
             try:
                 init_db(conn)
+                # FIX_PLAN 2.5: PNG render + Telegram upload per tap — limited
+                # like other paid actions (lib/quotas.py, action share_recap).
+                q = quotas.consume(conn, user_id, "share_recap")
+                if not q.allowed:
+                    self._send_json(429, {"ok": False, "error": "daily_limit",
+                                          "message": quotas.rejection_text(q, "share_recap", locale)})
+                    return
                 profile = get_profile(conn, user_id)
                 png, caption = build_user_recap(conn, user_id, profile, first_name)
                 resp = send_photo(user_id, png, caption=caption)
