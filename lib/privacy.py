@@ -113,6 +113,10 @@ USER_TABLES: dict[str, str] = {
     "image_route_pending": "user_id",   # stream K: routed photo awaiting a tap
     "plan_prefs": "user_id",            # stream K: /plan budget settings
     "user_memory_facts": "user_id",   # stream H: /memory card (lib/memory.py)
+    "insight_tips": "user_id",        # stream I: tip of the day (N26)
+    "insight_weekly": "user_id",      # stream I: goal of the week (N10)
+    "insight_prefs": "user_id",       # stream I: seasonal tips on/off + stamps
+    "report_links": "user_id",        # stream I: /report links (N7)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing

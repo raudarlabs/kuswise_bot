@@ -269,6 +269,13 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         if handle_memory_command(conn, message, args, profile):
             return
 
+    # stream I: /report (link for a trainer / doctor); False while the
+    # `insights` flag is off, so stream E's stub below still answers.
+    if cmd == "/report":
+        from lib.handlers.insights import handle_report_command
+        if handle_report_command(conn, message, profile):
+            return
+
     v2 = diary_mod.enabled(user_id)
 
     if cmd == "/help":
