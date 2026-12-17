@@ -27,6 +27,11 @@ SCOPE=vicgorlenko-6241s-projects
 WAKE_URL="https://kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app/api/cron_scheduler"
 
 read -r -s -p "QSTASH_TOKEN (input hidden, paste and press Enter): " TOKEN; echo
+# The console copies either the bare value or a whole line such as
+# QSTASH_TOKEN="..." or export QSTASH_TOKEN='...': keep only the value.
+TOKEN="${TOKEN#"${TOKEN%%[![:space:]]*}"}"; TOKEN="${TOKEN%"${TOKEN##*[![:space:]]}"}"
+TOKEN="${TOKEN#export }"; TOKEN="${TOKEN#QSTASH_TOKEN=}"; TOKEN="${TOKEN#QSTASH_TOKEN: }"
+TOKEN="${TOKEN#\"}"; TOKEN="${TOKEN%\"}"; TOKEN="${TOKEN#\'}"; TOKEN="${TOKEN%\'}"
 [ -n "$TOKEN" ] || { echo "Empty token. Nothing changed."; exit 1; }
 case "$TOKEN" in
   *[!A-Za-z0-9=_+/.-]*) echo "The token has unexpected characters. Nothing changed."; exit 1 ;;
