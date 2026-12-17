@@ -309,6 +309,14 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
                   + [[_training.profile_button(i18n_mod.locale_of(profile))]]}
         except Exception as exc:
             error("profile_training_failed", exc=exc, user_id=user_id)
+        try:
+            from lib import routine as _rt
+            if _rt.enabled(user_id):
+                from lib.handlers import routine as _routine
+                kb = {"inline_keyboard": list(kb.get("inline_keyboard") or [])
+                      + [[_routine.profile_button(i18n_mod.locale_of(profile))]]}
+        except Exception as exc:
+            error("profile_routine_button_failed", exc=exc, user_id=user_id)
         send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile),
                                              training_days=training_days), reply_markup=kb)
         return
@@ -598,14 +606,34 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         )
         return
 
+    if cmd == "/routine":
+        # Daily routine and reminders (flag `routine`). A global command: it
+        # is advertised inside messages, so the link must always resolve.
+        if (profile or {}).get("awaiting_input_type"):
+            set_awaiting_input(conn, user_id, None)
+        from lib.handlers import routine as _routine
+        _routine.send_card(conn, chat_id, user_id, profile)
+        return
+
     if cmd == "/ai":
         # Combined AI helper. Sets transient FSM state so the smart-intent
         # text/voice classifier can fire if the user types instead of tapping.
         set_awaiting_input(conn, user_id, "ai_menu")
+        ai_kb = ai_menu_keyboard(locale=i18n_mod.locale_of(profile))
+        try:
+            from lib import routine as _rt
+            if _rt.enabled(user_id):
+                from lib.handlers import routine as _routine
+                rows = list(ai_kb.get("inline_keyboard") or [])
+                # above "cancel": the extended onboarding lives in Ask AI
+                rows.insert(max(0, len(rows) - 1), [_routine.start_button(i18n_mod.locale_of(profile))])
+                ai_kb = {"inline_keyboard": rows}
+        except Exception as exc:
+            error("ai_menu_routine_button_failed", exc=exc, user_id=user_id)
         send_message(
             chat_id,
             _t("ai_menu.title", profile),
-            reply_markup=ai_menu_keyboard(locale=i18n_mod.locale_of(profile)),
+            reply_markup=ai_kb,
         )
         return
 

@@ -324,6 +324,12 @@ def handle_voice(conn, message: dict) -> None:
         handle_manual_text_input(conn, message, transcript, pending, fresh_profile)
         return
 
+    # "Tell me about yourself": a spoken answer is an answer.
+    if fresh_profile.get("awaiting_input_type") == "routine_q":
+        from lib.handlers import routine as routine_handlers
+        if routine_handlers.on_text(conn, chat_id, user_id, transcript, fresh_profile):
+            return
+
     # diary_v2: "✏️ fix" input, a voice reply to a meal card, or a spoken
     # correction ("there were 2 eggs, not 3") of the last meal (N2).
     if diary_handlers.on_text(conn, message, transcript, fresh_profile):
@@ -546,6 +552,9 @@ def handle_moderation_callback(conn, cb: dict, profile: dict) -> None:
             format_meal_logged(pending["meal_type"], analysis, today_log, cal_target, first_name, locale=i18n_mod.locale_of(profile), health_profile=health_profile),
             reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)),
         )
+        # One-off invitation to the extended onboarding (flag `routine`).
+        from lib.handlers import routine as routine_handlers
+        routine_handlers.maybe_offer(conn, chat_id, user_id, i18n_mod.locale_of(profile))
 
     elif action == "recalc":
         answer_callback_query(cb_id, _t("toast.recalculating", profile))

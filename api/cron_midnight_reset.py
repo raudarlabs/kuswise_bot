@@ -161,6 +161,11 @@ def _refresh_emoji_statuses(conn) -> dict:
     return share.refresh_all_emoji_statuses(conn)
 
 
+def _routine_sweep(conn) -> dict:
+    from lib import routine  # eat / drink reminders: re-plan, prune
+    return routine.sweep(conn)
+
+
 def run_midnight_reset() -> dict:
     conn = get_conn()
     run_id: int | None = None
@@ -205,6 +210,7 @@ def run_midnight_reset() -> dict:
         # (Telegram expires them after 48 h, so they are renewed daily).
         step("referrals", _referrals_sweep, "referrals")
         step("emoji_status", _refresh_emoji_statuses, "emoji_status")
+        step("routine", _routine_sweep, "routine")
 
         result = {
             "ok": True,

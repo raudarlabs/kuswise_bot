@@ -2339,6 +2339,7 @@ def test_text_input_states_constant_covers_dispatcher_guards():
         "health_allergens", "health_conditions",
         "wellbeing_note",  # stream F
         "tone_age", "tone_height",
+        "routine_q", "routine_meals", "routine_water",
     })
 
 

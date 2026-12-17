@@ -195,6 +195,7 @@ from lib.health import (
 )
 from lib import i18n as i18n_mod
 from lib import targets as targets_mod  # training-day norm
+from lib import routine as routine_mod  # usual meal times for the assistant
 from lib.bot_commands import build_commands
 from lib import memory as memory_mod
 from lib.handlers.common import (  # noqa: F401
@@ -399,7 +400,10 @@ def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: 
             language=language_for_locale(locale),
             today=today,
             window_from=window_from,
-            memory_block=memory_mod.context_block(conn, user_id, today),
+            memory_block="\n".join(x for x in (
+                memory_mod.context_block(conn, user_id, today),
+                routine_mod.context_line(conn, user_id) if routine_mod.enabled(user_id) else "",
+            ) if x),
             health_block=_health_block(conn, user_id),
             tone_block=_tone_block(conn, user_id, profile),
             can_i=can_i,

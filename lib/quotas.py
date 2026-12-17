@@ -57,6 +57,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "image_route":      60,  # stream K: photo router, one low-detail vision call
         "insight":           3,  # stream I: AI day / weekly review
         "guest_query":       5,  # stream J: @KusWise in other chats (N28)
+        "routine_interview": 3,  # "tell me about yourself": one summary call
     },
     "free": {
         "meal_photo":        3,
@@ -72,6 +73,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "image_route":      60,  # stream K: photo router (cheap; flood protection)
         "insight":           0,  # stream I: AI reviews are Premium
         "guest_query":       5,  # stream J: @KusWise in other chats (N28)
+        "routine_interview": 2,  # "tell me about yourself": one summary call
     },
     "premium": {
         "meal_photo":       40,
@@ -87,6 +89,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "image_route":     100,  # stream K: photo router
         "insight":           3,  # stream I: AI day / weekly review
         "guest_query":      20,  # stream J: @KusWise in other chats (N28)
+        "routine_interview": 3,  # "tell me about yourself": one summary call
     },
 }
 

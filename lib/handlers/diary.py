@@ -736,6 +736,11 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
         _start_trial_if_eligible(conn, chat_id, user_id, profile)
     if prefs.get("stage") == "new" and not prefs.get("purpose"):
         send_purpose_question(conn, chat_id, user_id, locale)
+    elif prefs.get("stage") not in ("new", "asked", "questions"):
+        # One-off invitation to the extended onboarding (flag `routine`),
+        # only once the basic questions are behind.
+        from lib.handlers import routine as routine_handlers
+        routine_handlers.maybe_offer(conn, chat_id, user_id, locale)
     return meal_id
 
 

@@ -310,6 +310,7 @@ _TEXT_INPUT_STATES = frozenset({
     "health_allergens", "health_conditions",
     "wellbeing_note",  # stream F: free-text note after "Other"
     "tone_age", "tone_height",  # asked when the direct tone is picked (lib/handlers/training.py)
+    "routine_q", "routine_meals", "routine_water",  # lib/handlers/routine.py
 })
 
 

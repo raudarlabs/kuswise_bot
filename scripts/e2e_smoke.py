@@ -36,7 +36,7 @@ os.environ.update({
     "CRON_SECRET": "x",
     "FEATURES": ",".join(f"{f}=on" for f in (
         "diary_v2", "wellbeing", "memory", "billing", "privacy_cmds", "growth",
-        "image_router", "insights")),
+        "image_router", "insights", "routine")),
     "VERCEL_URL": "kuswise-test.vercel.app",
     "TELEGRAM_BOT_USERNAME": "kuswise_test_bot",
 })
@@ -299,6 +299,62 @@ def crawl(start_n, budget=60, seen=None):
     return clicks
 
 
+def routine_flow(seen) -> int:
+    """The "tell me about yourself" conversation, reminders on, one reminder
+    through the real job handler (flag ``routine``)."""
+    from lib import routine as rt, scheduler
+    from lib.database import get_conn, get_profile
+    if not rt.enabled(UID):
+        n = len(SENT)
+        press("rt:iv:start", _mid[0])          # must only answer "not available"
+        if any(x["method"] == "sendMessage" for x in SENT[n:]):
+            ERRORS.append({"event": "ROUTINE_NOT_GATED", "step": "routine"})
+        return 0
+    c = get_conn()
+    profile = get_profile(c, UID) or {}
+    answers = {"age": "34", "target": "60" if profile.get("goal") == "lose" else "90",
+               "times": "сніданок о 8, обід о 13, вечеря о 19",  # noqa: i18n
+               "foods": "гречка, курка, борщ", "water": "півтора літра",  # noqa: i18n
+               "habits": "багато роботи, хочу без підрахунків"}  # noqa: i18n
+    n = len(SENT)
+    press("rt:iv:start", _mid[0])
+    for key in rt.interview_questions(profile):
+        text(answers[key])
+    press("rt:iv:ok", _mid[0])
+    press("rt:on:b", _mid[0])
+    clicks = crawl(n, 40, seen)                # skip / stop / redo / toggles / example
+    press("rt:on:b", _mid[0])                  # the crawl may have switched things off
+    prefs = rt.get(c, UID)
+    jobs = scheduler.pending(c, UID, rt.JOB_KIND)
+    print(f"routine: meals={[m['time'] for m in prefs.meals]} water={prefs.water_times}"
+          f" on={prefs.meals_on}/{prefs.water_on} jobs={len(jobs)} interview={prefs.interview}")
+    if not (prefs.meals and prefs.meals_on and prefs.water_on and jobs):
+        ERRORS.append({"event": "ROUTINE_NOT_SAVED", "step": "routine", "error": repr(prefs)})
+    from lib.database import update_profile
+    update_profile(c, UID, nudge_optout=0)     # /quiet was toggled by the crawl above
+    # Tomorrow noon in the user's zone: daytime, and no meal in the last 90 min.
+    from datetime import datetime, time as dtime, timedelta
+    profile = get_profile(c, UID) or {}
+    real_now = rt._now
+    noon = datetime.combine(rt.local_day(profile) + timedelta(days=1), dtime(12, 0), rt._tz(profile))
+    rt._now = lambda: noon
+    outcomes = []
+    try:
+        meal_job = next(j for j in jobs if j.payload["slot"].startswith("m:"))
+        water_job = next(j for j in jobs if j.payload["slot"].startswith("w:"))
+        for job in (meal_job, water_job, meal_job):     # the repeat must not send twice
+            job.due_at = noon
+            outcomes.append(rt._deliver(c, job, profile))
+        rt.run_reminder(c, water_job)                   # the registered handler, end to end
+    finally:
+        rt._now = real_now
+    print("routine reminders:", outcomes)
+    if outcomes[0] != "sent" or outcomes[1] not in ("sent", "water_done") or outcomes[2] != "duplicate":
+        ERRORS.append({"event": "ROUTINE_REMINDER", "step": "routine", "error": repr(outcomes)})
+    c.close()
+    return clicks
+
+
 def _check_db(label):
     from lib.database import get_conn as gc
     from lib import billing
@@ -361,12 +417,14 @@ def main():
                 "/profile", "/premium", "/paysupport", "/memory", "/report", "/ask",
                 "/ask_new", "/plan", "/recipes", "/fav", "/recent", "/aliases", "/health",
                 "/language", "/timezone", "/quiet", "/recap", "/scan", "/menu", "/ai",
-                "/suggest_meal", "/help", "/privacy", "/terms", "/export", "/skip"):
+                "/suggest_meal", "/help", "/privacy", "/terms", "/export", "/skip", "/routine"):
         n = len(SENT)
         text(cmd)
         total += crawl(n, 25, seen)
     text("/ask що я їв сьогодні?")  # noqa: i18n
     text("можна мені торт?")  # noqa: i18n
+
+    total += routine_flow(seen)
 
     # Stars payment: pre-checkout and successful payment.
     STEP[0] = "pre_checkout"

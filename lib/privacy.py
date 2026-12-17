@@ -122,6 +122,8 @@ USER_TABLES: dict[str, str] = {
     "user_growth": "user_id",         # stream J: invite code, inviter's code, emoji-status consent
     "training_prefs": "user_id",      # usual training weekdays (lib/targets.py)
     "training_marks": "user_id",      # "training today" overrides per date
+    "routine_prefs": "user_id",       # meal / water times, reminder switches (lib/routine.py)
+    "routine_sent": "user_id",        # reminders sent, per day and slot
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
