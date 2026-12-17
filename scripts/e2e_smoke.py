@@ -441,6 +441,10 @@ def main():
 
     print(f"\nupdates sent: {_uid_counter[0] - 9000}, bot API calls: {len(SENT)},"
           f" button clicks: {total} ({len(seen)} distinct), openai calls: {len(OPENAI_CALLS)}")
+    prefixes: dict[str, int] = {}
+    for key in seen:
+        prefixes[key.split(":")[0]] = prefixes.get(key.split(":")[0], 0) + 1
+    print("buttons by prefix:", ", ".join(f"{k}={v}" for k, v in sorted(prefixes.items())))
     print(f"ERRORS: {len(ERRORS)}")
     by_event: dict = {}
     for e in ERRORS:

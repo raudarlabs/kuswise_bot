@@ -545,7 +545,7 @@ def format_recommendation(profile: dict, recommended: int, locale: str = "en") -
     from lib.i18n import t
     weight = profile.get("weight_kg") or 0
     goal = profile.get("goal") or "maintain"
-    macros = macro_gram_targets_from_profile(weight, goal)
+    macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"))
     age_v   = profile.get("age", "—")
     sex_v   = _sex_ua(profile.get("sex", ""), locale=locale)
     wt_v    = profile.get("weight_kg", "—")
@@ -589,10 +589,11 @@ def format_new_user_notification(
         f"👤 {_esc(name)} ({_esc(handle)}, id <code>{_esc(user_id)}</code>)",
         f"🎯 Goal: {goal_lbl}"
         + (f" → target <b>{_esc(tw)} kg</b>" if tw else ""),
-        f"⚖️ Weight: <b>{_esc(profile.get('weight_kg', '—'))} kg</b> · "
-        f"📏 Height: <b>{_esc(profile.get('height_cm', '—'))} cm</b>",
-        f"🎂 Age: <b>{_esc(profile.get('age', '—'))}</b> · {sex_lbl} · "
-        f"🏋️ Gym: <b>{_esc(profile.get('gym_per_week', '—'))}/week</b>",
+        # height and gym are optional since 2026-12-17 (not asked in onboarding)
+        f"⚖️ Weight: <b>{_esc(profile.get('weight_kg') or '—')} kg</b>"
+        + (f" · 📏 Height: <b>{_esc(profile['height_cm'])} cm</b>" if profile.get("height_cm") else ""),
+        f"🎂 Age: <b>{_esc(profile.get('age') or '—')}</b> · {sex_lbl}"
+        + (f" · 🏋️ Gym: <b>{_esc(profile['gym_per_week'])}/week</b>" if profile.get("gym_per_week") else ""),
         f"🔥 Calorie target: <b>{_esc(profile.get('daily_calorie_target', '—'))} kcal/day</b>",
     ]
     if wd:
@@ -600,7 +601,9 @@ def format_new_user_notification(
     return "\n".join(lines)
 
 
-def format_profile(profile: dict, locale: str = "en") -> str:
+def format_profile(profile: dict, locale: str = "en", training_days=None) -> str:
+    """``training_days``: the usual training weekdays (a set, Monday = 0)
+    when known — shown instead of the old "N per week" line."""
     from lib.i18n import t
     if not profile:
         return t("profile.empty", locale)
@@ -609,7 +612,7 @@ def format_profile(profile: dict, locale: str = "en") -> str:
     weight = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight and goal:
-        macros = macro_gram_targets_from_profile(weight, goal)
+        macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"))
     else:
         macros = macro_gram_targets(target) if target else {"protein": 0, "carbs": 0, "fat": 0}
 
@@ -633,10 +636,13 @@ def format_profile(profile: dict, locale: str = "en") -> str:
         lines.append(t("profile.weight", locale, v=profile["weight_kg"]))
     if profile.get("height_cm"):
         lines.append(t("profile.height", locale, v=profile["height_cm"]))
-    lines += [
-        t("profile.gym",    locale, v=_gym_ua(profile.get("gym_per_week") or "", locale)),
-        t("profile.goal",   locale, v=_goal_ua(profile.get("goal") or "", locale)),
-    ]
+    if training_days is not None:
+        days = (", ".join(t(f"training.day.{d}", locale) for d in sorted(training_days))
+                if training_days else t("training.no_days", locale))
+        lines.append(t("training.profile_line", locale, days=days))
+    elif profile.get("gym_per_week"):
+        lines.append(t("profile.gym", locale, v=_gym_ua(profile.get("gym_per_week") or "", locale)))
+    lines.append(t("profile.goal", locale, v=_goal_ua(profile.get("goal") or "", locale)))
     tw = profile.get("target_weight_kg")
     if tw and goal in ("lose", "gain") and weight:
         delta = float(weight) - float(tw)
@@ -716,10 +722,16 @@ def format_today_progress(
     first_name: str | None = None,
     profile: dict | None = None,
     streak: dict | None = None,
+    day_targets: dict | None = None,
 ) -> str:
+    """``day_targets`` (``lib.targets.for_day``) overrides the norm and the
+    macro targets for this day — it carries the training-day bonus."""
     from lib.i18n import t
     from lib.datehelpers import format_date_long
     from lib.config import fiber_target_g, sugar_limit_g
+
+    if day_targets and day_targets.get("calories"):
+        daily_cal_target = int(day_targets["calories"])
 
     locale = (profile or {}).get("lang") or "en"
     if locale not in ("en", "uk"):
@@ -727,9 +739,15 @@ def format_today_progress(
 
     date_display = format_date_long(datetime.now(LOCAL_TZ), locale)
     if profile and profile.get("weight_kg") and profile.get("goal"):
-        macros = macro_gram_targets_from_profile(profile["weight_kg"], profile["goal"])
+        macros = macro_gram_targets_from_profile(profile["weight_kg"], profile["goal"],
+                                                 profile.get("target_weight_kg"))
     else:
         macros = macro_gram_targets(daily_cal_target)
+    training_line = ""
+    if day_targets and day_targets.get("calories"):
+        macros = {k: day_targets.get(k, macros.get(k)) for k in ("protein", "carbs", "fat")}
+        if day_targets.get("training") and day_targets.get("bonus_kcal"):
+            training_line = t("training.today_line", locale, kcal=day_targets["bonus_kcal"]) + "\n"
     cal = log.get("calories", 0)
     p = log.get("protein", 0)
     c = log.get("carbs", 0)
@@ -777,6 +795,7 @@ def format_today_progress(
         f"{streak_block}"
         f"\n"
         f"{t('today.cal_line', locale, cur=round(cal), target=daily_cal_target, pct=_pct(cal, daily_cal_target))}\n"
+        f"{training_line}"
         f"\n"
         f"{t('today.protein_line', locale, cur=round(p), target=macros['protein'], pct=_pct(p, macros['protein']), g=g)}\n"
         f"{t('today.carbs_line', locale, cur=round(c), target=macros['carbs'], pct=_pct(c, macros['carbs']), g=g)}\n"
@@ -1082,10 +1101,14 @@ def format_yesterday(
     daily_cal_target: int,
     first_name: str | None = None,
     profile: dict | None = None,
+    day_targets: dict | None = None,
 ) -> str:
     """Yesterday's progress + meal list in one message."""
     from lib.i18n import t
     from lib.datehelpers import format_date_long
+
+    if day_targets and day_targets.get("calories"):
+        daily_cal_target = int(day_targets["calories"])
 
     locale = (profile or {}).get("lang") or "en"
     if locale not in ("en", "uk"):
@@ -1131,9 +1154,12 @@ def format_yesterday(
     meal_section = "\n".join(meal_lines)
 
     if profile and profile.get("weight_kg") and profile.get("goal"):
-        macros = macro_gram_targets_from_profile(profile["weight_kg"], profile["goal"])
+        macros = macro_gram_targets_from_profile(profile["weight_kg"], profile["goal"],
+                                                 profile.get("target_weight_kg"))
     else:
         macros = macro_gram_targets(daily_cal_target)
+    if day_targets and day_targets.get("calories"):
+        macros = {k: day_targets.get(k, macros.get(k)) for k in ("protein", "carbs", "fat")}
     sep = "━━━━━━━━━━━━━━━━━━━━━"
     return (
         f"{t('yesterday.header', locale, date=date_display)}\n"

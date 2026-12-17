@@ -38,9 +38,13 @@ PURPOSE_GOAL = {"lose": "lose", "gain": "gain", "train": "maintain"}
 # Profile questions per purpose, in order. "sex" and "gym" are buttons,
 # the rest are numbers typed by the user.
 QUESTIONS: dict[str, tuple[str, ...]] = {
-    "lose": ("sex", "age", "weight", "height", "target"),
-    "gain": ("sex", "age", "weight", "height", "target"),
-    "train": ("sex", "age", "weight", "height", "gym"),
+    # 2026-12-17 (owner): height is no longer asked — the norm never used it
+    # (only the direct tone's BMI check does, and asks it then). "train"
+    # asks the usual training weekdays ("days") instead of a weekly count:
+    # training days get a higher norm (lib/targets.py).
+    "lose": ("sex", "age", "weight", "target"),
+    "gain": ("sex", "age", "weight", "target"),
+    "train": ("sex", "age", "weight", "days"),
 }
 # awaiting_input_type value while a typed answer is expected.
 INPUT_PREFIX = "onb_"
@@ -76,6 +80,7 @@ def answered_questions(profile: dict | None) -> set[str]:
     done = set()
     for q, col in (("sex", "sex"), ("age", "age"), ("weight", "weight_kg"),
                    ("height", "height_cm"), ("gym", "gym_per_week"),
+                   ("days", "gym_per_week"),  # stamped when the weekday picker is closed
                    ("target", "target_weight_kg")):
         if p.get(col) not in (None, ""):
             done.add(q)

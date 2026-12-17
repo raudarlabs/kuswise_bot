@@ -2385,7 +2385,7 @@ def get_adherence_stats(conn, user_id: int, *,
     weight = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight and goal:
-        macros = macro_gram_targets_from_profile(float(weight), goal)
+        macros = macro_gram_targets_from_profile(float(weight), goal, profile.get("target_weight_kg"))
     else:
         macros = macro_gram_targets(cal_target)
     p_target = macros.get("protein") or 1

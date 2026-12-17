@@ -120,6 +120,8 @@ USER_TABLES: dict[str, str] = {
     "insight_prefs": "user_id",       # stream I: seasonal tips on/off + stamps
     "report_links": "user_id",        # stream I: /report links (N7)
     "user_growth": "user_id",         # stream J: invite code, inviter's code, emoji-status consent
+    "training_prefs": "user_id",      # usual training weekdays (lib/targets.py)
+    "training_marks": "user_id",      # "training today" overrides per date
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing

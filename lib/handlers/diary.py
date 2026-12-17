@@ -240,6 +240,11 @@ def _ask(conn, chat_id: int, user_id: int, question: str, purpose: str, locale: 
             skip_row,
         ]})
         return
+    if question == "days":
+        set_awaiting_input(conn, user_id, None)
+        from lib.handlers import training as training_handlers
+        training_handlers.ask_days(conn, chat_id, user_id, locale, "o", extra_rows=[skip_row])
+        return
     if question == "gym":
         set_awaiting_input(conn, user_id, None)
         send_message(chat_id, _t("diary_e.ask_gym", locale), reply_markup={"inline_keyboard": [
@@ -273,7 +278,7 @@ def _finish_weight_purpose(conn, chat_id, user_id, profile, purpose, locale, fir
     if not weight:
         _finish(conn, chat_id, user_id, locale, first_name, "diary_e.done_later")
         return
-    rec = config_mod.calorie_target_from_profile(float(weight), goal)
+    rec = config_mod.calorie_target_from_profile(float(weight), goal, profile.get("target_weight_kg"))
     update_profile(conn, user_id, goal=goal, recommended_calorie_target=rec,
                    daily_calorie_target=rec)
     try:
@@ -510,6 +515,9 @@ def card_text(conn, meal: dict, profile: dict, asks: set[str], tip_key: str | No
     except Exception as exc:
         error("diary_day_total_failed", exc=exc, user_id=user_id)
     target = profile.get("daily_calorie_target") if diary.shows_calorie_target(prefs, profile) else None
+    if target and user_id:
+        from lib import targets as targets_mod  # training day: a higher norm
+        target = targets_mod.for_day(conn, user_id, profile, meal["date"], target)["calories"]
     health_profile = None
     try:
         health_profile = get_health_profile(conn, user_id)

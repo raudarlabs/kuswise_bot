@@ -44,6 +44,7 @@ from lib.database import (
     get_latest_recommendation,
 )
 from lib.log import setup_sentry, http_handler, error
+from lib import targets as targets_mod  # training-day norm
 from lib import flags
 from lib import quotas  # stream C: share_recap limit (FIX_PLAN 2.5)
 from lib.initdata import verify_init_data  # FIX_PLAN 2.8: one implementation
@@ -959,6 +960,8 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
             referrals.check(conn, user_id)  # settle this user's own invite
         except Exception:
             print("referral check error:", traceback.format_exc(), flush=True)
+        training_days = sorted(targets_mod.get_days(conn, user_id))
+        training_marks = targets_mod.get_marks(conn, user_id)
         if flags.is_enabled("growth", user_id):
             try:
                 growth = _growth_blob(conn, user, profile, locale, start,
@@ -979,7 +982,7 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
     weight_kg = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight_kg and goal:
-        macros = macro_gram_targets_from_profile(float(weight_kg), goal)
+        macros = macro_gram_targets_from_profile(float(weight_kg), goal, profile.get("target_weight_kg"))
     else:
         macros = macro_gram_targets(cal_target)
 
@@ -1070,6 +1073,12 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
         "water_ml":  water_target,
     }
 
+    # Training days: the page raises the norm on those dates (targetsFor).
+    training_blob = {"days": training_days, "marks": training_marks,
+                     "kcal": 0, "carbs": 0, "protein": 0}
+    if profile.get("daily_calorie_target"):
+        training_blob.update(targets_mod.bonus(profile))
+
     return {
         "user":              {"first_name": first_name, "username": username},
         "today":             today,
@@ -1080,6 +1089,7 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
         "preload_days":      PRELOAD_DAYS,
         "profile":           profile_blob,
         "targets":           targets_blob,
+        "training":          training_blob,
         "today_blob":        today_blob,
         "history":           history_map,
         "adherence":         adherence,
@@ -2425,8 +2435,27 @@ __GROWTH_PROFILE__
     return '';
   }
 
+  // Targets for one date: the base norm plus the training-day bonus.
+  function isTrainingDay(iso) {
+    var tr = DATA.training || {};
+    if (!iso || !tr.kcal) return false;
+    if (tr.marks && Object.prototype.hasOwnProperty.call(tr.marks, iso)) return !!tr.marks[iso];
+    var wd = (fromISO(iso).getDay() + 6) % 7;   // Monday = 0, as on the server
+    return (tr.days || []).indexOf(wd) !== -1;
+  }
+  function targetsFor(iso) {
+    var base = DATA.targets || {};
+    if (!isTrainingDay(iso)) return base;
+    var tr = DATA.training, out = {};
+    for (var k in base) { if (Object.prototype.hasOwnProperty.call(base, k)) out[k] = base[k]; }
+    out.calories = (base.calories || 0) + tr.kcal;
+    out.carbs = (base.carbs || 0) + (tr.carbs || 0);
+    out.protein = (base.protein || 0) + (tr.protein || 0);
+    return out;
+  }
+
   function renderOverview(blob) {
-    var t = DATA.targets;
+    var t = targetsFor(blob.date);
     var log = blob.log;
     var cal = log.calories || 0;
     var p = log.protein || 0, c = log.carbs || 0, f = log.fat || 0;
@@ -2546,7 +2575,7 @@ __GROWTH_PROFILE__
   }
 
   function renderSummary(blob) {
-    var t = DATA.targets;
+    var t = targetsFor(blob.date);
     var log = blob.log;
     var cal = log.calories || 0;
     var p = log.protein || 0, c = log.carbs || 0, f = log.fat || 0;
@@ -2611,7 +2640,7 @@ __GROWTH_PROFILE__
   function renderMeals(blob) {
     var header = document.getElementById('mealsDateHeader');
     header.textContent = formatLongDate(blob.date);
-    var t = DATA.targets;
+    var t = targetsFor(blob.date);
     var calTarget = t.calories || 1;
     var log = blob.log || {};
     var list = document.getElementById('mealsList');

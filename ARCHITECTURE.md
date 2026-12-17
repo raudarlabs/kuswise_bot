@@ -161,7 +161,7 @@ The single biggest file in the system (~3000 lines). Responsibilities:
 
 - **HTTP entry**: `BaseHTTPRequestHandler.do_POST()` validates Telegram's secret token (`X-Telegram-Bot-Api-Secret-Token`) via constant-time HMAC, caps body size at 512 KB (`MAX_WEBHOOK_BYTES`), parses JSON.
 - **Dispatch**: `process_update()` routes by update kind — `callback_query`, `message` (text / photo / voice), and message subkinds.
-- **Onboarding gate**: any incomplete profile is funneled through `handle_onboarding_text()` until age / sex / weight / height / gym / goal are set.
+- **Onboarding gate**: any incomplete profile is funneled through `handle_onboarding_text()` until sex / age / weight / goal (and a target weight for lose / gain) are set. Height and trainings-per-week left the survey on 2026-12-17: height is asked only when the user picks the direct tone (BMI check, `lib/handlers/training.py`); training weekdays are picked in the `train` purpose or in `/profile`.
 - **State machine**: a single column `user_profiles.awaiting_input_type` gates inbound text and photos to the right specialised handler (see [section 7](#7-state-machine)).
 - **Callback router**: 16+ callback prefixes (`onb:`, `meal_type:`, `mod:`, `pick:`, `barcode:`, `menu:`, `plan:`, `suggest:`, `meal_edit:`, `meal_del:`, `fav:`, `relog:`, `undo:`, `water:`, `prof:`, `tz:`, `h:`, `lang:`).
 - **Quota enforcement**: every AI call goes through `_enforce_quota(conn, chat_id, user_id, action)` which atomically increments a `usage_quota` row keyed on `(user_id, action, day)`.

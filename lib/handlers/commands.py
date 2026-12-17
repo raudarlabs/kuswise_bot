@@ -299,7 +299,18 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
                 kb = {"inline_keyboard": list(kb.get("inline_keyboard") or []) + [[profile_button(profile)]]}
         except Exception as exc:
             error("profile_wellbeing_button_failed", exc=exc, user_id=user_id)
-        send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile)), reply_markup=kb)
+        # Training days: shown in the card, changed with one button.
+        training_days = None
+        try:
+            from lib import targets as _targets
+            from lib.handlers import training as _training
+            training_days = _targets.get_days(conn, user_id)
+            kb = {"inline_keyboard": list(kb.get("inline_keyboard") or [])
+                  + [[_training.profile_button(i18n_mod.locale_of(profile))]]}
+        except Exception as exc:
+            error("profile_training_failed", exc=exc, user_id=user_id)
+        send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile),
+                                             training_days=training_days), reply_markup=kb)
         return
 
     if cmd == "/today" or cmd == "/meals":
@@ -326,10 +337,20 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         except Exception as _streak_exc:  # don't block the view on streak issues
             error("streak_fetch_failed", exc=_streak_exc, user_id=user_id)
 
+        # Training day: a higher norm and a one-tap switch for this date.
+        locale = i18n_mod.locale_of(profile)
+        day_targets, training_row = None, None
+        try:
+            from lib import targets as _targets
+            from lib.handlers import training as _training
+            day_targets = _targets.for_day(conn, user_id, profile, log["date"], cal_target)
+            training_row = _training.today_row(conn, user_id, profile, log["date"], locale)
+        except Exception as exc:
+            error("today_training_failed", exc=exc, user_id=user_id)
         progress_card = format_today_progress(
             log, cal_target, first_name, profile=profile, streak=streak_row,
+            day_targets=day_targets,
         )
-        locale = i18n_mod.locale_of(profile)
         if meals:
             # Build meal list WITHOUT the compact daily-totals header —
             # the progress card below already covers that ground in
@@ -338,13 +359,16 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
             macros = macro_gram_targets_from_profile(
                 (profile or {}).get("weight_kg"),
                 (profile or {}).get("goal") or "maintain",
+                (profile or {}).get("target_weight_kg"),
             )
             # The meals list keyboard powers per-meal edit/delete from
             # inside this combined message, matching the old /meals UX.
             send_message(
                 chat_id,
                 meal_list + "\n\n" + progress_card,
-                reply_markup=meals_list_keyboard(meals, locale=locale),
+                reply_markup={"inline_keyboard": list(
+                    meals_list_keyboard(meals, locale=locale).get("inline_keyboard") or [])
+                    + ([training_row] if training_row else [])},
             )
         else:
             # No meals yet today — show just the progress card with the
@@ -352,7 +376,8 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
             send_message(
                 chat_id,
                 progress_card,
-                reply_markup=main_menu_keyboard(locale=locale),
+                reply_markup=({"inline_keyboard": [training_row]} if training_row
+                              else main_menu_keyboard(locale=locale)),
             )
         return
 
@@ -455,7 +480,14 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         y = (now_user(profile) - timedelta(days=1)).strftime("%Y-%m-%d")
         log = get_log_for_date(conn, user_id, y)
         meals = get_meals_for_day(conn, user_id, y)
-        send_message(chat_id, format_yesterday(log, meals, cal_target, first_name, profile=profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        y_targets = None
+        try:
+            from lib import targets as _targets
+            y_targets = _targets.for_day(conn, user_id, profile, y, cal_target)
+        except Exception as exc:
+            error("yesterday_training_failed", exc=exc, user_id=user_id)
+        send_message(chat_id, format_yesterday(log, meals, cal_target, first_name, profile=profile,
+                                               day_targets=y_targets), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
 
     if cmd == "/history":

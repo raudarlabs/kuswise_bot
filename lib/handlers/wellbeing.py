@@ -277,6 +277,16 @@ def _tone_callback(conn, cb, user_id: int, chat_id: int, profile) -> None:
     if tone == tone_mod.DIRECT and not tone_mod.direct_allowed(profile):
         answer_callback_query(cb_id, _t("tone.direct_unavailable", profile))
         return
+    if tone == tone_mod.DIRECT:
+        # Height left the onboarding (2026-12-17); the BMI check of the
+        # direct tone asks for it here, once.
+        from lib.handlers import training as training_handlers
+        if training_handlers.needs_height_for_direct(profile):
+            answer_callback_query(cb_id)
+            if origin == "onb":
+                _edit_rows(cb, [])
+            training_handlers.ask_height_for_direct(conn, chat_id, user_id, profile, origin)
+            return
     tone_mod.set_tone(conn, user_id, tone)
     if profile is not None:
         profile["tone"] = tone

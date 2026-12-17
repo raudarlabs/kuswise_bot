@@ -435,8 +435,12 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         if not (30 <= w <= 300):
             send_message(chat_id, _t("onboarding.weight_range", profile))
             return
-        update_profile(conn, user_id, weight_kg=w, onboarding_step="awaiting_height")
-        send_message(chat_id, _t("onboarding.ask_height", profile))
+        # 2026-12-17 (owner): height and trainings-per-week are no longer
+        # asked — neither fed the norm. Users already parked on those
+        # steps are still handled below.
+        update_profile(conn, user_id, weight_kg=w, onboarding_step="awaiting_goal")
+        send_message(chat_id, _t("onboarding.ask_goal", profile),
+                     reply_markup=goal_keyboard(locale=i18n_mod.locale_of(profile)))
 
     elif step == "awaiting_height":
         h = _parse_int(text)
@@ -477,7 +481,7 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         # finalise immediately. Same rationale as the maintain
         # branch in the goal callback: each extra step at the finish
         # line was bouncing users.
-        rec = calorie_target_from_profile(float(current_w or 70), goal)
+        rec = calorie_target_from_profile(float(current_w or 70), goal, float(tw))
         update_profile(
             conn, user_id,
             target_weight_kg=float(tw),

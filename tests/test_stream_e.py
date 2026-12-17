@@ -142,14 +142,16 @@ def test_questions_depend_on_purpose():
     assert diary.next_question("diary", set()) is None
     assert diary.next_question("why", set()) is None
     assert diary.next_question("lose", set()) == "sex"
-    assert diary.next_question("lose", {"sex", "age", "weight", "height"}) == "target"
-    assert diary.next_question("train", {"sex", "age", "weight", "height"}) == "gym"
-    assert diary.next_question("gain", {"sex", "age", "weight", "height", "target"}) is None
+    # 2026-12-17: height is not asked; "train" asks training weekdays
+    assert diary.next_question("lose", {"sex", "age", "weight"}) == "target"
+    assert diary.next_question("train", {"sex", "age", "weight"}) == "days"
+    assert diary.next_question("gain", {"sex", "age", "weight", "target"}) is None
+    assert all("height" not in qs and "gym" not in qs for qs in diary.QUESTIONS.values())
 
 
 def test_answered_questions_reads_profile():
     p = {"sex": "male", "age": 30, "weight_kg": 70.0, "height_cm": None, "gym_per_week": "0"}
-    assert diary.answered_questions(p) == {"sex", "age", "weight", "gym"}
+    assert diary.answered_questions(p) == {"sex", "age", "weight", "gym", "days"}
 
 
 def test_parse_number_accepts_units_and_commas():
@@ -588,7 +590,7 @@ def test_purpose_lose_walks_questions_then_sets_target(env, monkeypatch):
     assert "onb:v2:sex:m" in _callbacks(env["bot"].sent[-1]["markup"])
     dh.handle_onb_callback(None, _cb("onb:v2:sex:f"))
     assert env["profile"]["awaiting_input_type"] == "onb_age"
-    for answer, nxt in (("33", "onb_weight"), ("82,5", "onb_height"), ("170", "onb_target")):
+    for answer, nxt in (("33", "onb_weight"), ("82,5", "onb_target")):
         assert dh.on_text(None, _msg(text=answer), answer, dict(env["profile"])) is True
         assert env["profile"]["awaiting_input_type"] == nxt
     # target above current weight for "lose" is refused
@@ -597,7 +599,8 @@ def test_purpose_lose_walks_questions_then_sets_target(env, monkeypatch):
     assert dh.on_text(None, _msg(text="75"), "75", dict(env["profile"])) is True
     assert env["profile"]["daily_calorie_target"] and env["profile"]["awaiting_input_type"] is None
     assert env["prefs"]["stage"] == "done"
-    assert "2100" in env["bot"].texts()[-1]
+    # "lose" is based on the target weight (75 kg), not the current 82.5
+    assert "1892" in env["bot"].texts()[-1]
 
 
 def test_text_that_is_not_a_number_abandons_the_question(env):

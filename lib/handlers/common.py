@@ -309,6 +309,7 @@ _TEXT_INPUT_STATES = frozenset({
     "barcode_grams", "barcode_manual", "timezone",
     "health_allergens", "health_conditions",
     "wellbeing_note",  # stream F: free-text note after "Other"
+    "tone_height", "tone_height_onb",  # height for the direct tone (lib/handlers/training.py)
 })
 
 

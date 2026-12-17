@@ -194,6 +194,7 @@ from lib.health import (
     render_labels as render_health_labels,
 )
 from lib import i18n as i18n_mod
+from lib import targets as targets_mod  # training-day norm
 from lib.bot_commands import build_commands
 from lib.handlers.common import (  # noqa: F401
     _enforce_quota,
@@ -255,7 +256,7 @@ def _save_barcode_meal(
     set_awaiting_input(conn, user_id, None)
 
     today_log = get_today_log(conn, user_id)
-    cal_target = profile.get("daily_calorie_target") or 2000
+    cal_target = targets_mod.today_calories(conn, user_id, profile)
     # Pass health_profile so the minimal log message renders allergen /
     # Crohn warnings only for users who actually have those configured.
     health_profile = get_health_profile(conn, user_id)

@@ -352,7 +352,8 @@ def handle_img_callback(conn, cb: dict, profile: dict) -> None:
         answer_callback_query(cb_id)
         count, kcal = save_delivery(conn, user_id, profile, pending)
         today = get_today_log(conn, user_id) or {}
-        target = profile.get("daily_calorie_target") or 2000
+        from lib import targets as targets_mod
+        target = targets_mod.today_calories(conn, user_id, profile)
         send_message(chat_id, _t(
             "recognition_k.delivery_saved", profile, n=count, kcal=int(round(kcal)),
             total=int(round(float(today.get("calories") or 0))), target=int(target),

@@ -97,7 +97,27 @@ def _clamp_weight(weight_kg: float | None) -> float:
     return max(WEIGHT_MIN_KG, min(WEIGHT_MAX_KG, w))
 
 
-def macro_gram_targets_from_profile(weight_kg: float | None, goal: str | None) -> dict:
+def basis_weight(weight_kg: float | None, goal: str | None,
+                 target_weight_kg: float | None = None) -> float:
+    """Weight the per-kg norms are applied to.
+
+    For ``lose`` with a lower target weight we use the target: grams per kg
+    of the *current* weight overshoot for heavy users (120 kg → ~3000 kcal,
+    about maintenance). Other goals use the current weight.
+    """
+    w = _clamp_weight(weight_kg)
+    if goal == "lose" and target_weight_kg:
+        try:
+            t = float(target_weight_kg)
+        except (TypeError, ValueError):
+            return w
+        if 0 < t < w:
+            return _clamp_weight(t)
+    return w
+
+
+def macro_gram_targets_from_profile(weight_kg: float | None, goal: str | None,
+                                    target_weight_kg: float | None = None) -> dict:
     """Grams of protein / carbs / fat for a user, given weight × goal.
 
     Fat is floored at `MIN_FAT_G` (40 g) to cover essential needs even for
@@ -107,7 +127,7 @@ def macro_gram_targets_from_profile(weight_kg: float | None, goal: str | None) -
     propagates correctly to the total kcal target.
     """
     per = MACRO_PER_KG.get(goal or "maintain", MACRO_PER_KG["maintain"])
-    w = _clamp_weight(weight_kg)
+    w = basis_weight(weight_kg, goal, target_weight_kg)
     return {
         "protein": round(w * per["protein"]),
         "carbs":   round(w * per["carbs"]),
@@ -115,9 +135,11 @@ def macro_gram_targets_from_profile(weight_kg: float | None, goal: str | None) -
     }
 
 
-def calorie_target_from_profile(weight_kg: float | None, goal: str | None) -> int:
-    """Total kcal for a user: sum of macro calories derived from weight × goal."""
-    m = macro_gram_targets_from_profile(weight_kg, goal)
+def calorie_target_from_profile(weight_kg: float | None, goal: str | None,
+                                target_weight_kg: float | None = None) -> int:
+    """Total kcal for a user: sum of macro calories derived from weight × goal
+    (target weight for ``lose``, see ``basis_weight``)."""
+    m = macro_gram_targets_from_profile(weight_kg, goal, target_weight_kg)
     return int(round(m["protein"] * 4 + m["carbs"] * 4 + m["fat"] * 9))
 
 
@@ -182,11 +204,17 @@ def profile_summary_line(profile: dict) -> str:
         profile.get("goal", "maintain"), "maintenance"
     )
     sex = profile.get("sex", "person")
-    return (
+    # Height is optional since 2026-12-17 (onboarding no longer asks it).
+    height = f"{profile['height_cm']} cm, " if profile.get("height_cm") else ""
+    line = (
         f"{profile.get('age', '?')}-year-old {sex}, "
-        f"{profile.get('height_cm', '?')} cm, {profile.get('weight_kg', '?')} kg, "
-        f"goal: {goal_en}, gym: {profile.get('gym_per_week', '0')}×/week"
+        f"{height}{profile.get('weight_kg', '?')} kg, "
+        f"goal: {goal_en}, gym: {profile.get('gym_per_week') or '0'}×/week"
     )
+    if profile.get("training_day"):
+        # set by lib.targets.profile_for_day
+        line += "; TODAY IS A TRAINING DAY (the daily target already includes the training bonus)"
+    return line
 
 
 # ---------- Meal analysis (photo/text) system prompt ----------

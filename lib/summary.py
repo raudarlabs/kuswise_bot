@@ -429,7 +429,9 @@ def score_days(conn, user_id: int, profile: dict | None, d_from: date, d_to: dat
                weight_goal: bool, no_numbers: bool = False) -> dict[str, dict | None]:
     days, tracked = load_days(conn, user_id, d_from, d_to)
     target = water_target(conn, user_id)
-    return {k: day_score(v, profile, weight_goal=weight_goal, water_tracked=tracked,
+    from lib import targets as targets_mod   # training days carry a higher norm
+    profiles = targets_mod.profiles_by_day(conn, user_id, profile, days.keys())
+    return {k: day_score(v, profiles.get(k, profile), weight_goal=weight_goal, water_tracked=tracked,
                          water_target=target, no_numbers=no_numbers)
             for k, v in days.items()}
 
@@ -604,6 +606,9 @@ def build_daily_summary(conn, user_id: int, day: str, profile: dict) -> str:
     2026-12 the totals were Kyiv's "today", so a London user's numbers did
     not match their meal list — FIX_PLAN 1.12).
     """
+    # Training day: the norm for ``day`` carries the bonus (lib/targets.py).
+    from lib import targets as targets_mod
+    profile = targets_mod.profile_for_day(conn, user_id, profile, day)
     text = None
     if enabled(user_id):
         try:

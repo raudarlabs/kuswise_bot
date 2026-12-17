@@ -470,8 +470,8 @@ def test_onboarding_ask_age_localizes():
     """2026-05: age is now Q2 (sex took Q1). Numbering swapped."""
     en = i18n_mod.t("onboarding.ask_age", locale="en")
     uk = i18n_mod.t("onboarding.ask_age", locale="uk")
-    assert en.startswith("2/6")
-    assert uk.startswith("2/6")
+    assert en.startswith("2/4")   # 2026-12: height and gym left the survey
+    assert uk.startswith("2/4")
     assert "old" in en.lower()
     assert "років" in uk.lower()
 
@@ -482,8 +482,8 @@ def test_onboarding_ask_sex_is_question_one():
     on the first interaction."""
     en = i18n_mod.t("onboarding.ask_sex", locale="en")
     uk = i18n_mod.t("onboarding.ask_sex", locale="uk")
-    assert en.startswith("1/6")
-    assert uk.startswith("1/6")
+    assert en.startswith("1/4")
+    assert uk.startswith("1/4")
 
 
 def test_onboarding_done_format_kwargs():
@@ -2337,6 +2337,7 @@ def test_text_input_states_constant_covers_dispatcher_guards():
         "barcode_grams", "barcode_manual", "timezone",
         "health_allergens", "health_conditions",
         "wellbeing_note",  # stream F
+        "tone_height", "tone_height_onb",
     })
 
 

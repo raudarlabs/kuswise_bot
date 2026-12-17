@@ -285,10 +285,11 @@ def handle_water_callback(conn, cb: dict) -> None:
     answer_callback_query(cb_id, _t("toast.unknown_action", profile))
 
 
-def _apply_new_weight(conn, user_id: int, new_weight: float, goal: str, source: str) -> dict:
+def _apply_new_weight(conn, user_id: int, new_weight: float, goal: str, source: str,
+                      target_weight_kg: float | None = None) -> dict:
     """Persist a weight change: history + profile + calorie + water recompute."""
     insert_weight(conn, user_id, new_weight, source=source)
-    new_cal = calorie_target_from_profile(new_weight, goal)
+    new_cal = calorie_target_from_profile(new_weight, goal, target_weight_kg)
     update_profile(
         conn, user_id,
         weight_kg=float(new_weight),
@@ -301,7 +302,7 @@ def _apply_new_weight(conn, user_id: int, new_weight: float, goal: str, source: 
         print("water recompute after weight change failed:", e, flush=True)
     return {
         "calories": new_cal,
-        "macros": macro_gram_targets_from_profile(new_weight, goal),
+        "macros": macro_gram_targets_from_profile(new_weight, goal, target_weight_kg),
     }
 
 
@@ -377,7 +378,8 @@ def handle_weight_input(
     target_weight = profile.get("target_weight_kg")
     source = "checkin"  # cron + /profile edit both call us; treat as checkin by default
 
-    result = _apply_new_weight(conn, user_id, float(new_weight), goal, source)
+    result = _apply_new_weight(conn, user_id, float(new_weight), goal, source,
+                               (profile or {}).get("target_weight_kg"))
     set_awaiting_input(conn, user_id, None)
 
     body = _weight_change_reply(

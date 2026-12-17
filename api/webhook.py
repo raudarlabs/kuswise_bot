@@ -301,6 +301,7 @@ from lib.handlers.meal_flow import (  # noqa: E402,F401
 from lib.handlers import privacy as privacy_handlers  # noqa: E402  # stream G
 from lib.handlers import wellbeing as wellbeing_handlers  # noqa: E402  # stream F: registers card/summary hooks + wellbeing.ask job
 from lib.handlers import diary as diary_handlers  # noqa: E402  # stream E
+from lib.handlers import training as training_handlers  # noqa: E402  # training days, height for the direct tone
 from lib.handlers import recognition as recognition_handlers  # noqa: E402  # stream K: photo router, dish variants
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
@@ -701,6 +702,10 @@ def process_update(update: dict) -> None:
                 handle_command(conn, message, mapped, first_name, profile)
                 return
 
+        # Height answer for the direct tone (asked once, when it is picked).
+        if user_id and training_handlers.on_text(conn, chat_id, user_id, text, profile):
+            return
+
         # stream E: diary_v2 — purpose questions, "✏️ fix", a reply to a
         # meal card, "there were 2 eggs" (N1, N2). No-op when the flag is off.
         if user_id and diary_handlers.on_text(conn, message, text, profile):
@@ -976,6 +981,9 @@ def _dispatch_callback(conn, cb: dict) -> None:
         return
     if data.startswith(wellbeing_handlers.PREFIXES):  # stream F: wb: / tone: (tone is picked in onboarding)
         wellbeing_handlers.handle_callback(conn, cb)
+        return
+    if data.startswith(training_handlers.PREFIX):  # training days (asked in onboarding too)
+        training_handlers.handle_callback(conn, cb)
         return
     # Everything below requires a completed profile.
     user_id = cb["from"]["id"]

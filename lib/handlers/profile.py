@@ -491,6 +491,15 @@ def handle_target_weight_input(
             return
 
     update_profile(conn, user_id, target_weight_kg=float(tw))
+    # A lower target changes the "lose" norm (it is based on the target
+    # weight). Recompute unless the user set their own calorie number.
+    if goal == "lose" and current_w is not None:
+        old_rec = profile.get("recommended_calorie_target")
+        rec = calorie_target_from_profile(float(current_w), goal, float(tw))
+        fields = {"recommended_calorie_target": rec}
+        if not profile.get("daily_calorie_target") or profile.get("daily_calorie_target") == old_rec:
+            fields["daily_calorie_target"] = rec
+        update_profile(conn, user_id, **fields)
     set_awaiting_input(conn, user_id, None)
     send_message(
         chat_id,
