@@ -49,18 +49,32 @@ except Exception:
 # Each QStash region has its own tokens and signing keys: the region where
 # the token is accepted is the one to use. The token travels in a curl
 # config read from stdin, never in argv.
-QSTASH_URL=""; CURRENT=""; NEXT=""
+QSTASH_URL=""; CURRENT=""; NEXT=""; REPORT=""
 for BASE in "https://qstash.upstash.io" "https://qstash-us-east-1.upstash.io"; do
-  KEYS_JSON=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
-              | curl -sS --max-time 20 -K - "${BASE}/v2/keys" 2>/dev/null || true)
+  RESP=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+         | curl -sS --max-time 20 -K - -w '\n%{http_code}' "${BASE}/v2/keys" 2>&1 || true)
+  CODE="${RESP##*$'\n'}"; KEYS_JSON="${RESP%$'\n'*}"
   CURRENT=$(printf '%s' "$KEYS_JSON" | field current)
   NEXT=$(printf '%s' "$KEYS_JSON" | field next)
-  unset KEYS_JSON
+  # QStash's own error text (never contains the token), for the diagnosis below
+  REPORT="${REPORT}  ${BASE}: HTTP ${CODE} $(printf '%s' "$KEYS_JSON" | head -c 160 | tr '\n' ' ')"$'\n'
+  unset RESP KEYS_JSON
   if [ -n "$CURRENT" ] && [ -n "$NEXT" ]; then QSTASH_URL="$BASE"; break; fi
 done
 if [ -z "$QSTASH_URL" ]; then
   echo "QStash did not accept this token (tried the EU and US regions). Nothing changed."
-  echo "Copy QSTASH_TOKEN from the QStash console once more and try again."
+  echo "What QStash answered:"
+  printf '%s' "$REPORT"
+  # The shape of what was pasted, without its value.
+  printf '%s' "$TOKEN" | python3 -c "
+import base64, json, sys
+t = sys.stdin.read()
+print(f'  pasted: {len(t)} characters, starts with eyJ: {t.startswith(\"eyJ\")}')
+try:
+    d = json.loads(base64.b64decode(t + '=' * (-len(t) % 4)))
+    print('  decodes to fields:', ', '.join(sorted(d)) if isinstance(d, dict) else type(d).__name__)
+except Exception:
+    print('  does not decode as a QStash token (base64 JSON)')"
   exit 1
 fi
 echo "Token accepted, region: $QSTASH_URL"
