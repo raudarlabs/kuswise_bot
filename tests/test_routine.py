@@ -495,3 +495,25 @@ def test_what_to_eat_button_passes_the_slot_and_interview_facts(bot, monkeypatch
     assert seen["hint"] == "Suggest a snack. About the user: Eats at the office canteen"
     assert bot.prefs[UID]["unanswered"] == 0          # a tap counts as a reaction
     assert len(rt.suggest_hint(None, UID, bot.profile)) <= 200
+
+
+def test_card_says_when_reminders_are_hourly(bot, monkeypatch):
+    hourly = i18n.t("routine.card_hint_hourly", locale="uk")
+    monkeypatch.setattr(scheduler, "qstash_enabled", lambda: False)
+    rh.send_card(None, UID, UID, bot.profile)
+    assert hourly in bot.sent[-1]
+    monkeypatch.setattr(scheduler, "qstash_enabled", lambda: True)
+    rh.send_card(None, UID, UID, bot.profile)
+    assert hourly not in bot.sent[-1]
+
+
+def test_staging_qstash_script_keeps_secrets_off_argv_and_names_staging():
+    src = (ROOT / "scripts/set_staging_qstash.sh").read_text()
+    assert "read -r -s" in src                       # hidden input
+    assert "curl -sS --max-time 20 -K -" in src      # token via stdin config, not argv
+    assert "git-staging" in src and "preview staging" in src
+    assert not re.search(r"vercel env (add|rm) \S+ production", src)   # staging only
+    for name in ("QSTASH_TOKEN", "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY",
+                 "QSTASH_URL", "SCHEDULER_WAKE_URL"):
+        assert f"put {name} " in src
+    assert 'echo "$TOKEN"' not in src and "echo $TOKEN" not in src

@@ -53,6 +53,7 @@
   "routine.card_paused": "⏸ Нагадування на паузі.",
   "routine.card_next": "Наступне нагадування: {time}",
   "routine.card_hint": "Нагадування приходять лише якщо їх увімкнено.",
+  "routine.card_hint_hourly": "⏱ Поки що нагадування приходять на початку години: «13:30» надійде о 14:00.",
   "routine.state_on": "увімкнено ✅",
   "routine.state_off": "вимкнено",
   "routine.btn_toggle_meals": "🍽 Нагадування про їжу: {state}",

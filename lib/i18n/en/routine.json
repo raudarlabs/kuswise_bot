@@ -53,6 +53,7 @@
   "routine.card_paused": "⏸ Reminders are paused.",
   "routine.card_next": "Next reminder: {time}",
   "routine.card_hint": "Reminders arrive only when turned on.",
+  "routine.card_hint_hourly": "⏱ For now reminders arrive at the start of the hour: “13:30” comes at 14:00.",
   "routine.state_on": "on ✅",
   "routine.state_off": "off",
   "routine.btn_toggle_meals": "🍽 Meal reminders: {state}",

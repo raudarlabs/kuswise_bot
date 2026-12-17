@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from lib import i18n as i18n_mod
 from lib import routine as rt
+from lib import scheduler
 from lib import targets
 from lib.database import get_profile, set_awaiting_input, update_profile
 from lib.log import error
@@ -104,6 +105,9 @@ def card(prefs: rt.Prefs, profile: dict | None, locale: str) -> tuple[str, dict]
     if (profile or {}).get("nudge_optout") and prefs.any_on:
         lines += ["", _t("routine.quiet_note", locale)]
     lines += ["", _t("routine.card_hint", locale)]
+    if not scheduler.qstash_enabled():
+        # No exact-time wake-ups configured: jobs run on the hourly sweep.
+        lines.append(_t("routine.card_hint_hourly", locale))
     rows = [
         [_btn(_t("routine.btn_toggle_meals", locale, state=on if prefs.meals_on else off), "tg:m")],
         [_btn(_t("routine.btn_toggle_water", locale, state=on if prefs.water_on else off), "tg:w")],

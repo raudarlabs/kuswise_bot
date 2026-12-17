@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Turn on exact-time reminders for the TEST bot: put the QStash settings into
+# Vercel (Preview, branch staging). See lib/scheduler.py ("Environment").
+#
+# You need a free Upstash account with QStash opened once
+# (https://console.upstash.com/qstash). The console shows QSTASH_URL and
+# QSTASH_TOKEN; this script asks for the region and the token only.
+#
+# What it does:
+#   1. reads the token without echo;
+#   2. asks QStash for the account's signing keys with that token (this also
+#      proves the token is valid for the chosen region);
+#   3. stores QSTASH_TOKEN, QSTASH_URL, QSTASH_CURRENT_SIGNING_KEY,
+#      QSTASH_NEXT_SIGNING_KEY and SCHEDULER_WAKE_URL for Preview (staging).
+#
+# Nothing secret is printed, written to disk or put on a command line (the
+# token goes to curl and to `vercel env add` through stdin). Production is
+# not touched. Rebuild staging afterwards: env changes need a new deploy.
+#
+# Usage: bash scripts/set_staging_qstash.sh
+set -euo pipefail
+
+PROJECT=kuswise-bot
+SCOPE=vicgorlenko-6241s-projects
+# Without SCHEDULER_WAKE_URL the scheduler would point QStash at the
+# PRODUCTION host (VERCEL_PROJECT_PRODUCTION_URL): staging must name itself.
+WAKE_URL="https://kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app/api/cron_scheduler"
+
+echo "QStash region (the console shows it in QSTASH_URL):"
+echo "  1) EU  https://qstash.upstash.io  (default)"
+echo "  2) US  https://qstash-us-east-1.upstash.io"
+read -r -p "Region [1]: " REGION
+case "${REGION:-1}" in
+  1|eu|EU) QSTASH_URL="https://qstash.upstash.io" ;;
+  2|us|US) QSTASH_URL="https://qstash-us-east-1.upstash.io" ;;
+  *) echo "Unknown region. Nothing changed."; exit 1 ;;
+esac
+
+read -r -s -p "QSTASH_TOKEN (input hidden): " TOKEN; echo
+[ -n "$TOKEN" ] || { echo "Empty token. Nothing changed."; exit 1; }
+case "$TOKEN" in
+  *[!A-Za-z0-9=_+/.-]*) echo "The token has unexpected characters. Nothing changed."; exit 1 ;;
+esac
+
+# The token travels in a curl config read from stdin, never in argv.
+KEYS_JSON=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+            | curl -sS --max-time 20 -K - "${QSTASH_URL}/v2/keys" || true)
+CURRENT=$(printf '%s' "$KEYS_JSON" | python3 -c "
+import json, sys
+try:
+    print((json.load(sys.stdin) or {}).get('current') or '')
+except Exception:
+    print('')")
+NEXT=$(printf '%s' "$KEYS_JSON" | python3 -c "
+import json, sys
+try:
+    print((json.load(sys.stdin) or {}).get('next') or '')
+except Exception:
+    print('')")
+unset KEYS_JSON
+if [ -z "$CURRENT" ] || [ -z "$NEXT" ]; then
+  echo "QStash did not accept this token in the chosen region. Nothing changed."
+  echo "Check that the region matches QSTASH_URL in the console and try again."
+  exit 1
+fi
+
+put() {  # put NAME VALUE — the value goes through stdin
+  vercel env rm "$1" preview staging --project "$PROJECT" --scope "$SCOPE" --yes >/dev/null 2>&1 || true
+  printf '%s' "$2" | vercel env add "$1" preview staging --project "$PROJECT" --scope "$SCOPE" >/dev/null
+  echo "  set $1"
+}
+
+echo "Saving to Vercel, Preview (staging):"
+put QSTASH_TOKEN "$TOKEN"
+put QSTASH_CURRENT_SIGNING_KEY "$CURRENT"
+put QSTASH_NEXT_SIGNING_KEY "$NEXT"
+put QSTASH_URL "$QSTASH_URL"
+put SCHEDULER_WAKE_URL "$WAKE_URL"
+unset TOKEN CURRENT NEXT
+
+echo
+echo "Done. QStash will call: $WAKE_URL"
+echo "Now staging has to be rebuilt (push any commit to the staging branch)."
