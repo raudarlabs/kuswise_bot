@@ -26,7 +26,15 @@ SCOPE=vicgorlenko-6241s-projects
 # PRODUCTION host (VERCEL_PROJECT_PRODUCTION_URL): staging must name itself.
 WAKE_URL="https://kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app/api/cron_scheduler"
 
-read -r -s -p "QSTASH_TOKEN (input hidden, paste and press Enter): " TOKEN; echo
+# Pasting into a hidden prompt is unreliable in some terminals (only part of
+# the text arrives), so the token is taken from the clipboard: copy it in the
+# console, press Enter here. Typing or pasting it at the prompt still works.
+echo "In the QStash console, click the copy icon next to QSTASH_TOKEN."
+read -r -s -p "Then press Enter here (or paste the token and press Enter): " TOKEN; echo
+FROM_CLIPBOARD=0
+if [ ${#TOKEN} -lt 20 ] && command -v pbpaste >/dev/null; then
+  TOKEN=$(pbpaste 2>/dev/null || true); FROM_CLIPBOARD=1
+fi
 # The console copies either the bare value or a whole line such as
 # QSTASH_TOKEN="..." or export QSTASH_TOKEN='...': keep only the value.
 TOKEN="${TOKEN#"${TOKEN%%[![:space:]]*}"}"; TOKEN="${TOKEN%"${TOKEN##*[![:space:]]}"}"
@@ -78,6 +86,8 @@ except Exception:
   exit 1
 fi
 echo "Token accepted, region: $QSTASH_URL"
+# Do not leave the token in the clipboard.
+if [ "$FROM_CLIPBOARD" = 1 ] && command -v pbcopy >/dev/null; then printf '' | pbcopy; fi
 
 put() {  # put NAME VALUE — the value goes through stdin
   vercel env rm "$1" preview staging --project "$PROJECT" --scope "$SCOPE" --yes >/dev/null 2>&1 || true
