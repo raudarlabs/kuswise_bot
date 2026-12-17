@@ -35,8 +35,16 @@ FROM_CLIPBOARD=0
 if [ ${#TOKEN} -lt 20 ] && command -v pbpaste >/dev/null; then
   TOKEN=$(pbpaste 2>/dev/null || true); FROM_CLIPBOARD=1
 fi
-# The console copies either the bare value or a whole line such as
-# QSTASH_TOKEN="..." or export QSTASH_TOKEN='...': keep only the value.
+# The console's copy button copies a whole .env block (QSTASH_URL,
+# QSTASH_TOKEN, both signing keys, one per line): take the QSTASH_TOKEN line.
+if printf '%s' "$TOKEN" | grep -q 'QSTASH_TOKEN'; then
+  TOKEN=$(printf '%s\n' "$TOKEN" | python3 -c "
+import re, sys
+m = re.search(r'QSTASH_TOKEN\s*[=:]\s*[\"\']?([A-Za-z0-9=_+/.-]+)', sys.stdin.read())
+print(m.group(1) if m else '')")
+fi
+# Or the bare value, or one line such as QSTASH_TOKEN="..." or
+# export QSTASH_TOKEN='...': keep only the value.
 TOKEN="${TOKEN#"${TOKEN%%[![:space:]]*}"}"; TOKEN="${TOKEN%"${TOKEN##*[![:space:]]}"}"
 TOKEN="${TOKEN#export }"; TOKEN="${TOKEN#QSTASH_TOKEN=}"; TOKEN="${TOKEN#QSTASH_TOKEN: }"
 TOKEN="${TOKEN#\"}"; TOKEN="${TOKEN%\"}"; TOKEN="${TOKEN#\'}"; TOKEN="${TOKEN%\'}"
