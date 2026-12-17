@@ -1,5 +1,5 @@
 """Training days: the weekday picker, the "training today" button, and the
-one-off height question for the direct tone.
+one-off age / height questions for the direct tone.
 
 Callbacks (prefix ``trn:``):
 
@@ -25,7 +25,7 @@ from lib.telegram_helpers import (
 )
 
 PREFIX = "trn:"
-TONE_HEIGHT_STATES = ("tone_height", "tone_height_onb")
+TONE_STATES = ("tone_age", "tone_height")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BUCKETS = ((0, "0"), (2, "1-2"), (4, "3-4"), (6, "5-6"), (7, "7"))
 
@@ -169,44 +169,69 @@ def handle_callback(conn, cb: dict) -> None:
     answer_callback_query(cb_id, _t("toast.unknown_action", locale))
 
 
-# ---------- height for the direct tone ----------
+# ---------- age and height for the direct tone ----------
 
-def needs_height_for_direct(profile: dict | None) -> bool:
-    """Onboarding no longer asks height; the direct tone still needs a BMI
-    check, so height is asked once, at that moment, if weight is known."""
+def missing_for_direct(profile: dict | None) -> str | None:
+    """What the direct tone still needs to know: ``"age"`` (18+ rule), then
+    ``"height"`` (BMI check, only when the weight is known), else None. The
+    basic onboarding asks neither, so they are asked once, at this moment."""
     p = profile or {}
-    return bool(p.get("weight_kg")) and not p.get("height_cm")
+    if not p.get("age"):
+        return "age"
+    if p.get("weight_kg") and not p.get("height_cm"):
+        return "height"
+    return None
 
 
-def ask_height_for_direct(conn, chat_id: int, user_id: int, profile: dict | None, origin: str) -> None:
-    state = "tone_height_onb" if origin == "onb" else "tone_height"
-    set_awaiting_input(conn, user_id, state)
-    send_message(chat_id, _t("training.tone_ask_height", i18n_mod.locale_of(profile)))
+def ask_for_direct(conn, chat_id: int, user_id: int, profile: dict | None) -> None:
+    what = missing_for_direct(profile)
+    if not what:
+        return
+    set_awaiting_input(conn, user_id, f"tone_{what}")
+    send_message(chat_id, _t(f"training.tone_ask_{what}", i18n_mod.locale_of(profile)))
 
 
 def on_text(conn, chat_id: int, user_id: int, text: str, profile: dict | None) -> bool:
-    """The height answer for the direct tone. True = handled. Anything that
-    is not a number abandons the question (no input state may trap a typed
-    meal, CLAUDE.md scar 5.10) and the tone stays as it was."""
+    """The age / height answer for the direct tone. True = handled. Anything
+    that is not a number abandons the question (no input state may trap a
+    typed meal, CLAUDE.md scar 5.10) and the tone stays as it was."""
     state = (profile or {}).get("awaiting_input_type")
-    if state not in TONE_HEIGHT_STATES or not text or text.startswith("/"):
+    if state not in TONE_STATES or not text or text.startswith("/"):
         return False
+    from lib import targets
     from lib import tone as tone_mod
     locale = i18n_mod.locale_of(profile)
-    cleaned = re.sub(r"\s*(cm|см)\.?$", "", text.strip().lower().replace(",", "."))  # noqa: i18n
+    what = state[len("tone_"):]
+    cleaned = re.sub(r"\s*(cm|см|years|y\.o\.|років|роки|рік)\.?$", "",  # noqa: i18n
+                     text.strip().lower().replace(",", "."))
     try:
-        height = float(cleaned)
+        value = float(cleaned)
     except ValueError:
         set_awaiting_input(conn, user_id, None)
         if profile is not None:
             profile["awaiting_input_type"] = None
         return False
-    if not (100 <= height <= 250):
-        send_message(chat_id, _t("training.tone_height_range", locale))
+    lo, hi = (10, 100) if what == "age" else (100, 250)
+    if not (lo <= value <= hi):
+        send_message(chat_id, _t(f"training.tone_{what}_range", locale))
         return True
-    update_profile(conn, user_id, height_cm=int(round(height)))
+    if what == "age":
+        update_profile(conn, user_id, age=int(value))
+    else:
+        update_profile(conn, user_id, height_cm=int(round(value)))
     set_awaiting_input(conn, user_id, None)
     fresh = get_profile(conn, user_id) or {}
+    if what == "age":
+        try:
+            targets.recompute_norm(conn, user_id, fresh)   # age feeds the norm
+        except Exception as exc:
+            error("tone_age_recompute_failed", exc=exc, user_id=user_id)
+        if int(value) < tone_mod.MIN_AGE_DIRECT:
+            send_message(chat_id, _t("tone.direct_unavailable", locale))
+            return True
+        if missing_for_direct(fresh):
+            ask_for_direct(conn, chat_id, user_id, fresh)
+            return True
     try:
         if tone_mod.direct_allowed(fresh):
             tone_mod.set_tone(conn, user_id, tone_mod.DIRECT)

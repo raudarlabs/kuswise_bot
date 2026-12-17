@@ -360,6 +360,7 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
                 (profile or {}).get("weight_kg"),
                 (profile or {}).get("goal") or "maintain",
                 (profile or {}).get("target_weight_kg"),
+                (profile or {}).get("age"),
             )
             # The meals list keyboard powers per-meal edit/delete from
             # inside this combined message, matching the old /meals UX.

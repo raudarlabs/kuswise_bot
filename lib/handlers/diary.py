@@ -278,7 +278,8 @@ def _finish_weight_purpose(conn, chat_id, user_id, profile, purpose, locale, fir
     if not weight:
         _finish(conn, chat_id, user_id, locale, first_name, "diary_e.done_later")
         return
-    rec = config_mod.calorie_target_from_profile(float(weight), goal, profile.get("target_weight_kg"))
+    rec = config_mod.calorie_target_from_profile(float(weight), goal, profile.get("target_weight_kg"),
+                                                 profile.get("age"))
     update_profile(conn, user_id, goal=goal, recommended_calorie_target=rec,
                    daily_calorie_target=rec)
     try:

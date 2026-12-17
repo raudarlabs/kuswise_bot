@@ -61,7 +61,7 @@ from lib.database import (
     start_cron_run,
     sum_counters_24h,
 )
-from lib import cohorts
+from lib import cohorts, cronkit
 from lib.telegram_helpers import send_message
 from lib.log import setup_sentry, http_handler, error
 
@@ -73,6 +73,18 @@ setup_sentry("cron_health_monitor")
 # healthy days). Tune in code if false-positive rate is too high.
 _HOURLY_OK_FLOOR = 20
 _HOURLY_EXPECTED = 24
+
+
+def _hourly_thresholds(*, skips_quiet: bool = True) -> tuple[int, int]:
+    """``(ok floor, expected)`` starts per 24 h for an hourly cron.
+
+    Inside ``CRON_QUIET_HOURS_UTC`` the hourly crons answer without touching
+    the database and write no ``cron_runs`` row, so fewer starts are
+    expected; the tolerance for dropped fires stays the same."""
+    quiet = len(cronkit.quiet_hours_utc()) if skips_quiet else 0
+    expected = _HOURLY_EXPECTED - quiet
+    floor = max(1, expected - (_HOURLY_EXPECTED - _HOURLY_OK_FLOOR))
+    return floor, expected
 _BLOCK_SPIKE_MULTIPLIER = 2.0
 # Funnel stuck thresholds — how long a user can sit in each step before
 # we flag the morning cron as not progressing them.
@@ -158,6 +170,7 @@ def _check_cron_firing(conn, *, today_dow: int | None = None) -> dict:
     lines: list[str] = []
     alerts: list[str] = []
     overall_ok = True
+    hourly_floor, hourly_expected = _hourly_thresholds()
     for label, cron_name, kind, scheduled_dow in specs:
         b = count_cron_runs_24h_by_status(conn, cron_name)
         started = b["started"]
@@ -183,12 +196,12 @@ def _check_cron_firing(conn, *, today_dow: int | None = None) -> dict:
         crashed = unfinished > 2  # tolerance for one or two genuinely-still-running
 
         if kind == "hourly":
-            low_starts = started < _HOURLY_OK_FLOOR
+            low_starts = started < hourly_floor
             ok = not (low_starts or crashed)
             lines.append(f"{'✅' if ok else '🚨'} {label:<16} {suffix}")
             if low_starts:
                 alerts.append(
-                    f"{cron_name}: only {started}/{_HOURLY_EXPECTED} starts "
+                    f"{cron_name}: only {started}/{hourly_expected} starts "
                     f"in 24h (Vercel cron not invoking — check delivery)"
                 )
                 overall_ok = False
@@ -395,8 +408,10 @@ def _check_scheduler(conn) -> dict:
     from lib import scheduler
     b = count_cron_runs_24h_by_status(conn, "cron_scheduler")
     st = scheduler.stats_24h(conn, late_minutes=180)
+    # The sweep skips the quiet hours only while QStash delivers the jobs.
+    floor, expected = _hourly_thresholds(skips_quiet=scheduler.qstash_enabled())
     lines = [
-        f"{'✅' if b['started'] >= _HOURLY_OK_FLOOR else '🚨'} scheduler        "
+        f"{'✅' if b['started'] >= floor else '🚨'} scheduler        "
         f"{b['started']} sweeps; jobs 24h: {st['done']} done, "
         f"{st['failed']} failed, {st['lost']} lost, {st['expired']} expired; "
         f"{st['pending']} pending; delay median {st['median_delay_s']:.0f}s, "
@@ -404,12 +419,36 @@ def _check_scheduler(conn) -> dict:
         + ("" if scheduler.qstash_enabled() else " (QStash off: hourly precision)")
     ]
     alerts: list[str] = []
-    if b["started"] < _HOURLY_OK_FLOOR:
-        alerts.append(f"cron_scheduler: only {b['started']}/{_HOURLY_EXPECTED} sweeps in 24h")
+    if b["started"] < floor:
+        alerts.append(f"cron_scheduler: only {b['started']}/{expected} sweeps in 24h")
     if st["overdue"]:
         alerts.append(f"scheduler: {st['overdue']} jobs overdue by >3h (sweep not running?)")
     if st["failed"] or st["lost"]:
         alerts.append(f"scheduler: {st['failed']} failed, {st['lost']} lost jobs in 24h")
+    return {"ok": not alerts, "lines": lines, "alerts": alerts}
+
+
+def _check_quiet_hours(conn) -> dict:
+    """``CRON_QUIET_HOURS_UTC``: show what is applied, and alert when the
+    quiet hours cover a whole message window of some users' timezone —
+    those users would silently stop getting that message."""
+    if cronkit.quiet_hours_invalid():
+        return {"ok": False, "lines": [], "alerts": [
+            f"{cronkit.QUIET_ENV} is not a valid range like \"22-5\" "
+            f"(max {cronkit.QUIET_MAX_HOURS} h) — ignored, crons run every hour"]}
+    quiet = cronkit.quiet_hours_utc()
+    if not quiet:
+        return {"ok": True, "lines": [], "alerts": []}
+    raw = (os.environ.get(cronkit.QUIET_ENV) or "").strip()
+    lines = [f"😴 quiet hours      {raw} UTC: hourly crons skip "
+             f"{len(quiet)} of {_HOURLY_EXPECTED} fires"]
+    alerts: list[str] = []
+    for tz, users in cohorts.count_by_timezone(conn).items():
+        hidden = cohorts.windows_hidden_by(quiet, tz)
+        if hidden:
+            alerts.append(
+                f"quiet hours {raw} UTC hide the {', '.join(hidden)} message "
+                f"for {users} users in {tz} — shorten {cronkit.QUIET_ENV}")
     return {"ok": not alerts, "lines": lines, "alerts": alerts}
 
 
@@ -435,6 +474,7 @@ def _build_report(conn) -> tuple[str, dict]:
     block       = _check_block_spike(conn)
     tz_check    = _safe_check("timezone", _check_timezones, conn)
     sched_check = _safe_check("scheduler", _check_scheduler, conn)
+    quiet_check = _safe_check("quiet hours", _check_quiet_hours, conn)
     spend_check = _safe_check("spend", _check_spend, conn)
 
     # Counters from the morning + midnight crons — rolled across 24h.
@@ -468,6 +508,7 @@ def _build_report(conn) -> tuple[str, dict]:
     parts.append("CRONS (last 24h):")
     parts.extend(cron_firing["lines"])
     parts.extend(sched_check["lines"])
+    parts.extend(quiet_check["lines"])
     parts.extend(spend_check["lines"])
     parts.append("")
     parts.append("NOTIFICATIONS SENT:")
@@ -537,7 +578,8 @@ def _build_report(conn) -> tuple[str, dict]:
     # --- footer: pass or alert list ---
     all_alerts: list[str] = []
     for c in (cron_firing, cron_errors, user_errors, auto_quiet,
-              funnel, summary, block, tz_check, sched_check, spend_check):
+              funnel, summary, block, tz_check, sched_check, quiet_check,
+              spend_check):
         all_alerts.extend(c["alerts"])
 
     parts.append("")

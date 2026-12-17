@@ -32,7 +32,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from lib import scheduler
-from lib.cronkit import TimeBudget, authorized
+from lib.cronkit import TimeBudget, authorized, in_quiet_hours, quiet_skip_result
 from lib.database import finish_cron_run, get_conn, init_db, start_cron_run
 from lib.log import error, http_handler, setup_sentry
 
@@ -52,6 +52,12 @@ class handler(BaseHTTPRequestHandler):
         if not _authorized(self.headers):
             self.send_response(401)
             self.end_headers()
+            return
+        # Quiet hours: the sweep is only the backstop for lost QStash
+        # messages, so it can wait until morning. Without QStash the sweep
+        # is the only thing that runs jobs, so it never skips.
+        if in_quiet_hours() and scheduler.qstash_enabled():
+            self._reply(200, quiet_skip_result())
             return
         try:
             result = run_scheduler(source="cron")

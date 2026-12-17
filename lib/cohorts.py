@@ -30,7 +30,9 @@ interpolated.
 from __future__ import annotations
 
 from datetime import date as _date
-from typing import Any, Optional
+from datetime import datetime, timezone
+from typing import Any, Iterable, Optional
+from zoneinfo import ZoneInfo
 
 # Effective-zone fallback; matches the schema default of user_profiles.tz.
 FALLBACK_TZ = "Europe/Kyiv"
@@ -313,6 +315,50 @@ def count_unknown_timezones(conn) -> dict[str, int]:
     with conn.cursor() as cur:
         cur.execute(sql)
         return {r[0]: int(r[1]) for r in cur.fetchall()}
+
+
+def count_by_timezone(conn) -> dict[str, int]:
+    """``{effective tz: users}`` for users who can still get messages."""
+    sql = f"""
+        WITH ul AS ({_USERS_LOCAL})
+        SELECT ul.etz, COUNT(*)
+        FROM ul
+        GROUP BY ul.etz
+        ORDER BY COUNT(*) DESC
+    """
+    return {r[0]: int(r[1]) for r in _fetch(conn, sql, _params())}
+
+
+# Local-hour windows of the hourly crons, by the name the health monitor
+# shows.
+MESSAGE_WINDOWS: dict[str, tuple[int, int]] = {
+    "morning": MORNING_WINDOW,
+    "evening": SUMMARY_WINDOW,
+    "weekly check-in": WEEKLY_HOURS,
+}
+
+
+def windows_hidden_by(quiet_utc_hours: Iterable[int], tz_name: str,
+                      now: Optional[datetime] = None) -> list[str]:
+    """Message windows that get no cron fire at all in ``tz_name`` when the
+    hourly crons skip ``quiet_utc_hours`` (``lib.cronkit.in_quiet_hours``).
+
+    Users of such a zone would silently stop getting that message, so the
+    health monitor alerts on it. Offsets are taken for ``now``'s date, so a
+    DST change shows up in the next daily report."""
+    quiet = set(quiet_utc_hours)
+    if not quiet:
+        return []
+    try:
+        zone = ZoneInfo(tz_name)
+    except Exception:
+        zone = ZoneInfo(FALLBACK_TZ)
+    base = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(
+        minute=0, second=0, microsecond=0)
+    served = {base.replace(hour=h).astimezone(zone).hour
+              for h in range(24) if h not in quiet}
+    return [name for name, (h_from, h_to) in MESSAGE_WINDOWS.items()
+            if not any(h_from <= h < h_to for h in served)]
 
 
 # ---------- notification cadence for inactive users (5.4) ----------

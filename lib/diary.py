@@ -42,9 +42,11 @@ QUESTIONS: dict[str, tuple[str, ...]] = {
     # (only the direct tone's BMI check does, and asks it then). "train"
     # asks the usual training weekdays ("days") instead of a weekly count:
     # training days get a higher norm (lib/targets.py).
-    "lose": ("sex", "age", "weight", "target"),
-    "gain": ("sex", "age", "weight", "target"),
-    "train": ("sex", "age", "weight", "days"),
+    # Same day, later: age and the target weight moved to the extended
+    # onboarding (lib/routine.py) so the first photo comes sooner.
+    "lose": ("sex", "weight"),
+    "gain": ("sex", "weight"),
+    "train": ("sex", "weight", "days"),
 }
 # awaiting_input_type value while a typed answer is expected.
 INPUT_PREFIX = "onb_"

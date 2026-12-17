@@ -481,7 +481,7 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         # finalise immediately. Same rationale as the maintain
         # branch in the goal callback: each extra step at the finish
         # line was bouncing users.
-        rec = calorie_target_from_profile(float(current_w or 70), goal, float(tw))
+        rec = calorie_target_from_profile(float(current_w or 70), goal, float(tw), profile.get("age"))
         update_profile(
             conn, user_id,
             target_weight_kg=float(tw),
@@ -588,10 +588,12 @@ def handle_onboarding_callback(conn, cb: dict) -> None:
         if sex not in ("male", "female"):
             answer_callback_query(cb_id, _t("toast.invalid", profile))
             return
-        # 2026-05: sex is now Q1 (advanced to age, not weight).
-        update_profile(conn, user_id, sex=sex, onboarding_step="awaiting_age")
+        # 2026-12-17 (owner): the basic survey is sex → weight → goal. Age
+        # and the target weight moved to the extended onboarding
+        # (lib/routine.py), so the first photo comes sooner.
+        update_profile(conn, user_id, sex=sex, onboarding_step="awaiting_weight")
         answer_callback_query(cb_id, _t("toast.saved", profile))
-        send_message(chat_id, _t("onboarding.ask_age", profile))
+        send_message(chat_id, _t("onboarding.ask_weight", profile))
         return
 
     if data.startswith("onb:gym:"):
@@ -624,18 +626,10 @@ def handle_onboarding_callback(conn, cb: dict) -> None:
                          reply_markup=sex_keyboard(locale=i18n_mod.locale_of(profile)))
             return
 
-        # lose / gain → ask the motivation target weight first, then recommendation.
-        if goal in ("lose", "gain"):
-            update_profile(
-                conn, user_id,
-                goal=goal,
-                target_weight_kg=None,
-                onboarding_step="awaiting_target_weight",
-            )
-            answer_callback_query(cb_id, _t("toast.saved", profile))
-            prompt = _t("target_weight.ask_lose" if goal == "lose" else "target_weight.ask_gain", profile)
-            send_message(chat_id, prompt)
-            return
+        # 2026-12-17 (owner): lose / gain no longer stop for a target weight
+        # here — it is asked in the extended onboarding or set in /goals.
+        # (Users already parked on awaiting_target_weight are still handled
+        # in handle_onboarding_text.)
 
         # maintain → compute target, default tz to Kyiv, finalise
         # immediately. 2026-05: removed both the `awaiting_confirm`
@@ -643,7 +637,7 @@ def handle_onboarding_callback(conn, cb: dict) -> None:
         # was bouncing users at the finish line. Defaults are good
         # enough; the user can change timezone via /profile or the
         # daily_calorie_target via the same screen later.
-        rec = calorie_target_from_profile(float(updated["weight_kg"]), goal)
+        rec = calorie_target_from_profile(float(updated["weight_kg"]), goal, age=updated.get("age"))
         update_profile(
             conn, user_id,
             goal=goal,

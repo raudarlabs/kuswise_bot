@@ -116,8 +116,28 @@ def basis_weight(weight_kg: float | None, goal: str | None,
     return w
 
 
+AGE_FACTOR_FROM = 30          # no correction up to this age
+AGE_FACTOR_PER_YEAR = 0.003   # −3 % of carbs and fat per decade after it
+AGE_FACTOR_FLOOR = 0.88       # reached at 70
+
+
+def age_factor(age) -> float:
+    """Energy needs fall with age (the standard formulas take ~5 kcal off
+    per year). We take 3 % per decade off carbs and fat after 30, at most
+    12 %; protein stays, older people need it no less. Unknown age → 1.0
+    (the basic onboarding does not ask it; the extended one does)."""
+    try:
+        a = float(age)
+    except (TypeError, ValueError):
+        return 1.0
+    if a <= AGE_FACTOR_FROM:
+        return 1.0
+    return max(AGE_FACTOR_FLOOR, 1.0 - (a - AGE_FACTOR_FROM) * AGE_FACTOR_PER_YEAR)
+
+
 def macro_gram_targets_from_profile(weight_kg: float | None, goal: str | None,
-                                    target_weight_kg: float | None = None) -> dict:
+                                    target_weight_kg: float | None = None,
+                                    age=None) -> dict:
     """Grams of protein / carbs / fat for a user, given weight × goal.
 
     Fat is floored at `MIN_FAT_G` (40 g) to cover essential needs even for
@@ -128,18 +148,20 @@ def macro_gram_targets_from_profile(weight_kg: float | None, goal: str | None,
     """
     per = MACRO_PER_KG.get(goal or "maintain", MACRO_PER_KG["maintain"])
     w = basis_weight(weight_kg, goal, target_weight_kg)
+    k = age_factor(age)
     return {
         "protein": round(w * per["protein"]),
-        "carbs":   round(w * per["carbs"]),
-        "fat":     max(MIN_FAT_G, round(w * per["fat"])),
+        "carbs":   round(w * per["carbs"] * k),
+        "fat":     max(MIN_FAT_G, round(w * per["fat"] * k)),
     }
 
 
 def calorie_target_from_profile(weight_kg: float | None, goal: str | None,
-                                target_weight_kg: float | None = None) -> int:
+                                target_weight_kg: float | None = None,
+                                age=None) -> int:
     """Total kcal for a user: sum of macro calories derived from weight × goal
-    (target weight for ``lose``, see ``basis_weight``)."""
-    m = macro_gram_targets_from_profile(weight_kg, goal, target_weight_kg)
+    (target weight for ``lose``, see ``basis_weight``; ``age_factor``)."""
+    m = macro_gram_targets_from_profile(weight_kg, goal, target_weight_kg, age)
     return int(round(m["protein"] * 4 + m["carbs"] * 4 + m["fat"] * 9))
 
 

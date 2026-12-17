@@ -46,7 +46,10 @@ if _ROOT not in sys.path:
 from lib import cohorts
 from lib import flags
 from lib import i18n as i18n_mod
-from lib.cronkit import SEND_DELAY_S, TimeBudget, authorized, send_with_autoblock
+from lib.cronkit import (
+    SEND_DELAY_S, TimeBudget, authorized, in_quiet_hours, quiet_skip_result,
+    send_with_autoblock,
+)
 from lib.database import (
     finish_cron_run,
     get_conn,
@@ -78,11 +81,14 @@ class handler(BaseHTTPRequestHandler):
             return
 
         result = {"ok": True, "sent": 0, "skipped_blocked": 0, "errors": []}
-        try:
-            result = run_good_morning()
-        except Exception as exc:
-            error("cron_good_morning_failed", exc=exc)
-            result = {"ok": False, "error": "internal"}
+        if in_quiet_hours():
+            result = quiet_skip_result()  # no DB connection: Neon stays asleep
+        else:
+            try:
+                result = run_good_morning()
+            except Exception as exc:
+                error("cron_good_morning_failed", exc=exc)
+                result = {"ok": False, "error": "internal"}
 
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

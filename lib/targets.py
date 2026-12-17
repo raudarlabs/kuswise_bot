@@ -139,7 +139,7 @@ def base_macros(profile: dict | None, daily_cal_target: int | None = None) -> di
     p = profile or {}
     if p.get("weight_kg") and p.get("goal"):
         return config_mod.macro_gram_targets_from_profile(
-            p["weight_kg"], p["goal"], p.get("target_weight_kg"))
+            p["weight_kg"], p["goal"], p.get("target_weight_kg"), p.get("age"))
     return config_mod.macro_gram_targets(daily_cal_target)
 
 
@@ -214,3 +214,24 @@ def profiles_by_day(conn, user_id: int, profile: dict | None, days) -> dict[str,
     usual = get_days(conn, user_id)
     marks = get_marks(conn, user_id, min(days))
     return {d: profile_with(profile, is_training_day(usual, d, marks.get(d))) for d in days}
+
+
+def recompute_norm(conn, user_id: int, profile: dict | None) -> int | None:
+    """Recalculate the norm after an input changed (age, target weight).
+
+    ``recommended_calorie_target`` always follows the formula; the daily
+    target follows it too unless the user set their own number (then it
+    differs from the old recommendation and is left alone). Returns the new
+    recommendation, or None when there is no weight to compute from."""
+    from lib.database import update_profile
+    p = profile or {}
+    if not p.get("weight_kg"):
+        return None
+    rec = config_mod.calorie_target_from_profile(
+        float(p["weight_kg"]), p.get("goal") or "maintain", p.get("target_weight_kg"), p.get("age"))
+    old_rec, daily = p.get("recommended_calorie_target"), p.get("daily_calorie_target")
+    fields = {"recommended_calorie_target": rec}
+    if not daily or daily == old_rec:
+        fields["daily_calorie_target"] = rec
+    update_profile(conn, user_id, **fields)
+    return rec

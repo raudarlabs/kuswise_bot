@@ -274,18 +274,21 @@ def _tone_callback(conn, cb, user_id: int, chat_id: int, profile) -> None:
         raise ValueError("bad tone callback")
     tone = tone_mod.CODES[parts[1]]
     origin = tone_mod.ORIGINS.get(parts[2], "profile")
-    if tone == tone_mod.DIRECT and not tone_mod.direct_allowed(profile):
+    if tone == tone_mod.DIRECT and not tone_mod.direct_offerable(profile):
         answer_callback_query(cb_id, _t("tone.direct_unavailable", profile))
         return
     if tone == tone_mod.DIRECT:
-        # Height left the onboarding (2026-12-17); the BMI check of the
-        # direct tone asks for it here, once.
+        # Age and height left the basic onboarding (2026-12-17); the direct
+        # tone needs 18+ and a BMI check, so it asks what is missing, once.
         from lib.handlers import training as training_handlers
-        if training_handlers.needs_height_for_direct(profile):
+        if training_handlers.missing_for_direct(profile):
             answer_callback_query(cb_id)
             if origin == "onb":
                 _edit_rows(cb, [])
-            training_handlers.ask_height_for_direct(conn, chat_id, user_id, profile, origin)
+            training_handlers.ask_for_direct(conn, chat_id, user_id, profile)
+            return
+        if not tone_mod.direct_allowed(profile):
+            answer_callback_query(cb_id, _t("tone.direct_unavailable", profile))
             return
     tone_mod.set_tone(conn, user_id, tone)
     if profile is not None:

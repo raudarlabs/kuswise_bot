@@ -284,21 +284,67 @@ def test_bad_callbacks_are_refused(bot):
 def test_survey_no_longer_asks_height_or_weekly_count():
     for purpose, questions in diary.QUESTIONS.items():
         assert "height" not in questions and "gym" not in questions, purpose
-    assert diary.QUESTIONS["train"][-1] == "days"
+        assert "age" not in questions and "target" not in questions, purpose
+    assert diary.QUESTIONS["train"] == ("sex", "weight", "days")
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1] / "lib/handlers/onboarding.py").read_text(encoding="utf-8")
     assert 'weight_kg=w, onboarding_step="awaiting_goal"' in src
     assert 'weight_kg=w, onboarding_step="awaiting_height"' not in src
+    assert 'sex=sex, onboarding_step="awaiting_weight"' in src
+    # the goal callback finishes the survey for every goal (no target-weight stop)
+    goal_block = src.split('if data.startswith("onb:goal:"):', 1)[1].split("\n    if data", 1)[0]
+    assert 'onboarding_step="awaiting_target_weight"' not in goal_block
+    assert 'onboarding_step="done"' in goal_block
     for lang in ("uk", "en"):
-        assert i18n.t("onboarding.ask_goal", locale=lang).startswith("4/4")
+        assert i18n.t("onboarding.ask_sex", locale=lang).startswith("1/3")
+        assert i18n.t("onboarding.ask_weight", locale=lang).startswith("2/3")
+        assert i18n.t("onboarding.ask_goal", locale=lang).startswith("3/3")
+
+
+def test_direct_tone_is_offered_without_age_and_hidden_for_minors():
+    from lib import tone as tone_mod
+    assert tone_mod.direct_offerable({"age": None}) is True       # asked on pick
+    assert tone_mod.direct_offerable({"age": 17}) is False
+    assert tone_mod.direct_offerable({"age": 30, "weight_kg": 45, "height_cm": 180}) is False
+    assert tone_mod.direct_allowed({"age": None}) is False        # never applied unchecked
+    assert tone_mod.DIRECT in tone_mod.allowed_tones({"age": None})
+    assert tone_mod.DIRECT not in tone_mod.allowed_tones({"age": 16})
+
+
+def test_direct_tone_asks_age_then_height(bot, monkeypatch):
+    from lib import tone as tone_mod
+    bot["profile"]["age"] = None
+    recomputed = []
+    monkeypatch.setattr(targets, "recompute_norm", lambda conn, uid, p: recomputed.append(p.get("age")))
+    saved = []
+    monkeypatch.setattr(tone_mod, "set_tone", lambda conn, uid, tone: saved.append(tone))
+    assert th.missing_for_direct(bot["profile"]) == "age"
+    th.ask_for_direct(None, UID, UID, bot["profile"])
+    assert bot["profile"]["awaiting_input_type"] == "tone_age"
+    assert th.on_text(None, UID, UID, "35 років", dict(bot["profile"])) is True  # noqa: i18n
+    assert bot["profile"]["age"] == 35 and recomputed == [35]
+    assert bot["profile"]["awaiting_input_type"] == "tone_height" and not saved   # height is next
+    assert th.on_text(None, UID, UID, "180", dict(bot["profile"])) is True
+    assert saved == [tone_mod.DIRECT]
+
+
+def test_direct_tone_refused_under_18(bot, monkeypatch):
+    from lib import tone as tone_mod
+    bot["profile"].update(age=None, awaiting_input_type="tone_age")
+    monkeypatch.setattr(targets, "recompute_norm", lambda *a: None)
+    saved = []
+    monkeypatch.setattr(tone_mod, "set_tone", lambda conn, uid, tone: saved.append(tone))
+    assert th.on_text(None, UID, UID, "16", dict(bot["profile"])) is True
+    assert saved == [] and bot["profile"]["awaiting_input_type"] is None
+    assert i18n.t("tone.direct_unavailable", locale="uk") in bot["sent"][-1]["text"]
 
 
 def test_direct_tone_asks_height_once_then_applies(bot, monkeypatch):
     from lib import tone as tone_mod
-    assert th.needs_height_for_direct(bot["profile"]) is True
-    assert th.needs_height_for_direct({"weight_kg": 70, "height_cm": 170}) is False
-    assert th.needs_height_for_direct({}) is False      # no weight: no BMI to check
-    th.ask_height_for_direct(None, UID, UID, bot["profile"], "profile")
+    assert th.missing_for_direct(bot["profile"]) == "height"
+    assert th.missing_for_direct({"age": 30, "weight_kg": 70, "height_cm": 170}) is None
+    assert th.missing_for_direct({"age": 30}) is None      # no weight: no BMI to check
+    th.ask_for_direct(None, UID, UID, bot["profile"])
     assert bot["profile"]["awaiting_input_type"] == "tone_height"
     saved = []
     monkeypatch.setattr(tone_mod, "set_tone", lambda conn, uid, tone: saved.append(tone))
@@ -382,7 +428,7 @@ def test_router_and_states_are_wired():
     assert webhook.index("training_handlers.PREFIX") < webhook.index("# Everything below requires a completed profile.")
     assert webhook.index("training_handlers.on_text(") < webhook.index("diary_handlers.on_text(")
     from lib.handlers import common
-    assert set(th.TONE_HEIGHT_STATES) <= set(common._TEXT_INPUT_STATES)
+    assert set(th.TONE_STATES) <= set(common._TEXT_INPUT_STATES)
     dashboard = (root / "api/dashboard.py").read_text(encoding="utf-8")
     assert dashboard.count("targetsFor(blob.date)") == 3 and '"training":' in dashboard
 
@@ -396,3 +442,39 @@ def test_training_strings_exist_in_both_languages():
     assert set(uk) == set(en) and all(k.startswith("training.") for k in uk)
     for key in uk:
         assert i18n.t(key, locale="uk", kcal=1, total=2, days="x") != key
+
+
+# ---------- age in the norm ----------
+
+def test_age_factor_shape():
+    assert config.age_factor(None) == 1.0 and config.age_factor("x") == 1.0
+    assert config.age_factor(18) == 1.0 and config.age_factor(30) == 1.0
+    assert config.age_factor(40) == pytest.approx(0.97)
+    assert config.age_factor(50) == pytest.approx(0.94)
+    assert config.age_factor(70) == pytest.approx(0.88)
+    assert config.age_factor(95) == 0.88            # floor
+
+
+def test_age_lowers_carbs_and_fat_but_not_protein():
+    young = config.macro_gram_targets_from_profile(80, "maintain", age=25)
+    older = config.macro_gram_targets_from_profile(80, "maintain", age=60)
+    assert older["protein"] == young["protein"]
+    assert older["carbs"] < young["carbs"] and older["fat"] < young["fat"]
+    assert config.calorie_target_from_profile(80, "maintain") == config.calorie_target_from_profile(80, "maintain", age=25)
+    assert config.calorie_target_from_profile(80, "maintain", age=60) == 2254   # 2408 without the age
+    # the fat floor still holds for light users
+    assert config.macro_gram_targets_from_profile(40, "lose", age=80)["fat"] == config.MIN_FAT_G
+
+
+def test_recompute_norm_respects_a_custom_number(monkeypatch):
+    import lib.database as db
+    writes = []
+    monkeypatch.setattr(db, "update_profile", lambda conn, uid, **f: writes.append(f))
+    p = {"weight_kg": 80, "goal": "maintain", "age": 60,
+         "recommended_calorie_target": 2408, "daily_calorie_target": 2408}
+    assert targets.recompute_norm(None, UID, p) == 2254
+    assert writes[-1] == {"recommended_calorie_target": 2254, "daily_calorie_target": 2254}
+    p["daily_calorie_target"] = 1800                  # the user's own number
+    targets.recompute_norm(None, UID, p)
+    assert writes[-1] == {"recommended_calorie_target": 2254}
+    assert targets.recompute_norm(None, UID, {"goal": "lose"}) is None

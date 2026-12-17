@@ -11,12 +11,19 @@
   ``maxDuration`` (FIX_PLAN 1.15). Whoever is left is picked up by the next
   fire inside the cohort's catch-up window, and the run still records its
   outcome in ``cron_runs`` because it ends cleanly.
+* :func:`in_quiet_hours` — ``CRON_QUIET_HOURS_UTC`` ("22-5"): UTC hours in
+  which the hourly crons answer without opening a database connection, so
+  an idle Neon compute stays suspended overnight (free plan: 100 CU-hours a
+  month, and every wake-up costs at least the 5-minute idle timeout). Off
+  when unset. The health monitor lowers its expected fire count and reports
+  timezones whose message window the quiet hours would hide.
 """
 from __future__ import annotations
 
 import hmac
 import os
 import time
+from datetime import datetime, timezone
 
 from lib.config import CRON_SECRET
 from lib.database import set_blocked
@@ -79,3 +86,52 @@ class TimeBudget:
 
     def exhausted(self) -> bool:
         return self.elapsed() >= self.seconds
+
+
+# ---------- quiet hours: skip the database while nobody can be due ----------
+
+QUIET_ENV = "CRON_QUIET_HOURS_UTC"
+# A longer range is treated as a typo ("5-22" for "22-5") and ignored: it
+# would silence the crons for most of the day.
+QUIET_MAX_HOURS = 12
+
+
+def parse_quiet_hours(raw: str | None) -> frozenset[int] | None:
+    """``"22-5"`` → ``{22, 23, 0, 1, 2, 3, 4}``: UTC hours ``[from, to)``,
+    wrapping midnight. Empty → no hours. ``None`` when the value is not
+    two hours 0–23 or covers more than :data:`QUIET_MAX_HOURS`."""
+    raw = (raw or "").strip()
+    if not raw:
+        return frozenset()
+    a, sep, b = raw.partition("-")
+    try:
+        start, end = int(a), int(b)
+    except ValueError:
+        return None
+    if not sep or not (0 <= start <= 23 and 0 <= end <= 23):
+        return None
+    hours = frozenset((start + i) % 24 for i in range((end - start) % 24))
+    if len(hours) > QUIET_MAX_HOURS:
+        return None
+    return hours
+
+
+def quiet_hours_utc() -> frozenset[int]:
+    """UTC hours in which the hourly crons skip. A bad value means none
+    (:func:`quiet_hours_invalid` lets the health monitor say so)."""
+    return parse_quiet_hours(os.environ.get(QUIET_ENV)) or frozenset()
+
+
+def quiet_hours_invalid() -> bool:
+    return parse_quiet_hours(os.environ.get(QUIET_ENV)) is None
+
+
+def in_quiet_hours(now: datetime | None = None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    return now.astimezone(timezone.utc).hour in quiet_hours_utc()
+
+
+def quiet_skip_result() -> dict:
+    """What an hourly cron answers inside the quiet hours. No ``cron_runs``
+    row is written: writing it would wake the database."""
+    return {"ok": True, "skipped": "quiet_hours"}

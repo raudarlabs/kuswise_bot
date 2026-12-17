@@ -545,7 +545,7 @@ def format_recommendation(profile: dict, recommended: int, locale: str = "en") -
     from lib.i18n import t
     weight = profile.get("weight_kg") or 0
     goal = profile.get("goal") or "maintain"
-    macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"))
+    macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"), profile.get("age"))
     age_v   = profile.get("age", "—")
     sex_v   = _sex_ua(profile.get("sex", ""), locale=locale)
     wt_v    = profile.get("weight_kg", "—")
@@ -612,7 +612,7 @@ def format_profile(profile: dict, locale: str = "en", training_days=None) -> str
     weight = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight and goal:
-        macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"))
+        macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"), profile.get("age"))
     else:
         macros = macro_gram_targets(target) if target else {"protein": 0, "carbs": 0, "fat": 0}
 
@@ -740,7 +740,7 @@ def format_today_progress(
     date_display = format_date_long(datetime.now(LOCAL_TZ), locale)
     if profile and profile.get("weight_kg") and profile.get("goal"):
         macros = macro_gram_targets_from_profile(profile["weight_kg"], profile["goal"],
-                                                 profile.get("target_weight_kg"))
+                                                 profile.get("target_weight_kg"), profile.get("age"))
     else:
         macros = macro_gram_targets(daily_cal_target)
     training_line = ""
@@ -1155,7 +1155,7 @@ def format_yesterday(
 
     if profile and profile.get("weight_kg") and profile.get("goal"):
         macros = macro_gram_targets_from_profile(profile["weight_kg"], profile["goal"],
-                                                 profile.get("target_weight_kg"))
+                                                 profile.get("target_weight_kg"), profile.get("age"))
     else:
         macros = macro_gram_targets(daily_cal_target)
     if day_targets and day_targets.get("calories"):

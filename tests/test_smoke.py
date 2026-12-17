@@ -467,11 +467,12 @@ def test_onboarding_intro_localizes():
 
 
 def test_onboarding_ask_age_localizes():
-    """2026-05: age is now Q2 (sex took Q1). Numbering swapped."""
+    """2026-12-17: age left the basic survey (it is asked in the extended
+    onboarding); the string stays for users parked on the old step and
+    carries no step counter."""
     en = i18n_mod.t("onboarding.ask_age", locale="en")
     uk = i18n_mod.t("onboarding.ask_age", locale="uk")
-    assert en.startswith("2/4")   # 2026-12: height and gym left the survey
-    assert uk.startswith("2/4")
+    assert not en[0].isdigit() and not uk[0].isdigit()
     assert "old" in en.lower()
     assert "років" in uk.lower()
 
@@ -482,8 +483,8 @@ def test_onboarding_ask_sex_is_question_one():
     on the first interaction."""
     en = i18n_mod.t("onboarding.ask_sex", locale="en")
     uk = i18n_mod.t("onboarding.ask_sex", locale="uk")
-    assert en.startswith("1/4")
-    assert uk.startswith("1/4")
+    assert en.startswith("1/3")   # 2026-12-17: sex → weight → goal
+    assert uk.startswith("1/3")
 
 
 def test_onboarding_done_format_kwargs():
@@ -2337,7 +2338,7 @@ def test_text_input_states_constant_covers_dispatcher_guards():
         "barcode_grams", "barcode_manual", "timezone",
         "health_allergens", "health_conditions",
         "wellbeing_note",  # stream F
-        "tone_height", "tone_height_onb",
+        "tone_age", "tone_height",
     })
 
 
@@ -4371,9 +4372,9 @@ def test_backfill_finish_onboarding_is_idempotent_on_empty():
     assert rows == []
 
 
-def test_onb_sex_callback_advances_to_awaiting_age():
-    """The sex callback handler must now transition awaiting_sex →
-    awaiting_age (not awaiting_weight). Sex is Q1, age is Q2."""
+def test_onb_sex_callback_advances_to_awaiting_weight():
+    """2026-12-17: the basic survey is sex → weight → goal. Age moved to
+    the extended onboarding, so the sex callback goes straight to weight."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = _webhook_source(here)
@@ -4381,9 +4382,9 @@ def test_onb_sex_callback_advances_to_awaiting_age():
     # handle_onboarding_callback so we slice on the data branch.
     after = src.split('if data.startswith("onb:sex:"):', 1)[1]
     block = after.split("\n    if data", 1)[0]
-    assert 'onboarding_step="awaiting_age"' in block
-    assert 'i18n_mod.t("onboarding.ask_age"' in block or \
-           '_t("onboarding.ask_age"' in block
+    assert 'onboarding_step="awaiting_weight"' in block
+    assert '_t("onboarding.ask_weight"' in block
+    assert "ask_age" not in block
 
 
 def test_awaiting_age_text_handler_advances_to_weight():

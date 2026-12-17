@@ -166,8 +166,25 @@ def direct_allowed(profile: dict | None) -> bool:
     return not (b is not None and b < MIN_BMI_DIRECT)
 
 
+def direct_offerable(profile: dict | None) -> bool:
+    """Whether to show the direct tone as a choice. The basic onboarding no
+    longer asks age or height (2026-12-17), so an unknown age does not hide
+    the button: picking it asks the missing answers first
+    (``lib/handlers/training.py``) and only then applies ``direct_allowed``.
+    A known age under 18 or a known low BMI still hides it."""
+    p = profile or {}
+    try:
+        age = int(p.get("age") or 0)
+    except (TypeError, ValueError):
+        age = 0
+    if age and age < MIN_AGE_DIRECT:
+        return False
+    b = bmi(p)
+    return not (b is not None and b < MIN_BMI_DIRECT)
+
+
 def allowed_tones(profile: dict | None) -> tuple[str, ...]:
-    return tuple(t for t in TONES if t != DIRECT or direct_allowed(profile))
+    return tuple(t for t in TONES if t != DIRECT or direct_offerable(profile))
 
 
 def get_tone(profile: dict | None, conn=None) -> str:
@@ -298,7 +315,7 @@ def prompt(profile: dict | None, origin: str = "profile",
     current = get_tone(profile, conn) if origin != "onb" else None
     locale = i18n_mod.locale_of(profile)
     text = i18n_mod.t("tone.prompt", locale=locale)
-    if not direct_allowed(profile):
+    if not direct_offerable(profile):
         text += "\n\n" + i18n_mod.t("tone.direct_unavailable_note", locale=locale)
     return text, keyboard(profile, origin, current)
 

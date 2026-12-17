@@ -495,7 +495,7 @@ def handle_target_weight_input(
     # weight). Recompute unless the user set their own calorie number.
     if goal == "lose" and current_w is not None:
         old_rec = profile.get("recommended_calorie_target")
-        rec = calorie_target_from_profile(float(current_w), goal, float(tw))
+        rec = calorie_target_from_profile(float(current_w), goal, float(tw), profile.get("age"))
         fields = {"recommended_calorie_target": rec}
         if not profile.get("daily_calorie_target") or profile.get("daily_calorie_target") == old_rec:
             fields["daily_calorie_target"] = rec
@@ -594,7 +594,7 @@ def handle_profile_edit_callback(conn, cb: dict, profile: dict) -> None:
             answer_callback_query(cb_id, _t("toast.invalid", profile))
             return
         weight = profile.get("weight_kg") or 70
-        new_cal = calorie_target_from_profile(float(weight), new_goal)
+        new_cal = calorie_target_from_profile(float(weight), new_goal, age=profile.get("age"))
         # Any goal change invalidates the motivation target — clear it.
         # For lose/gain we'll prompt for a fresh one right after.
         update_profile(
@@ -605,7 +605,7 @@ def handle_profile_edit_callback(conn, cb: dict, profile: dict) -> None:
             target_weight_kg=None,
         )
         answer_callback_query(cb_id, _t("toast.goal_updated", profile))
-        macros = macro_gram_targets_from_profile(float(weight), new_goal)
+        macros = macro_gram_targets_from_profile(float(weight), new_goal, age=profile.get("age"))
         locale = i18n_mod.locale_of(profile)
         goal_label = _goal_label(new_goal, locale=locale)
         send_message(

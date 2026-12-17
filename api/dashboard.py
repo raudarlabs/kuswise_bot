@@ -982,7 +982,8 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
     weight_kg = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight_kg and goal:
-        macros = macro_gram_targets_from_profile(float(weight_kg), goal, profile.get("target_weight_kg"))
+        macros = macro_gram_targets_from_profile(float(weight_kg), goal, profile.get("target_weight_kg"),
+                                                 profile.get("age"))
     else:
         macros = macro_gram_targets(cal_target)
 

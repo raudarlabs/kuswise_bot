@@ -142,11 +142,13 @@ def test_questions_depend_on_purpose():
     assert diary.next_question("diary", set()) is None
     assert diary.next_question("why", set()) is None
     assert diary.next_question("lose", set()) == "sex"
-    # 2026-12-17: height is not asked; "train" asks training weekdays
-    assert diary.next_question("lose", {"sex", "age", "weight"}) == "target"
-    assert diary.next_question("train", {"sex", "age", "weight"}) == "days"
-    assert diary.next_question("gain", {"sex", "age", "weight", "target"}) is None
-    assert all("height" not in qs and "gym" not in qs for qs in diary.QUESTIONS.values())
+    # 2026-12-17: only sex and weight (plus training weekdays for "train");
+    # age and the target weight are asked in the extended onboarding
+    assert diary.next_question("lose", {"sex"}) == "weight"
+    assert diary.next_question("lose", {"sex", "weight"}) is None
+    assert diary.next_question("train", {"sex", "weight"}) == "days"
+    assert diary.next_question("gain", {"sex", "weight"}) is None
+    assert all(not {"height", "gym", "age", "target"} & set(qs) for qs in diary.QUESTIONS.values())
 
 
 def test_answered_questions_reads_profile():
@@ -589,18 +591,25 @@ def test_purpose_lose_walks_questions_then_sets_target(env, monkeypatch):
     assert env["profile"]["goal"] == "lose"
     assert "onb:v2:sex:m" in _callbacks(env["bot"].sent[-1]["markup"])
     dh.handle_onb_callback(None, _cb("onb:v2:sex:f"))
-    assert env["profile"]["awaiting_input_type"] == "onb_age"
-    for answer, nxt in (("33", "onb_weight"), ("82,5", "onb_target")):
-        assert dh.on_text(None, _msg(text=answer), answer, dict(env["profile"])) is True
-        assert env["profile"]["awaiting_input_type"] == nxt
-    # target above current weight for "lose" is refused
-    assert dh.on_text(None, _msg(text="90"), "90", dict(env["profile"])) is True
-    assert env["profile"]["target_weight_kg"] is None
-    assert dh.on_text(None, _msg(text="75"), "75", dict(env["profile"])) is True
-    assert env["profile"]["daily_calorie_target"] and env["profile"]["awaiting_input_type"] is None
+    assert env["profile"]["awaiting_input_type"] == "onb_weight"
+    assert dh.on_text(None, _msg(text="82,5"), "82,5", dict(env["profile"])) is True
+    # no age, no target weight: the norm is set right after the weight
+    assert env["profile"]["daily_calorie_target"] == 2078 and env["profile"]["awaiting_input_type"] is None
     assert env["prefs"]["stage"] == "done"
+    assert "2078" in env["bot"].texts()[-1]
+
+
+def test_target_answer_still_validated_for_parked_users(env, monkeypatch):
+    """Someone parked on the old target question (before 2026-12-17)."""
+    monkeypatch.setattr(dh, "_notify_admin_once", lambda *a: None)
+    env["profile"].update(weight_kg=82.5, goal="lose", target_weight_kg=None,
+                          awaiting_input_type="onb_target", sex="female")
+    env["prefs"]["purpose"] = "lose"
+    assert dh.on_text(None, _msg(text="90"), "90", dict(env["profile"])) is True
+    assert env["profile"]["target_weight_kg"] is None      # above the current weight: refused
+    assert dh.on_text(None, _msg(text="75"), "75", dict(env["profile"])) is True
     # "lose" is based on the target weight (75 kg), not the current 82.5
-    assert "1892" in env["bot"].texts()[-1]
+    assert env["profile"]["daily_calorie_target"] == 1892
 
 
 def test_text_that_is_not_a_number_abandons_the_question(env):
