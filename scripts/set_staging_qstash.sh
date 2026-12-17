@@ -4,7 +4,7 @@
 #
 # You need a free Upstash account with QStash opened once
 # (https://console.upstash.com/qstash). The console shows QSTASH_URL and
-# QSTASH_TOKEN; this script asks for the region and the token only.
+# QSTASH_TOKEN; this script asks for the token only and finds the region.
 #
 # What it does:
 #   1. reads the token without echo;
@@ -26,43 +26,39 @@ SCOPE=vicgorlenko-6241s-projects
 # PRODUCTION host (VERCEL_PROJECT_PRODUCTION_URL): staging must name itself.
 WAKE_URL="https://kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app/api/cron_scheduler"
 
-echo "QStash region (the console shows it in QSTASH_URL):"
-echo "  1) EU  https://qstash.upstash.io  (default)"
-echo "  2) US  https://qstash-us-east-1.upstash.io"
-read -r -p "Region [1]: " REGION
-case "${REGION:-1}" in
-  1|eu|EU) QSTASH_URL="https://qstash.upstash.io" ;;
-  2|us|US) QSTASH_URL="https://qstash-us-east-1.upstash.io" ;;
-  *) echo "Unknown region. Nothing changed."; exit 1 ;;
-esac
-
-read -r -s -p "QSTASH_TOKEN (input hidden): " TOKEN; echo
+read -r -s -p "QSTASH_TOKEN (input hidden, paste and press Enter): " TOKEN; echo
 [ -n "$TOKEN" ] || { echo "Empty token. Nothing changed."; exit 1; }
 case "$TOKEN" in
   *[!A-Za-z0-9=_+/.-]*) echo "The token has unexpected characters. Nothing changed."; exit 1 ;;
 esac
 
-# The token travels in a curl config read from stdin, never in argv.
-KEYS_JSON=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
-            | curl -sS --max-time 20 -K - "${QSTASH_URL}/v2/keys" || true)
-CURRENT=$(printf '%s' "$KEYS_JSON" | python3 -c "
+field() {  # field NAME — read JSON on stdin, print one string field or nothing
+  python3 -c "
 import json, sys
 try:
-    print((json.load(sys.stdin) or {}).get('current') or '')
+    print((json.load(sys.stdin) or {}).get('$1') or '')
 except Exception:
-    print('')")
-NEXT=$(printf '%s' "$KEYS_JSON" | python3 -c "
-import json, sys
-try:
-    print((json.load(sys.stdin) or {}).get('next') or '')
-except Exception:
-    print('')")
-unset KEYS_JSON
-if [ -z "$CURRENT" ] || [ -z "$NEXT" ]; then
-  echo "QStash did not accept this token in the chosen region. Nothing changed."
-  echo "Check that the region matches QSTASH_URL in the console and try again."
+    print('')"
+}
+
+# Each QStash region has its own tokens and signing keys: the region where
+# the token is accepted is the one to use. The token travels in a curl
+# config read from stdin, never in argv.
+QSTASH_URL=""; CURRENT=""; NEXT=""
+for BASE in "https://qstash.upstash.io" "https://qstash-us-east-1.upstash.io"; do
+  KEYS_JSON=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+              | curl -sS --max-time 20 -K - "${BASE}/v2/keys" 2>/dev/null || true)
+  CURRENT=$(printf '%s' "$KEYS_JSON" | field current)
+  NEXT=$(printf '%s' "$KEYS_JSON" | field next)
+  unset KEYS_JSON
+  if [ -n "$CURRENT" ] && [ -n "$NEXT" ]; then QSTASH_URL="$BASE"; break; fi
+done
+if [ -z "$QSTASH_URL" ]; then
+  echo "QStash did not accept this token (tried the EU and US regions). Nothing changed."
+  echo "Copy QSTASH_TOKEN from the QStash console once more and try again."
   exit 1
 fi
+echo "Token accepted, region: $QSTASH_URL"
 
 put() {  # put NAME VALUE — the value goes through stdin
   vercel env rm "$1" preview staging --project "$PROJECT" --scope "$SCOPE" --yes >/dev/null 2>&1 || true
