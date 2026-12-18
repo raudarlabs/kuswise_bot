@@ -271,7 +271,23 @@ def act_day(ctx: Ctx, body: dict) -> Result:
     totals = {k: sum(i[k] for i in items) for k in ("kcal", "protein", "carbs", "fat", "fiber", "sugar")}
     totals["meals"] = len(items)
     return 200, {"date": day, "meals": items, "totals": totals,
-                 "water_ml": int(get_water_for_date(ctx.conn, ctx.user_id, day) or 0)}
+                 "water_ml": int(get_water_for_date(ctx.conn, ctx.user_id, day) or 0),
+                 "summary": _day_summary(ctx, day)}
+
+
+def _day_summary(ctx: Ctx, day: str) -> str | None:
+    """The evening summary sent for ``day`` (plain text), else None. A push
+    carries only its first sentence; the app shows the whole text here."""
+    from lib.telegram_helpers import html_to_plain
+    try:
+        with ctx.conn.cursor() as cur:
+            cur.execute("SELECT recommendation FROM daily_recommendations WHERE user_id = %s AND date = %s "
+                        "ORDER BY created_at DESC LIMIT 1", (ctx.user_id, day))
+            row = cur.fetchone()
+    except Exception:
+        ctx.conn.rollback()
+        return None
+    return html_to_plain(row[0]).strip() if row and row[0] else None
 
 
 def act_month(ctx: Ctx, body: dict) -> Result:
@@ -889,7 +905,21 @@ def act_routine_get(ctx: Ctx, body: dict) -> Result:
         "water_on": prefs.water_on, "water_times": prefs.water_times,
         "paused": bool(prefs.paused_at),
         "daily_messages": not bool(ctx.profile.get("nudge_optout")),
+        **_notify_json(ctx),
     }
+
+
+def _notify_json(ctx: Ctx) -> dict:
+    """``notify`` (the three switches) and ``push`` (a live app device) when
+    the notification gate is on for this user; nothing otherwise, so the
+    app keeps the single ``daily_messages`` switch."""
+    from lib import notify, push
+    if not notify.enabled(ctx.user_id):
+        return {}
+    on_push = push.has_device(ctx.conn, ctx.user_id)
+    eff = notify.effective_prefs(ctx.conn, ctx.user_id, ctx.profile, on_push)
+    return {"notify": eff, "push": on_push,
+            "daily_messages": bool(eff["summaries"] or eff["ideas"])}
 
 
 def act_routine_set(ctx: Ctx, body: dict) -> Result:
@@ -922,7 +952,15 @@ def act_routine_set(ctx: Ctx, body: dict) -> Result:
     daily = body.get("daily_messages")
     if daily is not None and not isinstance(daily, bool):
         return err(400, "bad_request")
-    if not fields and daily is None:
+    switches = body.get("notify")
+    if switches is not None:
+        from lib import notify
+        if (not isinstance(switches, dict) or not switches
+                or any(k not in notify.SWITCHES or not isinstance(v, bool) for k, v in switches.items())):
+            return err(400, "bad_request")
+        if not notify.enabled(ctx.user_id):
+            return err(403, "unavailable")
+    if not fields and daily is None and switches is None:
         return err(400, "bad_request")
     if fields:
         if not routine.enabled(ctx.user_id):
@@ -940,7 +978,45 @@ def act_routine_set(ctx: Ctx, body: dict) -> Result:
     if daily is not None:
         set_nudge_optout(ctx.conn, ctx.user_id, not daily)
         ctx.profile = get_profile(ctx.conn, ctx.user_id) or ctx.profile
+        from lib import notify
+        if notify.enabled(ctx.user_id):
+            notify.set_prefs(ctx.conn, ctx.user_id, {"summaries": daily, "ideas": daily})
+    if switches:
+        from lib import notify
+        notify.set_prefs(ctx.conn, ctx.user_id, switches)
     return act_routine_get(ctx, {})
+
+
+def act_push_register(ctx: Ctx, body: dict) -> Result:
+    """The iPhone app's Expo push token (Bearer only)."""
+    from lib import push
+    login_hash = ctx.user.get("login_hash")
+    if not login_hash:
+        return err(400, "bad_request")
+    token = str(body.get("token") or "")
+    platform = str(body.get("platform") or "")
+    device = body.get("device") or ""
+    if not push.valid_token(token) or platform not in push.PLATFORMS or not isinstance(device, str):
+        return err(400, "bad_request")
+    push.register(ctx.conn, ctx.user_id, token, platform, device, login_hash)
+    return 200, {"ok": True}
+
+
+def act_push_unregister(ctx: Ctx, body: dict) -> Result:
+    from lib import push
+    if not ctx.user.get("login_hash"):
+        return err(400, "bad_request")
+    token = str(body.get("token") or "")
+    if not token or len(token) > 300:
+        return err(400, "bad_request")
+    push.unregister(ctx.conn, ctx.user_id, token)
+    return 200, {"ok": True}
+
+
+def act_notify_opened(ctx: Ctx, body: dict) -> Result:
+    from lib import notify
+    notify.opened(ctx.conn, ctx.user_id, body.get("id"))
+    return 200, {"ok": True}
 
 
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
@@ -971,6 +1047,9 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "suggest_meal": act_suggest_meal,
     "routine_get": act_routine_get,
     "routine_set": act_routine_set,
+    "push_register": act_push_register,
+    "push_unregister": act_push_unregister,
+    "notify_opened": act_notify_opened,
 }
 
 

@@ -192,11 +192,17 @@ def send_due_seasonal(conn, budget=None, sender=None) -> dict:
             kind, data = item
             locale = u["lang"] if u["lang"] in ("uk", "en") else "uk"
             text = holiday_text(data, locale) if kind == "holiday" else month_text(data, locale)
-            outcome = send_with_autoblock(conn, uid, text, keyboard(locale), sender=sender)
+            from lib import notify
+            outcome = notify.deliver(conn, uid, "idea", text, keyboard(locale),
+                                     send_fn=lambda: send_with_autoblock(conn, uid, text, keyboard(locale),
+                                                                         sender=sender))
             if outcome == "blocked":
                 c["skipped_blocked"] += 1
                 continue
-            if outcome != "sent":
+            if outcome in ("dropped", "later"):
+                c["dropped"] = c.get("dropped", 0) + 1
+                continue
+            if outcome not in ("sent", "pushed"):
                 c["failed"] += 1
                 continue
             if kind == "holiday":

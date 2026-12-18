@@ -834,5 +834,20 @@
   "app_login.page_title": "Sign in to KusWise",
   "app_login.page_text": "Tap the button to go back to the app and finish signing in.",
   "app_login.page_button": "Open the app",
-  "app_login.page_note": "Signing in works only in the KusWise app on this phone. If you weren't signing in, just close this page."
+  "app_login.page_note": "Signing in works only in the KusWise app on this phone. If you weren't signing in, just close this page.",
+  "notify.paused": "🔕 Looks like my messages aren't helpful right now, so I'll stay quiet for a while. Write to me or log a meal and I'll be back.",
+  "notify.title_default": "KusWise",
+  "notify.title_meal_reminder": "Time to eat? 🍽",
+  "notify.title_water_reminder": "A sip of water 💧",
+  "notify.title_day_summary": "Your day",
+  "notify.title_day_nudge": "How was your day?",
+  "notify.title_weekly": "Your week",
+  "notify.title_weight_checkin": "Time to weigh in ⚖️",
+  "notify.title_idea": "An idea from Kus",
+  "notify.title_morning": "Good morning 🌞",
+  "notify.title_winback": "Kus misses you 🐾",
+  "notify.title_wellbeing": "How do you feel?",
+  "notify.title_offer": "Premium at a discount",
+  "notify.title_billing": "KusWise subscription",
+  "notify.title_streak": "Your streak 🔥"
 }

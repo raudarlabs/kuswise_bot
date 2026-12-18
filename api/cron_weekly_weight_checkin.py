@@ -114,9 +114,19 @@ def run_weekly_checkin() -> dict:
                 continue
             try:
                 text = _i18n_t("weight.checkin_prompt", locale=u["lang"])
-                outcome = send_with_autoblock(conn, user_id, text)
+                from lib import notify
+                outcome = notify.deliver(conn, user_id, "weight_checkin", text,
+                                         send_fn=lambda: send_with_autoblock(conn, user_id, text))
                 if outcome == "blocked":
                     c["skipped_blocked"] += 1
+                    continue
+                if outcome == "later":
+                    continue
+                if outcome in ("pushed", "dropped"):
+                    # The app opens its weight screen (pushed), or the gate
+                    # said no for today: no chat state, no recap in the chat.
+                    mark_weekly_checkin_sent(conn, user_id)
+                    c[outcome] = c.get(outcome, 0) + 1
                     continue
                 if outcome != "sent":
                     c["failed"] += 1

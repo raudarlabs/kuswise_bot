@@ -127,6 +127,11 @@ USER_TABLES: dict[str, str] = {
     "routine_sent": "user_id",        # reminders sent, per day and slot
     "app_login_codes": "user_id",     # iPhone app login: one-time codes (hashes, lib/app_auth.py)
     "app_tokens": "user_id",          # iPhone app login: sessions (token hashes, device name)
+    "push_devices": "user_id",        # iPhone app push tokens (lib/push.py)
+    "push_tickets": "user_id",        # Expo push tickets awaiting a receipt (lib/push.py)
+    "notify_log": "user_id",          # proactive messages decided (lib/notify.py)
+    "notify_state": "user_id",        # last activity, unanswered count (lib/notify.py)
+    "notify_prefs": "user_id",        # summaries / ideas / offers switches (lib/notify.py)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing

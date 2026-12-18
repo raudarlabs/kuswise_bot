@@ -44,6 +44,7 @@ if _ROOT not in sys.path:
 
 from lib import cohorts
 from lib import flags
+from lib import notify
 from lib import i18n as i18n_mod
 from lib.cronkit import (
     SEND_DELAY_S, TimeBudget, authorized, in_quiet_hours, quiet_skip_result,
@@ -112,13 +113,16 @@ def _send_nudges(conn, budget: TimeBudget, c: dict) -> None:
                     continue
                 markup = nudge_optout_keyboard(locale=lang)
             text = i18n_mod.t("nudge.daily_zero", locale=lang)
-            outcome = send_with_autoblock(conn, uid, text, markup)
+            outcome = notify.deliver(conn, uid, "day_nudge", text, markup,
+                                     send_fn=lambda: send_with_autoblock(conn, uid, text, markup))
             if outcome == "blocked":
                 c["skipped_blocked"] += 1
                 continue
-            if outcome == "sent":
+            if outcome in ("sent", "pushed"):
                 mark_nudge_sent(conn, uid)
                 c["sent_nudge"] += 1
+            elif outcome == "dropped":
+                mark_nudge_sent(conn, uid)
             time.sleep(_SEND_DELAY_S)
         except Exception as e:
             c["errors"].append({"user_id": uid, "branch": "nudge", "error": str(e)})
@@ -134,12 +138,23 @@ def _send_summaries(conn, budget: TimeBudget, c: dict) -> None:
             profile = get_profile(conn, user_id)
             if not profile_is_complete(profile):
                 continue
+            gate = notify.precheck(conn, user_id, "day_summary", profile)
+            if gate == "later":
+                continue
+            if gate == "dropped":
+                mark_summary_sent(conn, user_id, day)
+                continue
             text = build_daily_summary(conn, user_id, day, profile)
-            outcome = send_with_autoblock(conn, user_id, text)
+            outcome = notify.deliver(conn, user_id, "day_summary", text, profile=profile,
+                                     push_body=notify.first_sentence(text),
+                                     send_fn=lambda: send_with_autoblock(conn, user_id, text))
             if outcome == "blocked":
                 c["skipped_blocked"] += 1
                 continue
-            if outcome != "sent":
+            if outcome == "dropped":
+                mark_summary_sent(conn, user_id, day)
+                continue
+            if outcome not in ("sent", "pushed"):
                 continue  # retried on the next fire inside the window
             save_recommendation(conn, user_id, day, text)
             mark_summary_sent(conn, user_id, day)

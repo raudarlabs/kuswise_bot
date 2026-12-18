@@ -510,13 +510,21 @@ def _deliver(conn, job, profile: dict) -> str:
     day = local.date().isoformat()
     if sent_count(conn, uid, day) >= MAX_PER_DAY:
         return "cap"
+    from lib import notify
+    notify_kind = "meal_reminder" if kind == "m" else "water_reminder"
+    gate = notify.precheck(conn, uid, notify_kind, profile)
+    if gate != "ok":
+        return f"notify_{gate}"
     text, markup = reminder_message(conn, uid, prefs, slot, locale)
     if not claim(conn, uid, day, slot + ("+z" if snoozed else "")):
         return "duplicate"
     save(conn, uid, unanswered=unanswered + 1, last_sent_at=now)
 
     try:
-        resp = send_message(uid, text, reply_markup=markup)
+        status, resp = notify.send(conn, uid, notify_kind, profile=profile, text=text,
+                                   telegram=lambda: send_message(uid, text, reply_markup=markup))
+        if status != "sent":
+            return status
         if is_blocked_response(resp):
             set_blocked(conn, uid, True)
             return "blocked"

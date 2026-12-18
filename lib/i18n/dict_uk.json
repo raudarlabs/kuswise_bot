@@ -834,5 +834,20 @@
   "app_login.page_title": "Вхід у KusWise",
   "app_login.page_text": "Натисни кнопку, щоб повернутися в застосунок і завершити вхід.",
   "app_login.page_button": "Відкрити застосунок",
-  "app_login.page_note": "Вхід працює лише в застосунку KusWise на цьому телефоні. Якщо ти не входив — просто закрий цю сторінку."
+  "app_login.page_note": "Вхід працює лише в застосунку KusWise на цьому телефоні. Якщо ти не входив — просто закрий цю сторінку.",
+  "notify.paused": "🔕 Я помітив, що мої повідомлення зараз не на часі, тож поки замовкаю. Напиши мені або додай їжу — і я знову буду поруч.",
+  "notify.title_default": "KusWise",
+  "notify.title_meal_reminder": "Час поїсти? 🍽",
+  "notify.title_water_reminder": "Ковток води 💧",
+  "notify.title_day_summary": "Підсумок дня",
+  "notify.title_day_nudge": "Як минув день?",
+  "notify.title_weekly": "Твій тиждень",
+  "notify.title_weight_checkin": "Час зважитися ⚖️",
+  "notify.title_idea": "Ідея від Куса",
+  "notify.title_morning": "Доброго ранку 🌞",
+  "notify.title_winback": "Кус скучив 🐾",
+  "notify.title_wellbeing": "Як ти почуваєшся?",
+  "notify.title_offer": "Преміум зі знижкою",
+  "notify.title_billing": "Підписка KusWise",
+  "notify.title_streak": "Серія днів 🔥"
 }

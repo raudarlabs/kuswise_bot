@@ -842,6 +842,9 @@ def due_notifications(conn, now: datetime | None = None) -> list[dict]:
             continue
         if premium_until(conn, uid, now):
             continue
+        from lib import notify
+        if not notify.allowed_now(conn, uid, "offer"):
+            continue  # asked again next hour, inside the 48 h window
         if store.stamp_once(uid, "half_offer", now):
             out.append({"user_id": uid, "kind": "half_offer", "until": _aware(g["ends_at"])})
     for g in store.one_off_grants_ending_between(now, now + timedelta(days=3)):

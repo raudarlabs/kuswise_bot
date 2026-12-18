@@ -744,10 +744,17 @@ def run_ask(conn, job) -> None:
         return
     if asks_on_day(conn, uid, local) >= MAX_ASKS_PER_DAY:
         return
+    from lib import notify
+    if notify.precheck(conn, uid, "wellbeing", profile) != "ok":
+        return
     meal_ids = [int(m[0]) for m in meals]
     ask_id = create_ask(conn, uid, meal_ids)
-    resp = _send(uid, question_text(meals, profile, morning),
-                 {"inline_keyboard": question_keyboard(ask_id, profile)})
+    # Telegram only: the answer buttons belong to this ask (push_ok=False).
+    _, resp = notify.send(conn, uid, "wellbeing", profile=profile, push_ok=False,
+                          telegram=lambda: _send(uid, question_text(meals, profile, morning),
+                                                 {"inline_keyboard": question_keyboard(ask_id, profile)}))
+    if resp is None:
+        return
     if is_blocked_response(resp):
         try:
             set_blocked(conn, uid, True)

@@ -512,5 +512,9 @@ def send_due_notifications(conn, now: datetime | None = None) -> dict:
             key = "billing_d.trial_ending" if n["kind"] == "trial_ending" else "billing_d.year_ending"
             text = _t(key, profile, date=date)
             kb = {"inline_keyboard": [[_btn(_t("billing_d.btn_open_premium", profile), "pay:o")]]}
-        counts[_send_user(conn, uid, text, kb)] += 1
+        from lib import notify
+        kind = "offer" if n["kind"] == "half_offer" else "billing"
+        outcome = notify.deliver(conn, uid, kind, text, kb, profile=profile,
+                                 send_fn=lambda: _send_user(conn, uid, text, kb))
+        counts[outcome] = counts.get(outcome, 0) + 1
     return counts

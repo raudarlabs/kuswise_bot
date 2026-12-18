@@ -127,7 +127,7 @@ def user_for_token(conn, token: str) -> dict | None:
             cur.execute("UPDATE app_tokens SET last_used_at = now(), expires_at = %s "
                         "WHERE token_hash = %s", (now + timedelta(days=TOKEN_DAYS), _hash(token)))
     conn.commit()
-    return {"id": user_id}
+    return {"id": user_id, "login_hash": _hash(token)}
 
 
 def logout(conn, token: str) -> None:
@@ -136,6 +136,7 @@ def logout(conn, token: str) -> None:
     with conn.cursor() as cur:
         cur.execute("UPDATE app_tokens SET revoked_at = now() WHERE token_hash = %s "
                     "AND revoked_at IS NULL", (_hash(token),))
+        cur.execute("DELETE FROM push_devices WHERE login_hash = %s", (_hash(token),))
     conn.commit()
 
 
@@ -145,6 +146,7 @@ def revoke_all(conn, user_id: int) -> int:
                     "AND revoked_at IS NULL", (user_id,))
         n = cur.rowcount or 0
         cur.execute("DELETE FROM app_login_codes WHERE user_id = %s", (user_id,))
+        cur.execute("DELETE FROM push_devices WHERE user_id = %s", (user_id,))
     conn.commit()
     return n
 

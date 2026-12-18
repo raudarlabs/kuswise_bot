@@ -74,6 +74,15 @@ def _exchange(conn, headers, body: dict) -> tuple[int, dict]:
     return 200, {"token": token, "expires_at": expires.isoformat()}
 
 
+def _touch(conn, user: dict) -> None:
+    """Using the app counts as activity for the notification gate."""
+    from lib import notify
+    try:
+        notify.touch_active(conn, int(user["id"]))
+    except Exception:
+        pass
+
+
 class handler(BaseHTTPRequestHandler):
     def _send(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
@@ -147,9 +156,11 @@ class handler(BaseHTTPRequestHandler):
             user = app_auth.user_for_token(conn, value)
             if user is None:
                 return 401, {"ok": False, "error": "unauthorized"}
+            _touch(conn, user)
             return app_api.handle(conn, user, body, via="bearer")
         if user is None:
             return 401, {"ok": False, "error": "unauthorized"}
         if action == "auth_logout":
             return 400, {"ok": False, "error": "bad_request"}
+        _touch(conn, user)
         return app_api.handle(conn, user, body)

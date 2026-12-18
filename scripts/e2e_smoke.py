@@ -36,7 +36,8 @@ os.environ.update({
     "CRON_SECRET": "x",
     "FEATURES": ",".join(f"{f}=on" for f in (
         "diary_v2", "wellbeing", "memory", "billing", "privacy_cmds", "growth",
-        "image_router", "insights", "routine", "app_ui", "app_login")),
+        "image_router", "insights", "routine", "app_ui", "app_login") + tuple(
+        f for f in ("notify_hub",) if os.environ.get("E2E_NOTIFY_HUB"))),
     "VERCEL_URL": "kuswise-test.vercel.app",
     "TELEGRAM_BOT_USERNAME": "kuswise_test_bot",
 })
@@ -338,6 +339,15 @@ def routine_flow(seen) -> int:
     real_now = rt._now
     noon = datetime.combine(rt.local_day(profile) + timedelta(days=1), dtime(12, 0), rt._tz(profile))
     rt._now = lambda: noon
+    from lib import notify
+    real_local = notify._local
+    if notify.enabled(UID):
+        # The gate has its own clock and sees the user active a moment ago.
+        notify._local = lambda conn, uid, p: noon
+        with c.cursor() as cur:
+            cur.execute("UPDATE notify_state SET last_active_at = now() - INTERVAL '1 hour', "
+                        "unanswered = 0 WHERE user_id = %s", (UID,))
+        c.commit()
     outcomes = []
     try:
         meal_job = next(j for j in jobs if j.payload["slot"].startswith("m:"))
@@ -348,6 +358,7 @@ def routine_flow(seen) -> int:
         rt.run_reminder(c, water_job)                   # the registered handler, end to end
     finally:
         rt._now = real_now
+        notify._local = real_local
     print("routine reminders:", outcomes)
     if outcomes[0] != "sent" or outcomes[1] not in ("sent", "water_done") or outcomes[2] != "duplicate":
         ERRORS.append({"event": "ROUTINE_REMINDER", "step": "routine", "error": repr(outcomes)})

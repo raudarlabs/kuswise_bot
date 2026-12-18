@@ -45,6 +45,7 @@ if _ROOT not in sys.path:
 
 from lib import cohorts
 from lib import flags
+from lib import notify
 from lib import i18n as i18n_mod
 from lib.cronkit import (
     SEND_DELAY_S, TimeBudget, authorized, in_quiet_hours, quiet_skip_result,
@@ -140,14 +141,17 @@ def _process_activation_cohort(
         try:
             kwargs = extra_format_kwargs(u) if extra_format_kwargs else {}
             text = i18n_mod.t(i18n_key, locale=u["lang"], **kwargs)
-            outcome = _send_with_autoblock(conn, uid, text)
+            outcome = notify.deliver(conn, uid, "winback", text,
+                                     send_fn=lambda: _send_with_autoblock(conn, uid, text))
             if outcome == "blocked":
                 counters["skipped_blocked"] += 1
                 continue
-            if outcome == "sent":
+            if outcome in ("sent", "pushed"):
                 set_activation_step(conn, uid, new_step)
                 mark_morning_sent(conn, uid)
                 counters[counter_key] += 1
+            elif outcome == "dropped":
+                mark_morning_sent(conn, uid)
             time.sleep(_SEND_DELAY_S)
         except Exception as e:
             counters["errors"].append({"user_id": uid, "stage": new_step, "error": str(e)})
@@ -231,12 +235,14 @@ def run_good_morning() -> dict:
                         continue
                     markup = nudge_optout_keyboard(locale=lang)
                 text = i18n_mod.t(key, locale=lang)
-                outcome = _send_with_autoblock(conn, uid, text, markup)
+                outcome = notify.deliver(conn, uid, "morning" if done else "winback", text, markup,
+                                         send_fn=lambda: _send_with_autoblock(conn, uid, text, markup))
                 if outcome == "blocked":
                     counters["skipped_blocked"] += 1
                     continue
-                if outcome == "sent":
+                if outcome in ("sent", "pushed", "dropped"):
                     mark_morning_sent(conn, uid)
+                if outcome in ("sent", "pushed"):
                     sent += 1
                 time.sleep(_SEND_DELAY_S)
             except Exception as e:
@@ -254,6 +260,15 @@ def run_good_morning() -> dict:
             error("billing_notifications_failed", exc=e)
             billing_counts = {"error": type(e).__name__}
 
+        # Push receipts (lib/push.py): drop iPhone devices Expo says are gone.
+        try:
+            from lib import push
+            push_counts = push.check_receipts(conn)
+        except Exception as e:
+            safe_rollback(conn)
+            error("push_receipts_failed", exc=e)
+            push_counts = {"error": type(e).__name__}
+
         # stream I: seasonal tip of the month / holiday-table guide (4.9),
         # at most one a day, switchable off; no-op while `insights` is off.
         try:
@@ -269,6 +284,7 @@ def run_good_morning() -> dict:
             "sent": sent,
             "billing_notifications": billing_counts,
             "seasonal": seasonal_counts,  # stream I
+            "push_receipts": push_counts,
             "activation_sent_demo": counters["activation_sent_demo"],
             "activation_sent_d4":   counters["activation_sent_d4"],
             "activation_sent_d7":   counters["activation_sent_d7"],

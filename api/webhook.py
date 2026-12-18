@@ -305,6 +305,7 @@ from lib.handlers import training as training_handlers  # noqa: E402  # training
 from lib.handlers import routine as routine_handlers  # noqa: E402  # extended onboarding, reminders
 from lib.handlers import app_login as app_login_handlers  # noqa: E402  # iPhone app login (lib/app_auth.py)
 from lib import app_auth as _app_auth  # noqa: E402
+from lib import notify as _notify  # noqa: E402
 from lib.handlers import recognition as recognition_handlers  # noqa: E402  # stream K: photo router, dish variants
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
@@ -575,6 +576,8 @@ def process_update(update: dict) -> None:
         if user_id and profile and profile.get("blocked_at"):
             set_blocked(conn, user_id, False)
             profile["blocked_at"] = None
+        if user_id:
+            _notify.touch_active(conn, user_id)
         # FIX_PLAN 1.21: an input state left from long ago (an abandoned
         # /menu, an /ask thread from two days back) must not capture this
         # message. Clear it when older than its TTL and route normally.
@@ -965,6 +968,7 @@ def handle_callback(conn, cb: dict) -> None:
     """Route a callback; a malformed callback_data (FIX_PLAN 1.4 — a bare
     `int()` on a forged, truncated or very old button payload) answers
     "button out of date" instead of crashing the update."""
+    _notify.touch_active(conn, (cb.get("from") or {}).get("id"))
     try:
         _dispatch_callback(conn, cb)
     except (ValueError, IndexError) as exc:
