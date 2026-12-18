@@ -114,8 +114,8 @@ def test_app_is_served_as_a_single_page_with_hashed_assets_cached():
     rw = next(r for r in cfg["rewrites"] if r["destination"] == "/app/index.html")
     assert "_expo" in rw["source"]
     login = {r["source"]: r["destination"] for r in cfg["rewrites"]}
-    assert login["/.well-known/apple-app-site-association"] == "/api/app_login"
-    assert "/app-login" not in login
+    assert login["/app-login"] == "/api/app_login"
+    assert login["/.well-known/apple-app-site-association"] == "/api/app_login?page=aasa"
     assert any(h["source"] == "/app/_expo/(.*)" for h in cfg["headers"])
 
 

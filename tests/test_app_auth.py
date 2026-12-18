@@ -122,10 +122,14 @@ def test_app_tables_are_deleted_with_the_user():
     assert "app_auth_attempts" in privacy.NON_USER_TABLES
 
 
-def test_login_button_opens_the_app_signin_route():
-    from lib.handlers import app_login
-    src = inspect.getsource(app_login.handle_login_start)
-    assert '"url": f"https://{host}/app/signin?c={code}"' in src
+def test_fallback_page_has_no_script_and_escapes():
+    from api import app_login
+    good = "Z" * 43
+    body = app_login.page(good, "uk-UA,uk;q=0.9")
+    assert f'href="kuswise://app-login?c={good}"' in body and "<script" not in body
+    assert 'lang="uk"' in body
+    bad = app_login.page('"><script>alert(1)</script>', "en")
+    assert "<script>" not in bad and "kuswise://" not in bad
 
 
 def test_aasa_comes_from_the_env(monkeypatch):
@@ -135,7 +139,7 @@ def test_aasa_comes_from_the_env(monkeypatch):
     monkeypatch.setenv("APPLE_APP_IDS", "ABCDE12345.app.kuswise.ios")
     d = app_login.aasa()["applinks"]["details"][0]
     assert d["appIDs"] == ["ABCDE12345.app.kuswise.ios"]
-    assert d["components"] == [{"/": "/app/signin", "?": {"c": "?*"}}]
+    assert d["components"] == [{"/": "/app-login", "?": {"c": "?*"}}]
 
 
 @pytest.mark.parametrize("header,expected", [

@@ -198,14 +198,14 @@ def main():
 
 
 def _login_button(n: int) -> str:
-    """The code from the newest "Open KusWise" URL button (/app/signin) after SENT[n]."""
+    """The code from the newest "Open KusWise" URL button sent after SENT[n]."""
     from urllib.parse import parse_qs, urlsplit
     for s in reversed(e.SENT[n:]):
         rm = s["payload"].get("reply_markup")
         rm = json.loads(rm) if isinstance(rm, str) else rm
         for row in (rm or {}).get("inline_keyboard") or []:
             for b in row:
-                if "/app/signin?c=" in (b.get("url") or ""):
+                if "/app-login?c=" in (b.get("url") or ""):
                     return parse_qs(urlsplit(b["url"]).query)["c"][0]
     return ""
 
@@ -275,10 +275,16 @@ def login_flow(base: str) -> None:
                 return r.status, r.headers.get("Content-Type", ""), r.read().decode()
         except urllib.error.HTTPError as err:
             return err.code, err.headers.get("Content-Type", ""), ""
+    st, ct, body = get("/app-login?c=" + "Z" * 43)
+    check("fallback page", (st, {}), pred=lambda _: "kuswise://app-login?c=" + "Z" * 43 in body
+          and "<script" not in body and ct.startswith("text/html"))
+    st, _, body = get("/app-login?c=%22%3E%3Cscript%3E")
+    check("fallback page ignores a bad code", (st, {}), pred=lambda _: "kuswise://" not in body
+          and "<script>" not in body)
     os.environ.pop("APPLE_APP_IDS", None)
-    check("aasa unset -> 404", (get("/.well-known/apple-app-site-association")[0], {}), 404)
+    check("aasa unset -> 404", (get("/app-login?page=aasa")[0], {}), 404)
     os.environ["APPLE_APP_IDS"] = "ABCDE12345.app.kuswise.ios"
-    st, ct, body = get("/.well-known/apple-app-site-association")
+    st, ct, body = get("/app-login?page=aasa")
     check("aasa", (st, {}), pred=lambda _: ct == "application/json"
           and json.loads(body)["applinks"]["details"][0]["appIDs"] == ["ABCDE12345.app.kuswise.ios"])
 
