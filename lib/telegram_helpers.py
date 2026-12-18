@@ -28,6 +28,13 @@ def _resolve_host() -> str:
     schemes so we can safely interpolate into f"https://{host}/...".
     """
     raw = (VERCEL_URL or "").strip()
+    # On a preview (the staging test bot) VERCEL_URL names this one
+    # deployment. The chat menu button keeps the URL it was given, so it kept
+    # opening an old build after every push. The branch alias always serves
+    # the newest build of the branch. Production is unchanged.
+    branch_url = os.environ.get("VERCEL_BRANCH_URL", "").strip()
+    if os.environ.get("VERCEL_ENV") == "preview" and branch_url:
+        raw = branch_url
     if not raw:
         return ""
     # Add a scheme if missing so urlsplit populates netloc instead of path.

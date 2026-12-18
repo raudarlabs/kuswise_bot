@@ -830,3 +830,16 @@ def test_growth_blob(dash_env, monkeypatch):
     assert g["referral"]["link"].startswith("https://t.me/")
     assert g["premium"]["plans"]
     json.dumps(g)  # JSON-safe
+
+
+def test_preview_uses_branch_alias_for_miniapp_urls(monkeypatch):
+    """Staging: the menu button must point at the branch alias, not at one
+    deployment, or it opens an old build after the next push. Production
+    keeps VERCEL_URL."""
+    import lib.telegram_helpers as th
+    monkeypatch.setattr(th, "VERCEL_URL", "kuswise-abc123-team.vercel.app")
+    monkeypatch.setenv("VERCEL_BRANCH_URL", "kuswise-bot-git-staging-team.vercel.app")
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    assert th._dashboard_url("uk").startswith("https://kuswise-bot-git-staging-team.vercel.app/")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    assert th._dashboard_url("uk").startswith("https://kuswise-abc123-team.vercel.app/")
