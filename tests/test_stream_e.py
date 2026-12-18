@@ -551,6 +551,30 @@ def test_new_user_food_is_adopted_but_numbers_and_commands_are_not(env):
     assert env["prefs"]["stage"] == "new"
 
 
+def test_new_user_language_comes_from_telegram_not_the_column_default(env):
+    # A fresh row carries the column default lang='en' with no stamp: a
+    # Russian- or Ukrainian-speaking Telegram user must still get Ukrainian.
+    env["profile"].update(onboarding_step="awaiting_age", lang="en",
+                          lang_confirmed_at=None, daily_calorie_target=None)
+    dh.start(None, UID, UID, "Ira", dict(env["profile"]), language_code="ru")
+    assert env["bot"].texts() == [i18n.t("diary_e.welcome", locale="uk")]
+    assert env["profile_updates"][-1]["lang"] == "uk"
+
+    env["profile"].update(onboarding_step="awaiting_age", lang="en", lang_confirmed_at=None)
+    msg = _msg(text="борщ")  # noqa: i18n
+    msg["from"]["language_code"] = "uk"
+    assert dh.adopt_new_user(None, UID, UID, msg, dict(env["profile"])) is True
+    assert env["profile_updates"][-1]["lang"] == "uk"
+
+
+def test_stamped_language_beats_telegram_for_new_user(env):
+    env["profile"].update(onboarding_step="awaiting_age", lang="en",
+                          lang_confirmed_at="2026-12-01T00:00:00+00:00", daily_calorie_target=None)
+    dh.start(None, UID, UID, "Ira", dict(env["profile"]), language_code="ru")
+    assert env["bot"].texts() == [i18n.t("diary_e.welcome", locale="en")]
+    assert env["profile_updates"][-1]["lang"] == "en"
+
+
 def test_start_v2_has_no_questionnaire(env):
     env["profile"].update(onboarding_step="awaiting_sex", daily_calorie_target=None)
     dh.start(None, UID, UID, "Ira", None, language_code="uk")

@@ -153,14 +153,29 @@ def _offer_tone(conn, chat_id: int, user_id: int) -> None:
 # /start and new users (3.1, N1)
 # ====================================================================
 
+def _new_user_lang(profile: dict | None, language_code: str | None) -> str:
+    """Language for a user who has not finished setup. An unfinished row's
+    ``lang`` is usually the column default 'en', so it counts only once it
+    was stamped (``lang_confirmed_at``); otherwise Telegram's language_code
+    decides (ru / uk / be -> uk)."""
+    p = profile or {}
+    if p.get("lang") and p.get("lang_confirmed_at"):
+        return p["lang"]
+    return i18n_mod.normalize_lang(language_code)
+
+
 def _adopt(conn, user_id: int, lang: str) -> None:
     """Make the user a diary user right away: profile complete with
     placeholders, so every existing path (crons, callbacks, /today) works
     before any question is answered."""
     profile = ensure_profile_row(conn, user_id)
+    # A new row's ``lang`` is the column default 'en', not a choice. Only a
+    # stamped language (onboarding or a past adoption) beats the one detected
+    # from Telegram's language_code, or a Russian-speaking user gets English.
+    confirmed = bool(profile.get("lang_confirmed_at"))
     update_profile(
         conn, user_id,
-        lang=profile.get("lang") or lang,
+        lang=(profile.get("lang") if confirmed else None) or lang,
         lang_confirmed_at=profile.get("lang_confirmed_at") or _now_utc().isoformat(),
         onboarding_step="done",
         daily_calorie_target=profile.get("daily_calorie_target") or diary.PLACEHOLDER_CAL_TARGET,
@@ -188,12 +203,13 @@ def _sync_menus(chat_id: int, user_id: int, lang: str) -> None:
 def start(conn, chat_id: int, user_id: int, first_name: str | None,
           profile: dict | None, language_code: str | None = None) -> None:
     """/start under diary_v2: no questionnaire, just "send me your food"."""
-    lang = (profile or {}).get("lang") or i18n_mod.normalize_lang(language_code)
     if profile_is_complete(profile):
+        lang = profile.get("lang") or i18n_mod.normalize_lang(language_code)
         _sync_menus(chat_id, user_id, lang)
         send_message(chat_id, _t("diary_e.welcome_back", lang),
                      reply_markup=main_menu_keyboard(locale=lang))
         return
+    lang = _new_user_lang(profile, language_code)
     _adopt(conn, user_id, lang)
     _sync_menus(chat_id, user_id, lang)
     send_message(chat_id, _t("diary_e.welcome", lang), reply_markup=main_menu_keyboard(locale=lang))
@@ -212,8 +228,7 @@ def adopt_new_user(conn, chat_id: int, user_id: int, message: dict, profile: dic
     is_food_msg = bool(message.get("photo") or message.get("voice") or message.get("audio"))
     if not is_food_msg and not (text and diary.parse_number(text) is None):
         return False
-    lang = (profile or {}).get("lang") or i18n_mod.normalize_lang(
-        (message.get("from") or {}).get("language_code"))
+    lang = _new_user_lang(profile, (message.get("from") or {}).get("language_code"))
     _adopt(conn, user_id, lang)
     _sync_menus(chat_id, user_id, lang)
     return True
