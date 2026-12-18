@@ -91,6 +91,7 @@ USER_TABLES: dict[str, str] = {
     "chat_sessions": "user_id",
     "daily_recommendations": "user_id",
     "daily_logs": "user_id",
+    "meal_photos": "user_id",   # app meal card pictures (lib/meal_photos.py); before meals (FK)
     "meals": "user_id",
     "water_logs": "user_id",
     "water_prefs": "user_id",

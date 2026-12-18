@@ -99,18 +99,42 @@ def main():
     # ---- v2: food entry, card questions, saved meals, assistant, idea, reminders
     import base64
     sent_before = len(e.SENT)
-    jpeg = base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 2000).decode()
+    import io
+    from PIL import Image
+    _buf = io.BytesIO()
+    Image.new("RGB", (1600, 1200), (180, 50, 40)).save(_buf, "JPEG")
+    jpeg = base64.b64encode(_buf.getvalue()).decode()
     added = check("meal_add text", call(base, auth, {"action": "meal_add", "text": "омлет з двох яєць"}),  # noqa: i18n
                   pred=lambda b: b["meal"]["kcal"] > 0 and len(b["meal"]["items"]) == 3)
     new_id = (added.get("meal") or {}).get("id", 0)
-    check("meal_add photo + type", call(base, auth, {"action": "meal_add", "photo": jpeg,
-                                                      "type": "dinner"}),
-          pred=lambda b: b["meal"]["type"] == "dinner")
+    photo_meal = check("meal_add photo + type", call(base, auth, {"action": "meal_add", "photo": jpeg,
+                                                                  "type": "dinner"}),
+                       pred=lambda b: b["meal"]["type"] == "dinner" and b["meal"]["has_photo"])
+    photo_id = (photo_meal.get("meal") or {}).get("id", 0)
+
+    def _small_jpeg(b):
+        raw = base64.b64decode(b["jpeg"])
+        with Image.open(io.BytesIO(raw)) as im:
+            return b["mime"] == "image/jpeg" and max(im.size) <= 720 and len(raw) < 200_000
+    check("meal_photo of the app photo", call(base, auth, {"action": "meal_photo", "id": photo_id}),
+          pred=_small_jpeg)
+    check("day lists has_photo", call(base, auth, {"action": "day", "date": today}),
+          pred=lambda b: any(x["id"] == photo_id and x["has_photo"] for x in b["meals"]))
+    photo_copy = check("meal_relog keeps the photo", call(base, auth, {"action": "meal_relog", "id": photo_id}),
+                       pred=lambda b: b["meal"]["has_photo"])
+    copy_id = (photo_copy.get("meal") or {}).get("id", 0)
+    check("meal_photo of the copy", call(base, auth, {"action": "meal_photo", "id": copy_id}),
+          pred=_small_jpeg)
+    check("meal_delete the copy", call(base, auth, {"action": "meal_delete", "id": copy_id}))
+    check("meal_photo after delete -> 404", call(base, auth, {"action": "meal_photo", "id": copy_id}), 404)
+    check("meal_photo other user's meal -> 404",
+          call(base, auth, {"action": "meal_photo", "id": 99999999}), 404)
     check("meal_add voice", call(base, auth, {"action": "meal_add", "format": "webm",
                                               "voice": base64.b64encode(b"webm-bytes").decode()}),
           pred=lambda b: b["transcript"] and b["meal"]["id"])
     check("meal_add photo not an image -> 400",
           call(base, auth, {"action": "meal_add", "photo": base64.b64encode(b"hello").decode()}), 400)
+    check("meal_photo of a text meal -> 404", call(base, auth, {"action": "meal_photo", "id": new_id}), 404)
     check("meal_get", call(base, auth, {"action": "meal_get", "id": new_id}),
           pred=lambda b: b["meal"]["items"][0]["grams"] == 350)
     check("meal_edit grams", call(base, auth, {"action": "meal_edit", "id": new_id,

@@ -295,3 +295,84 @@ def test_shared_cores_keep_chat_and_app_on_one_path():
     for core in ("dh.analyse_meal(", "dh.save_analysed(", "dh.refix_meal(",
                  "ask_handlers.compute_answer(", "suggest_text("):
         assert core in src
+
+
+# ---------------------------------------------------- meal photos (v2.1) --
+
+def _jpeg(w: int, h: int, orientation: int | None = None) -> bytes:
+    import io
+    from PIL import Image
+    im = Image.new("RGB", (w, h), (200, 60, 40))
+    out = io.BytesIO()
+    if orientation:
+        exif = Image.Exif()
+        exif[0x0112] = orientation          # Orientation
+        exif[0x8825] = {2: (50.0, 27.0, 0.0)}  # GPS latitude
+        im.save(out, "JPEG", exif=exif)
+    else:
+        im.save(out, "JPEG")
+    return out.getvalue()
+
+
+def test_thumb_is_small_rotated_and_drops_exif():
+    import io
+    from PIL import Image
+    from lib import meal_photos
+    jpeg = meal_photos.thumb(_jpeg(2000, 1000, orientation=6))   # 6 = rotate 90°
+    with Image.open(io.BytesIO(jpeg)) as im:
+        assert im.format == "JPEG"
+        assert max(im.size) <= meal_photos.THUMB_SIDE
+        assert im.size[1] > im.size[0]                            # portrait after rotation
+        assert not im.getexif()                                   # no GPS, no orientation
+
+
+def test_thumb_of_garbage_is_none():
+    from lib import meal_photos
+    assert meal_photos.thumb(b"not an image") is None
+
+
+def test_meal_photo_needs_a_meal_id_before_db(on):
+    for body in ({}, {"id": "x"}, {"id": -1}, {"meal_id": 5}):
+        assert _call("meal_photo", **body)[0] == 400
+
+
+def test_meal_name_is_the_chat_cards_dish_name():
+    raw = json.dumps({"dish_name": "Сир кисломолочний 5%",  # noqa: i18n
+                      "description": "An unopened package of 5% fat cottage cheese"})
+    assert app_api._meal_name({"id": 1, "ai_raw_response": raw,
+                               "description": "An unopened package"}) == "Сир кисломолочний 5%"  # noqa: i18n
+    assert app_api._meal_name({"id": 1, "description": "Borscht"}) == "Borscht"
+    assert app_api._meal_name({"id": 2, "description": "x"}, {2: ("Борщ", True)}) == "Борщ"  # noqa: i18n
+    assert app_api._dish_name("{broken") == ""
+
+
+def test_meal_photos_are_stored_deleted_and_copied():
+    import inspect
+    from lib import privacy
+    tables = list(privacy.USER_TABLES)
+    assert tables.index("meal_photos") < tables.index("meals")   # FK: photos first
+    assert "meal_photos.save(" in inspect.getsource(app_api.act_meal_add)
+    assert "meal_photos.copy(" in inspect.getsource(app_api.act_meal_relog)
+    assert app_api.ACTIONS["meal_photo"] is app_api.act_meal_photo
+
+
+def test_chat_photo_is_fetched_from_telegram_once(monkeypatch):
+    from lib import meal_photos
+    store: dict[int, bytes] = {}
+    fetched = []
+    monkeypatch.setattr(meal_photos, "_stored", lambda conn, uid, mid: store.get(mid))
+
+    def fake_save(conn, uid, mid, image):
+        store[mid] = meal_photos.thumb(image)
+        return True
+    monkeypatch.setattr(meal_photos, "save", fake_save)
+
+    def fake_get(file_id, max_bytes):
+        fetched.append(file_id)
+        return _jpeg(1280, 960)
+    monkeypatch.setattr("lib.telegram_helpers.get_file_bytes", fake_get)
+    meal = {"id": 7, "photo_file_id": "AgAC-file"}
+    first = meal_photos.photo_for(None, 5, meal)
+    second = meal_photos.photo_for(None, 5, meal)
+    assert first and first == second and fetched == ["AgAC-file"]
+    assert meal_photos.photo_for(None, 5, {"id": 8, "photo_file_id": None}) is None

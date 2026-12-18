@@ -8,6 +8,8 @@ bot's own helpers, so the bot and the app always show the same numbers.
 """
 from __future__ import annotations
 
+import base64
+import json
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
@@ -111,13 +113,60 @@ def _meal_time(ctx: Ctx, m: dict) -> str:
         return when.strftime("%H:%M")
 
 
-def _meal_json(ctx: Ctx, m: dict, favourites: set[int]) -> dict:
+def _dish_name(raw: Any) -> str:
+    """The short dish name the chat card shows (``dish_name`` in the model's
+    JSON). ``meals.description`` is the model's longer sentence."""
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return ""
+    name = parsed.get("dish_name") if isinstance(parsed, dict) else None
+    return str(name).strip()[:120] if name else ""
+
+
+def _meal_name(m: dict, extras: dict[int, tuple[str, bool]] | None = None) -> str:
+    name = _dish_name(m.get("ai_raw_response"))
+    if not name and extras:
+        name = extras.get(int(m.get("id") or 0), ("", False))[0]
+    return name or m.get("description") or ""
+
+
+def _meal_extras(ctx: Ctx, ids: list[int]) -> dict[int, tuple[str, bool]]:
+    """meal id -> (dish name, has a photo) for list screens, whose queries
+    do not select the model's JSON or the photo."""
+    if not ids:
+        return {}
+    from lib import meal_photos
+    out: dict[int, tuple[str, bool]] = {}
+    try:
+        with ctx.conn.cursor() as cur:
+            cur.execute("SELECT id, ai_raw_response, photo_file_id FROM meals "
+                        "WHERE user_id = %s AND id = ANY(%s)", (ctx.user_id, ids))
+            rows = cur.fetchall() or []
+        for r in rows:
+            out[int(r[0])] = (_dish_name(r[1]), bool(r[2]))
+    except Exception:
+        try:
+            ctx.conn.rollback()
+        except Exception:
+            pass
+        return {}
+    stored = meal_photos.stored_ids(ctx.conn, ctx.user_id, ids)
+    return {i: (n, p or i in stored) for i, (n, p) in out.items()}
+
+
+def _meal_json(ctx: Ctx, m: dict, favourites: set[int],
+               extras: dict[int, tuple[str, bool]] | None = None) -> dict:
     mtype = (m.get("meal_type") or "").lower()
+    mid = int(m.get("id") or 0)
     return {
         "id": m.get("id"),
         "time": _meal_time(ctx, m),
         "type": mtype if mtype in MEAL_TYPES else "snack",
-        "name": m.get("description") or "",
+        "name": _meal_name(m, extras),
+        "has_photo": bool(extras.get(mid, ("", False))[1]) if extras else bool(m.get("photo_file_id")),
         "kcal": _int(m.get("calories")),
         "protein": _int(m.get("protein_g")),
         "carbs": _int(m.get("carbs_g")),
@@ -217,7 +266,8 @@ def act_day(ctx: Ctx, body: dict) -> Result:
         if int(m["id"]) in times:
             m["eaten_at"] = times[int(m["id"])]
     favs = _favourite_ids(ctx, ids)
-    items = [_meal_json(ctx, m, favs) for m in meals]
+    extras = _meal_extras(ctx, ids)
+    items = [_meal_json(ctx, m, favs, extras) for m in meals]
     totals = {k: sum(i[k] for i in items) for k in ("kcal", "protein", "carbs", "fat", "fiber", "sugar")}
     totals["meals"] = len(items)
     return 200, {"date": day, "meals": items, "totals": totals,
@@ -466,7 +516,7 @@ def _flag_text(x: Any) -> str:
 
 def _meal_full(ctx: Ctx, meal: dict) -> dict:
     """A meal with what the review / card screen shows."""
-    from lib import diary
+    from lib import diary, meal_photos
     from lib.handlers.diary import _alternatives
     mid = int(meal.get("id") or 0)
     out = _meal_json(ctx, meal, {mid} if meal.get("is_favorite") else set())
@@ -488,7 +538,8 @@ def _meal_full(ctx: Ctx, meal: dict) -> dict:
         "warnings": warnings[:6],
         "alternatives": [{"name": a["name"], "kcal": _int(a["calories"])}
                          for a in _alternatives(meal)[:2]],
-        "has_photo": bool(meal.get("photo_file_id")),
+        "has_photo": bool(meal.get("photo_file_id"))
+                     or bool(meal_photos.stored_ids(ctx.conn, ctx.user_id, [mid])),
     })
     return out
 
@@ -557,6 +608,9 @@ def act_meal_add(ctx: Ctx, body: dict) -> Result:
         return _failed(ctx, key)
     saved = dh.save_analysed(ctx.conn, ctx.user_id, ctx.profile, analysis, raw, note=note,
                              meal_type=mtype)
+    if image is not None:
+        from lib import meal_photos
+        meal_photos.save(ctx.conn, ctx.user_id, int(saved["meal_id"]), image)
     asks = dh.card_asks(ctx.conn, ctx.user_id, ctx.profile, analysis, note, saved)
     tip_key = dh._maybe_tip(ctx.conn, ctx.user_id, ctx.profile, analysis, saved["meal_type"])
     trial_until = None
@@ -724,9 +778,12 @@ def act_meals_saved(ctx: Ctx, body: dict) -> Result:
     rows = (get_favorites(ctx.conn, ctx.user_id, limit=20) if kind == "favourites"
             else get_recent_meals(ctx.conn, ctx.user_id, limit=10))
     out = []
+    extras = _meal_extras(ctx, [int(m["id"]) for m in rows if m.get("id")])
     for m in rows:
         mtype = (m.get("meal_type") or "").lower()
-        out.append({"id": m.get("id"), "name": m.get("description") or "",
+        mid = int(m.get("id") or 0)
+        out.append({"id": m.get("id"), "name": _meal_name(m, extras),
+                    "has_photo": bool(extras.get(mid, ("", False))[1]) or bool(m.get("photo_file_id")),
                     "type": mtype if mtype in MEAL_TYPES else "snack",
                     "kcal": _int(m.get("calories")), "protein": _int(m.get("protein_g")),
                     "carbs": _int(m.get("carbs_g")), "fat": _int(m.get("fat_g")),
@@ -750,7 +807,22 @@ def act_meal_relog(ctx: Ctx, body: dict) -> Result:
     new_id = clone_meal_for_today(ctx.conn, int(src["id"]), ctx.user_id, mtype)
     if not new_id:
         return err(404, "not_found")
+    from lib import meal_photos
+    meal_photos.copy(ctx.conn, ctx.user_id, int(src["id"]), int(new_id))
     return 200, {"meal": _meal_full(ctx, diary.get_meal(ctx.conn, new_id, ctx.user_id) or {"id": new_id})}
+
+
+def act_meal_photo(ctx: Ctx, body: dict) -> Result:
+    """The meal's picture as a small base64 JPEG; 404 when it has none."""
+    from lib import meal_photos
+    meal, refused = _own_meal(ctx, body)
+    if refused:
+        return refused
+    jpeg = meal_photos.photo_for(ctx.conn, ctx.user_id, meal)
+    if not jpeg:
+        return err(404, "not_found")
+    return 200, {"meal_id": int(meal["id"]), "mime": "image/jpeg",
+                 "jpeg": base64.b64encode(jpeg).decode("ascii")}
 
 
 def act_ask(ctx: Ctx, body: dict) -> Result:
@@ -892,6 +964,7 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "meal_answer": act_meal_answer,
     "meals_saved": act_meals_saved,
     "meal_relog": act_meal_relog,
+    "meal_photo": act_meal_photo,
     "ask": act_ask,
     "chat_history": act_chat_history,
     "chat_clear": act_chat_clear,
