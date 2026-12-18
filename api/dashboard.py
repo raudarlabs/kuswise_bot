@@ -179,6 +179,7 @@ def _csp_with_nonce(nonce: str) -> str:
         "style-src 'self' 'unsafe-inline'; "
         f"script-src 'nonce-{nonce}' {TELEGRAM_SDK_URL}; "
         "img-src 'self' data:; "
+        "font-src 'self'; "
         "connect-src 'self'; "
         "base-uri 'none'; "
         "form-action 'self'; "
@@ -664,26 +665,31 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script src="__TG_SDK__"></script>
 <style>
-  :root { color-scheme: light dark; }
+  /* KusWise 2.0 palette, same as the dashboard below. */
+  :root { color-scheme: dark; --bg: #111214; --text: #F3EDDF; --hint: #B8B1A4;
+          --section: #1C1D20; --gold: #D8B77B; --on-gold: #221C12;
+          --ginger: #F9961E; --track: #2D2922; --bad: #F4A7A0; }
+  [data-theme="light"] { color-scheme: light; --bg: #F6F0E5; --text: #332B21;
+          --hint: #776348; --section: #FFFAF0; --gold: #805B22; --on-gold: #FFF6E5;
+          --ginger: #EC8A1C; --track: #EBDFCA; --bad: #A6302A; }
   body { margin: 0; padding: 40px 20px;
          font-family: -apple-system, system-ui, sans-serif;
-         background: var(--tg-theme-bg-color, #101014);
-         color: var(--tg-theme-text-color, #e6e6ea); text-align: center; }
+         background: var(--bg); color: var(--text); text-align: center; }
   .spinner { width: 32px; height: 32px; margin: 20px auto;
-             border: 3px solid rgba(127,127,127,0.25);
-             border-top-color: var(--tg-theme-button-color, #3ea6ff);
+             border: 3px solid var(--track);
+             border-top-color: var(--ginger);
              border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .diag { margin-top: 20px; padding: 12px;
-          background: var(--tg-theme-secondary-bg-color, #1b1b22);
+          background: var(--section);
           border-radius: 8px;
           font-family: ui-monospace, Menlo, monospace; font-size: 0.75em;
-          color: var(--tg-theme-hint-color, #9a9aa6); text-align: left;
+          color: var(--hint); text-align: left;
           word-break: break-all; }
-  .err { color: var(--tg-theme-destructive-text-color, #ef5b5b); }
-  button { background: var(--tg-theme-button-color, #3ea6ff);
-           color: var(--tg-theme-button-text-color, #fff); border: 0;
-           padding: 10px 18px; border-radius: 10px; font-size: 1em;
+  .err { color: var(--bad); }
+  button { background: var(--gold);
+           color: var(--on-gold); border: 0;
+           padding: 11px 20px; border-radius: 999px; font-size: 1em; font-weight: 600;
            margin-top: 14px; cursor: pointer; font-family: inherit; }
 </style>
 </head>
@@ -718,7 +724,10 @@ _BOOTSTRAP_HTML = """<!DOCTYPE html>
         document.documentElement.style.setProperty('--tg-theme-' + k.replace(/_/g,'-'), tp[k]);
       }
     }
-    document.documentElement.dataset.theme = (tg && tg.colorScheme) || 'dark';
+    var scheme = (tg && tg.colorScheme) || 'dark';
+    document.documentElement.dataset.theme = scheme;
+    var bg = scheme === 'light' ? '#F6F0E5' : '#111214';
+    try { tg.setHeaderColor(bg); tg.setBackgroundColor(bg); } catch (e) {}
   }
   applyTheme();
 
@@ -874,12 +883,11 @@ def _unauthorized_html(locale: str = "en") -> str:
 <title>KusWise Bot</title>
 <link rel="icon" type="image/png" href="/logo.png">
 <style>
-  :root {{ color-scheme: light dark; }}
+  :root {{ color-scheme: dark; }}
   body {{ margin: 0; padding: 40px 20px;
          font-family: -apple-system, system-ui, sans-serif;
-         background: var(--tg-theme-bg-color, #101014);
-         color: var(--tg-theme-text-color, #e6e6ea); text-align: center; }}
-  h1 {{ color: var(--tg-theme-destructive-text-color, #ef5b5b); }}
+         background: #111214; color: #F3EDDF; text-align: center; }}
+  h1 {{ color: #F7A13A; }}
 </style></head>
 <body>
 <h1>{h1}</h1>
@@ -1680,35 +1688,77 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
 <script src="__TG_SDK__"></script>
 <style>
+  /* KusWise 2.0 "Poster" palette (same tokens as the iPhone app,
+     kuswise_app/src/theme/tokens.ts): graphite + gold for actions, the cat
+     Kus's ginger as the visible second accent. Light/dark follows Telegram's
+     colorScheme; Telegram's own theme colours are no longer used. */
+  @font-face { font-family: 'Golos Text'; font-weight: 400; font-display: swap;
+    src: url('/fonts/GolosText_400Regular.woff2') format('woff2'); }
+  @font-face { font-family: 'Golos Text'; font-weight: 600; font-display: swap;
+    src: url('/fonts/GolosText_600SemiBold.woff2') format('woff2'); }
+  @font-face { font-family: 'Golos Text'; font-weight: 800; font-display: swap;
+    src: url('/fonts/GolosText_800ExtraBold.woff2') format('woff2'); }
+  @font-face { font-family: 'Literata'; font-style: italic; font-weight: 500; font-display: swap;
+    src: url('/fonts/Literata_500Medium_Italic.woff2') format('woff2'); }
+  @font-face { font-family: 'Caveat'; font-weight: 600; font-display: swap;
+    src: url('/fonts/Caveat_600SemiBold.woff2') format('woff2'); }
   :root {
-    color-scheme: light dark;
-    --bg: var(--tg-theme-bg-color, #101014);
-    --bg-secondary: var(--tg-theme-secondary-bg-color, #1b1b22);
-    --bg-section: var(--tg-theme-section-bg-color, var(--tg-theme-secondary-bg-color, #1b1b22));
-    --text: var(--tg-theme-text-color, #e6e6ea);
-    --hint: var(--tg-theme-hint-color, #8b8b95);
-    --link: var(--tg-theme-link-color, #3ea6ff);
-    --button: var(--tg-theme-button-color, #3ea6ff);
-    --button-text: var(--tg-theme-button-text-color, #ffffff);
-    --accent: var(--tg-theme-accent-text-color, var(--tg-theme-link-color, #3ea6ff));
-    --destructive: var(--tg-theme-destructive-text-color, #ef5b5b);
-    --separator: rgba(127,127,127,0.18);
-    --track: rgba(127,127,127,0.18);
-    --ring-bg: rgba(127,127,127,0.18);
-    --ok: #34c759;
-    --warn: #ffbb33;
-    --over: #ef5b5b;
+    color-scheme: dark;
+    --bg: #111214;
+    --bg-secondary: #262620;
+    --bg-section: #1C1D20;
+    --text: #F3EDDF;
+    --hint: #B8B1A4;
+    --link: #D8B77B;
+    --button: #D8B77B;
+    --button-text: #221C12;
+    --accent: #F7A13A;
+    --destructive: #F4A7A0;
+    --separator: #3C3932;
+    --track: #2D2922;
+    --ring-bg: #2D2922;
+    --ok: #D8B77B;
+    --warn: #F7A13A;
+    --over: #F4A7A0;
+    --ginger: #F7A13A;
+    --ginger-fill: #F9961E;
+    --ginger-deep: #DE6C0E;
+    --ginger-soft: #3B2716;
+    --ginger-tint: linear-gradient(135deg, #4A2E14 0%, #1C1D20 70%);
+    --water: #C9B48A;
     --nav-height: 68px;
+    --kus-logo: url('/kus-dark.png');
   }
   [data-theme="light"] {
-    --separator: rgba(0,0,0,0.08);
-    --track: rgba(0,0,0,0.06);
-    --ring-bg: rgba(0,0,0,0.08);
+    color-scheme: light;
+    --bg: #F6F0E5;
+    --bg-secondary: #ECDFC5;
+    --bg-section: #FFFAF0;
+    --text: #332B21;
+    --hint: #776348;
+    --link: #805B22;
+    --button: #805B22;
+    --button-text: #FFF6E5;
+    --accent: #9C460A;
+    --destructive: #A6302A;
+    --separator: #D6C5A7;
+    --track: #EBDFCA;
+    --ring-bg: #EBDFCA;
+    --ok: #805B22;
+    --warn: #C9640C;
+    --over: #A6302A;
+    --ginger: #9C460A;
+    --ginger-fill: #EC8A1C;
+    --ginger-deep: #C85A00;
+    --ginger-soft: #F8DDB9;
+    --ginger-tint: linear-gradient(135deg, #F7D3A4 0%, #FFFAF0 70%);
+    --water: #8A6A35;
+    --kus-logo: url('/kus-light.png');
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; background: var(--bg); color: var(--text);
-    font-family: -apple-system, system-ui, 'SF Pro Text', 'Segoe UI', sans-serif;
+    font-family: 'Golos Text', -apple-system, system-ui, 'Segoe UI', sans-serif;
     font-size: 15px; line-height: 1.45;
   }
   body {
@@ -1716,6 +1766,20 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     padding-top: env(safe-area-inset-top, 0);
     padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0));
   }
+
+  /* ---------- Brand bar ---------- */
+  .brand {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 2px 4px 8px;
+  }
+  .brand-word { font-weight: 800; font-size: 1.25em; letter-spacing: -0.02em; }
+  .brand-word i { font-style: normal; color: var(--ginger-fill); }
+  .brand-kus {
+    width: 38px; height: 38px; border-radius: 50%;
+    background: var(--kus-logo) center / cover no-repeat;
+    box-shadow: 0 0 0 2px var(--ginger-fill);
+  }
+  [data-theme="light"] .brand-kus { box-shadow: none; }
 
   /* ---------- Day spinner ---------- */
   .spinner-wrap {
@@ -1748,9 +1812,10 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-radius: 50%; font-weight: 600; font-size: 0.95em;
     background: var(--bg-secondary); color: var(--text);
   }
+  .day-cell.today .dow { color: var(--ginger); }
   .day-cell.today .num {
-    background: transparent;
-    outline: 2px solid var(--text); outline-offset: -2px;
+    background: var(--ginger-soft); color: var(--text);
+    outline: 2px solid var(--ginger-fill); outline-offset: -2px;
   }
   .day-cell.selected:not(.today) .num {
     background: var(--button); color: var(--button-text);
@@ -1761,24 +1826,27 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   main { padding: 12px 14px 20px; }
   section[hidden] { display: none !important; }
 
-  h1.title { margin: 2px 0 2px; font-size: 1.25em; }
+  h1.title { margin: 2px 0 2px; font-size: 1.35em;
+    font-family: 'Literata', Georgia, serif; font-style: italic; font-weight: 500; }
   .sub { color: var(--hint); font-size: 0.9em; margin: 0 0 14px; }
 
   .card {
     background: var(--bg-section);
-    border-radius: 14px; padding: 14px 16px;
+    border: 1px solid var(--separator);
+    border-radius: 17px; padding: 14px 16px;
     margin-bottom: 12px;
   }
   .card h2 {
-    margin: 0 0 10px; font-size: 0.9em; font-weight: 600;
-    color: var(--hint); text-transform: uppercase; letter-spacing: 0.04em;
+    margin: 0 0 10px; font-size: 0.74em; font-weight: 600;
+    color: var(--ginger); text-transform: uppercase; letter-spacing: 0.12em;
   }
 
   /* ---------- Overview hero ---------- */
   .hero {
     display: grid; grid-template-columns: 1fr auto 1fr;
     gap: 10px; align-items: center;
-    background: var(--bg-section); border-radius: 16px;
+    background: var(--ginger-tint); border-radius: 24px;
+    border: 1px solid var(--separator);
     padding: 18px 14px; margin-bottom: 12px;
   }
   .hero-side {
@@ -1799,12 +1867,13 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: var(--track); overflow: hidden; width: 90%;
   }
   .hero-side .mini-fill {
-    height: 100%; background: linear-gradient(90deg, #3b82f6, #60a5fa);
+    height: 100%; background: var(--water);
     border-radius: 3px; width: 0%;
   }
+  .coach-card { background: var(--ginger-tint); }
   .coach-card summary {
-    cursor: pointer; font-weight: 600; font-size: 0.95em;
-    color: var(--text); list-style: none;
+    cursor: pointer; font-weight: 600; font-size: 1.45em; line-height: 1.1;
+    font-family: 'Caveat', cursive; color: var(--ginger); list-style: none;
   }
   .coach-card summary::-webkit-details-marker { display: none; }
   .coach-card summary::after {
@@ -1818,7 +1887,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   .warn-chip {
     display: inline-block; margin-left: 6px; padding: 1px 6px;
     border-radius: 4px; font-size: 0.75em; font-weight: 600;
-    background: rgba(255, 187, 51, 0.15); color: var(--warn);
+    background: var(--ginger-soft); color: var(--ginger);
     cursor: pointer; user-select: none;
   }
   .warn-detail {
@@ -1848,7 +1917,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     align-items: center; justify-content: center; text-align: center;
   }
   .ring-center .big {
-    font-size: 1.5em; font-weight: 700; line-height: 1;
+    font-size: 1.6em; font-weight: 800; line-height: 1;
   }
   .ring-center .sub {
     margin: 4px 0 0; font-size: 0.75em; color: var(--hint);
@@ -1888,15 +1957,17 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   .share-card { padding: 16px 14px 14px; }
   .share-card h2 { margin: 0 0 8px; }
   .share-blurb { margin: 0 0 12px; font-size: 0.95em; line-height: 1.4;
-                 color: var(--tg-theme-hint-color, #9a9aa6); }
+                 color: var(--hint); }
   .share-card button { width: 100%; padding: 13px 18px; font-size: 1.05em;
-                       font-weight: 600; margin-top: 0; }
+                       font-weight: 600; margin-top: 0; border: 0;
+                       border-radius: 999px; font-family: inherit; cursor: pointer;
+                       background: var(--button); color: var(--button-text); }
   .share-card button[disabled] { opacity: 0.55; cursor: default; }
   .share-status { margin-top: 10px; font-size: 0.9em; min-height: 1.1em;
                   text-align: center;
-                  color: var(--tg-theme-hint-color, #9a9aa6); }
-  .share-status.ok  { color: #4caf50; }
-  .share-status.err { color: var(--tg-theme-destructive-text-color, #ef5b5b); }
+                  color: var(--hint); }
+  .share-status.ok  { color: var(--ginger); }
+  .share-status.err { color: var(--destructive); }
   .meals-summary-head {
     font-size: 0.85em; color: var(--hint);
     text-transform: uppercase; letter-spacing: 0.04em;
@@ -1906,7 +1977,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     display: flex; align-items: baseline; justify-content: center; gap: 8px;
   }
   .meals-summary-kcal {
-    font-size: 2.4em; font-weight: 700; line-height: 1; color: var(--text);
+    font-size: 2.4em; font-weight: 800; line-height: 1; color: var(--text);
   }
   .meals-summary-kcal-of { color: var(--hint); font-size: 0.95em; }
   .meals-summary-pct {
@@ -1917,7 +1988,8 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     background: var(--track); overflow: hidden;
   }
   .meals-summary-fill {
-    height: 100%; background: var(--accent); border-radius: 4px;
+    height: 100%; border-radius: 4px;
+    background: linear-gradient(90deg, var(--ginger-deep), var(--ginger-fill));
     transition: width 0.3s ease;
   }
   .meals-summary-macros { color: var(--hint); font-size: 0.9em; margin-top: 10px; }
@@ -1925,8 +1997,9 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   /* ---------- Meals list ---------- */
   .meal-group { margin-top: 4px; }
   .meal-group h3 {
-    margin: 12px 0 6px; font-size: 0.85em; font-weight: 600;
-    color: var(--hint); text-transform: uppercase; letter-spacing: 0.04em;
+    margin: 12px 0 6px; font-size: 1.05em; font-weight: 500;
+    font-family: 'Literata', Georgia, serif; font-style: italic;
+    color: var(--text);
   }
   .meal-empty { color: var(--hint); font-size: 0.88em; padding: 6px 0; }
   .meal-row {
@@ -1954,7 +2027,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   .streak-pill {
     display: inline-block; padding: 6px 12px;
-    background: var(--bg-secondary); border-radius: 999px;
+    background: var(--ginger-soft); color: var(--ginger); border-radius: 999px;
     font-weight: 600; font-size: 0.92em;
   }
 
@@ -1974,9 +2047,13 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     border-radius: 10px;
   }
   .bottom-nav button.active {
-    color: var(--accent);
+    color: var(--ginger); font-weight: 600;
   }
-  .bottom-nav .nav-icon { font-size: 1.35em; line-height: 1; }
+  .bottom-nav button.active .nav-icon {
+    background: var(--ginger-soft); border-radius: 999px;
+    box-shadow: 0 0 0 1px var(--ginger-fill) inset;
+  }
+  .bottom-nav .nav-icon { font-size: 1.25em; line-height: 1; padding: 4px 14px; }
 
   .muted-note {
     color: var(--hint); font-size: 0.8em; text-align: center; margin-top: 10px;
@@ -1991,7 +2068,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   .g-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .g-btns button, .g-btn {
     background: var(--button); color: var(--button-text); border: 0;
-    border-radius: 10px; padding: 10px 14px; font-size: 0.95em;
+    border-radius: 999px; padding: 11px 18px; font-size: 0.95em; font-weight: 600;
     font-family: inherit; cursor: pointer;
   }
   .g-btns button.secondary { background: transparent; color: var(--link); border: 1px solid var(--separator); }
@@ -2007,6 +2084,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <body>
 
 <div class="spinner-wrap">
+  <div class="brand"><span class="brand-word">kuswise<i>.</i></span><span class="brand-kus" aria-hidden="true"></span></div>
   <div class="spinner-row" id="spinnerRow"></div>
 </div>
 
@@ -2025,7 +2103,7 @@ __GROWTH_TOP__
           <circle cx="70" cy="70" r="60" fill="none"
                   stroke="var(--ring-bg)" stroke-width="12"></circle>
           <circle id="calRing" cx="70" cy="70" r="60" fill="none"
-                  stroke="var(--accent)" stroke-width="12"
+                  stroke="var(--ginger-fill)" stroke-width="12"
                   stroke-linecap="round"
                   stroke-dasharray="377" stroke-dashoffset="377"></circle>
         </svg>
@@ -2190,7 +2268,12 @@ __GROWTH_PROFILE__
           '--tg-theme-' + k.replace(/_/g,'-'), tp[k]);
       }
     }
-    document.documentElement.dataset.theme = (TG && TG.colorScheme) || 'dark';
+    var scheme = (TG && TG.colorScheme) || 'dark';
+    document.documentElement.dataset.theme = scheme;
+    // Paint Telegram's own header and background in the KusWise colours.
+    var bg = scheme === 'light' ? '#F6F0E5' : '#111214';
+    try { TG.setHeaderColor(bg); TG.setBackgroundColor(bg); } catch (e) {}
+    try { TG.setBottomBarColor(scheme === 'light' ? '#FFFAF0' : '#1C1D20'); } catch (e) {}
   }
   applyTheme();
   if (TG) {

@@ -41,17 +41,38 @@ _FONT_DIR = os.path.join(
 )
 _BUNDLED_BOLD    = os.path.join(_FONT_DIR, "NotoSans-Bold.ttf")
 _BUNDLED_REGULAR = os.path.join(_FONT_DIR, "NotoSans-Regular.ttf")
+# KusWise 2.0 brand face (same as the Mini App and the iPhone app); Noto
+# stays as the fallback. Both cover Latin and Cyrillic.
+_BRAND_BOLD      = os.path.join(_FONT_DIR, "GolosText-ExtraBold.ttf")
+_BRAND_REGULAR   = os.path.join(_FONT_DIR, "GolosText-Regular.ttf")
+# The cat Kus on his dark disc, pasted in a corner of the share images.
+_KUS_BADGE       = os.path.join(os.path.dirname(_FONT_DIR), "kus-badge.png")
 
 
 # Canvas — Instagram Story format (9:16, fits Telegram preview without crop).
 W, H = 1080, 1350
 
-# Theme — KusWise brand palette. Dark navy → vibrant orange accent.
-_BG_TOP    = (24, 28, 40)
-_BG_BOTTOM = (15, 18, 28)
-_FG        = (240, 240, 245)
-_DIM       = (160, 165, 180)
-_ACCENT    = (255, 138, 30)
+# Theme — KusWise 2.0 "Poster" palette: warm ginger glow at the top fading
+# into graphite, cream text, the cat's ginger fur as the accent.
+_BG_TOP    = (74, 46, 20)      # #4A2E14
+_BG_BOTTOM = (17, 18, 20)      # #111214
+_FG        = (243, 237, 223)   # #F3EDDF
+_DIM       = (184, 177, 164)   # #B8B1A4
+_ACCENT    = (249, 150, 30)    # #F9961E
+_GOLD      = (216, 183, 123)   # #D8B77B
+
+
+def paste_kus_badge(img: Image.Image, size: int, x: int, y: int) -> None:
+    """Paste the cat logo at (x, y); silently skipped if the file is missing."""
+    try:
+        badge = Image.open(_KUS_BADGE).convert("RGBA").resize((size, size), Image.LANCZOS)
+        # The logo file has square black corners: cut it to a circle.
+        mask = Image.new("L", (size * 4, size * 4), 0)
+        ImageDraw.Draw(mask).ellipse([0, 0, size * 4 - 1, size * 4 - 1], fill=255)
+        mask = mask.resize((size, size), Image.LANCZOS)
+        img.paste(badge, (x, y), mask)
+    except Exception:
+        pass
 
 
 def _make_qr_image(url: str, target_px: int = _QR_PX) -> Image.Image:
@@ -82,6 +103,7 @@ def _try_truetype(size: int, *, bold: bool = True) -> ImageFont.FreeTypeFont | I
     one that's reliable on Vercel's runtime, so it goes first.
     """
     candidates = [
+        _BRAND_BOLD if bold else _BRAND_REGULAR,
         _BUNDLED_BOLD if bold else _BUNDLED_REGULAR,
         # Defensive fallbacks — almost certainly absent on Vercel but free.
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -310,7 +332,8 @@ def render_recap_png(stats: dict, first_name: Optional[str] = None, locale: str 
     y = pad
 
     # Brand
-    draw.text((pad, y), "KusWise", font=head_font, fill=_ACCENT)
+    draw.text((pad, y), "KusWise", font=head_font, fill=_GOLD)
+    paste_kus_badge(img, 150, W - pad - 150, pad - 10)
     y += 70
 
     # User line

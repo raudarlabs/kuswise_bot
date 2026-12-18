@@ -158,11 +158,13 @@ def week_stats(conn, user_id: int, today_local: str) -> dict:
 # Card image
 # ---------------------------------------------------------------------------
 
-_BG_TOP = (24, 28, 40)
-_BG_BOTTOM = (15, 18, 28)
-_FG = (240, 240, 245)
-_DIM = (160, 165, 180)
-_ACCENT = (255, 138, 30)
+# KusWise 2.0 palette, same values as lib/recap.py.
+_BG_TOP = (74, 46, 20)
+_BG_BOTTOM = (17, 18, 20)
+_FG = (243, 237, 223)
+_DIM = (184, 177, 164)
+_ACCENT = (249, 150, 30)
+_GOLD = (216, 183, 123)
 
 
 def card_lines(stats: dict, locale: str) -> dict[str, str]:
@@ -192,7 +194,7 @@ def render_card(stats: dict, locale: str, kind: str = CARD_SQUARE,
     """JPEG of the week card (InlineQueryResultPhoto wants JPEG)."""
     from PIL import Image, ImageDraw
 
-    from lib.recap import _make_qr_image, _try_truetype
+    from lib.recap import _make_qr_image, _try_truetype, paste_kus_badge
 
     w, h = _SIZES[kind]
     img = Image.new("RGB", (w, h), _BG_BOTTOM)
@@ -213,6 +215,8 @@ def render_card(stats: dict, locale: str, kind: str = CARD_SQUARE,
         draw.text(((w - (box[2] - box[0])) / 2, y), text, font=font, fill=fill)
         y += (box[3] - box[1]) + gap
 
+    badge = 150 if tall else 110
+    paste_kus_badge(img, badge, w - badge - 40, 40)
     center(lines["title"], 64 if tall else 56, _FG, gap=70 if tall else 40)
     # The streak number inside an accent ring.
     r = 210 if tall else 170
@@ -232,7 +236,7 @@ def render_card(stats: dict, locale: str, kind: str = CARD_SQUARE,
         img.paste(qr, ((w - 300) // 2, y + 20))
         y += 360
     y = h - (230 if tall else 150)
-    center(lines["cta"], 50 if tall else 42, _ACCENT, gap=16)
+    center(lines["cta"], 50 if tall else 42, _GOLD, gap=16)
     center(lines["handle"], 40 if tall else 34, _DIM, bold=False)
 
     buf = io.BytesIO()

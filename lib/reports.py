@@ -347,17 +347,16 @@ def _date_label(d, locale: str) -> str:
 
 
 _CSS = """
-body{font-family:-apple-system,Segoe UI,Roboto,Noto Sans,sans-serif;margin:0;background:#f6f6f8;color:#1c1c22}
+body{font-family:-apple-system,Segoe UI,Roboto,Noto Sans,sans-serif;margin:0;background:#F6F0E5;color:#332B21}
 main{max-width:820px;margin:0 auto;padding:24px 16px 48px}
-h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}
-.muted{color:#6b6b78;font-size:14px}.card{background:#fff;border-radius:12px;padding:14px 16px;margin:10px 0;
-box-shadow:0 1px 2px rgba(0,0,0,.06)}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:6px 4px;border-bottom:1px solid #eee;
-vertical-align:top}th{color:#6b6b78;font-weight:600}td.n,th.n{text-align:right;white-space:nowrap}
+h1{font-size:26px;margin:0 0 4px;font-family:Literata,Georgia,serif;font-style:italic;font-weight:500}h2{font-size:18px;margin:28px 0 8px}
+.muted{color:#776348;font-size:14px}.card{background:#FFFAF0;border:1px solid #D6C5A7;border-radius:17px;padding:14px 16px;margin:10px 0}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:6px 4px;border-bottom:1px solid #E7DAC2;
+vertical-align:top}th{color:#9C460A;font-weight:600}td.n,th.n{text-align:right;white-space:nowrap}
 .tot td{font-weight:600;border-bottom:none}img.ph{width:64px;height:64px;object-fit:cover;border-radius:8px}
-.note{background:#fff8e6;border-radius:8px;padding:10px 12px;font-size:14px}
-.btn{display:inline-block;background:#ff8a1e;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;
-text-decoration:none;cursor:pointer}footer{margin-top:36px;font-size:14px;color:#6b6b78}
+.note{background:#F8DDB9;border-radius:8px;padding:10px 12px;font-size:14px}
+.btn{display:inline-block;background:#805B22;color:#FFF6E5;border:0;border-radius:999px;padding:11px 18px;font-size:15px;font-weight:600;
+text-decoration:none;cursor:pointer}footer{margin-top:36px;font-size:14px;color:#776348}
 @media print{body{background:#fff}.noprint{display:none}.card{box-shadow:none;border:1px solid #ddd;break-inside:avoid}}
 """
 

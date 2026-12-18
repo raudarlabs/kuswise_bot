@@ -161,12 +161,14 @@ _SCAN_HTML = r"""<!DOCTYPE html>
 <script src="__TG_SDK__"></script>
 <style>
   :root {
-    --bg: var(--tg-theme-bg-color, #111);
-    --fg: var(--tg-theme-text-color, #eee);
-    --btn: var(--tg-theme-button-color, #2481cc);
-    --btn-fg: var(--tg-theme-button-text-color, #fff);
-    --link: var(--tg-theme-link-color, #5eb1ff);
-    --hint: var(--tg-theme-hint-color, #999);
+    /* KusWise 2.0 palette (graphite + gold, ginger accent); the scanner
+       stays dark in both Telegram themes because it frames the camera. */
+    --bg: #111214;
+    --fg: #F3EDDF;
+    --btn: #D8B77B;
+    --btn-fg: #221C12;
+    --link: #F7A13A;
+    --hint: #B8B1A4;
   }
   html, body {
     margin: 0; padding: 0; height: 100%;
@@ -182,8 +184,8 @@ _SCAN_HTML = r"""<!DOCTYPE html>
     text-align: center; min-height: 1.4em;
     background: rgba(255,255,255,0.06); color: var(--fg);
   }
-  #banner.err { background: #5a1f1f; color: #ffd7d7; }
-  #banner.ok  { background: #1f4a1f; color: #d2ffd2; }
+  #banner.err { background: #4A1F1C; color: #F4A7A0; }
+  #banner.ok  { background: #3B2716; color: #F7A13A; }
   /* Camera / start-screen container */
   #stage { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; }
   #reader { width: 100%; height: 100%; }
@@ -197,7 +199,7 @@ _SCAN_HTML = r"""<!DOCTYPE html>
   #splash p { margin: 0; max-width: 320px; opacity: 0.85; }
   .btn-primary {
     background: var(--btn); color: var(--btn-fg);
-    border: 0; border-radius: 10px; padding: 14px 22px;
+    border: 0; border-radius: 999px; padding: 14px 22px;
     font-size: 17px; font-weight: 600; cursor: pointer;
     min-width: 240px;
   }
