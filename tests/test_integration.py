@@ -114,9 +114,13 @@ def test_diary_log_meal_applies_ukrainian_dish_reference():
     # analysis and pass _dish to the card for the variant buttons.
     import inspect
     from lib.handlers import diary
+    # The analysis lives in analyse_meal (shared with the app API), the save
+    # in save_analysed; log_meal runs them in that order.
+    core = inspect.getsource(diary.analyse_meal)
+    assert "dishes.apply_reference(analysis, conn, user_id)" in core
+    assert "save_meal(" in inspect.getsource(diary.save_analysed)
     src = inspect.getsource(diary.log_meal)
-    assert "dishes.apply_reference(analysis, conn, user_id)" in src
-    assert src.index("apply_reference") < src.index("save_meal(")
+    assert src.index("analyse_meal(") < src.index("save_analysed(")
     assert '"_dish"' in src
 
 

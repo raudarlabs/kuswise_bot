@@ -33,12 +33,14 @@ def _transcription_kwargs(model: str, locale: str) -> dict:
     return kwargs
 
 
-def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", locale: str = "uk") -> str:
-    """Transcribe Telegram OGG/Opus voice bytes in the user's language."""
+def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", locale: str = "uk",
+                     content_type: str = "audio/ogg") -> str:
+    """Transcribe voice bytes in the user's language: Telegram OGG/Opus by
+    default; the app sends m4a / webm / mp4 with their own type."""
     guard(OPENAI_MODEL_TRANSCRIBE, "transcribe")
     resp = get_client().audio.transcriptions.create(
         model=OPENAI_MODEL_TRANSCRIBE,
-        file=(filename, audio_bytes, "audio/ogg"),
+        file=(filename, audio_bytes, content_type),
         **_transcription_kwargs(OPENAI_MODEL_TRANSCRIBE, locale),
     )
     return (getattr(resp, "text", "") or "").strip()

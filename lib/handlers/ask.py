@@ -208,6 +208,36 @@ from lib.handlers.common import (  # noqa: F401
 
 # ---------- /ask chat mode ----------
 
+class AskAnswer:
+    """One answer to a question: the model's plain text, notes to append
+    (``(i18n_key, kwargs)``) and the history tools used (memory mode)."""
+
+    def __init__(self, text: str, notes: list | None = None, tools=None):
+        self.text = text
+        self.notes = notes or []
+        self.tools = tools
+
+
+def compute_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswer | None:
+    """Answer a question (quota already spent) and store both turns in the
+    chat history. Shared by the chat and the app API (lib/app_api.py).
+    None = the model failed; the caller says "try again"."""
+    if memory_mod.enabled(user_id):
+        return _memory_answer(conn, user_id, question, profile)
+    try:
+        today_log = get_today_log(conn, user_id)
+        today_meals = get_meals_for_day(conn, user_id, today_log["date"])
+        history = get_chat_history(conn, user_id, limit=10, minutes=60)
+        answer = ask_chat(question, history, today_log, today_meals,
+                          targets_mod.profile_for_day(conn, user_id, profile), language=language_for_locale(i18n_mod.locale_of(profile)))
+    except Exception:
+        print("ask_chat error:", traceback.format_exc(), flush=True)
+        return None
+    append_chat_message(conn, user_id, "user", question)
+    append_chat_message(conn, user_id, "assistant", answer)
+    return AskAnswer(answer or "")
+
+
 def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -> None:
     # Stream H: with the `memory` flag /ask answers from the whole history
     # (tools over the user's own records) instead of today only.
@@ -217,19 +247,11 @@ def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -
     if not _enforce_quota(conn, chat_id, user_id, "ask"):
         return
     send_message(chat_id, _t("ask.thinking", profile))
-    try:
-        today_log = get_today_log(conn, user_id)
-        today_meals = get_meals_for_day(conn, user_id, today_log["date"])
-        history = get_chat_history(conn, user_id, limit=10, minutes=60)
-        answer = ask_chat(question, history, today_log, today_meals,
-                          targets_mod.profile_for_day(conn, user_id, profile), language=language_for_locale(i18n_mod.locale_of(profile)))
-    except Exception as e:
-        print("ask_chat error:", traceback.format_exc(), flush=True)
+    result = compute_answer(conn, user_id, question, profile)
+    if result is None:
         send_message(chat_id, _t("ask.error", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
-
-    append_chat_message(conn, user_id, "user", question)
-    append_chat_message(conn, user_id, "assistant", answer)
+    answer = result.text
     # Mark the thread active so the next plain-text / voice message continues
     # the conversation instead of falling through to meal logging. Cleared by
     # /cancel, /ask_new, or any slash command other than /ask.
@@ -363,28 +385,16 @@ def _answer_keyboard(tools, profile: dict) -> dict | None:
     return {"inline_keyboard": rows} if rows else None
 
 
-def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: dict) -> None:
-    """/ask with history tools (N5), "can I have X?" (N6) and the memory
-    window by tariff. One question = one ``ask`` quota unit; every model
-    request inside the loop passes the spend-cap guard."""
+def _memory_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswer | None:
+    """Stream H answer: history tools (N5), "can I have X?" (N6), the memory
+    window by tariff. Every model request inside the loop passes the
+    spend-cap guard."""
     from lib import openai_chat
     from lib.datehelpers import user_tz
     from lib.log import info
 
     profile = profile or {}
     locale = i18n_mod.locale_of(profile)
-    menu = main_menu_keyboard(locale=locale)
-
-    # RELEASE_2_0_PLAN §7: alarming symptoms -> doctor / 103, no food advice,
-    # no model call (and no quota spent).
-    if memory_mod.alarm_symptoms(question):
-        send_message(chat_id, _t("memory_h.alarm", profile), reply_markup=menu)
-        return
-
-    if not _enforce_quota(conn, chat_id, user_id, "ask"):
-        return
-    send_message(chat_id, _t("ask.thinking", profile))
-
     try:
         today = _today_date(conn, user_id)
         window_from = memory_mod.window_start(conn, user_id, today)
@@ -418,8 +428,7 @@ def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: 
             conn.rollback()
         except Exception:
             pass
-        send_message(chat_id, _t("ask.error", profile), reply_markup=menu)
-        return
+        return None
 
     info("ask_memory_answer", user_id=user_id, steps=result.steps, stopped=result.stopped,
          tools=[name for name, _ in result.tool_calls], can_i=can_i,
@@ -429,23 +438,48 @@ def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: 
 
     answer = result.text
     if not answer:
-        send_message(chat_id, _t("ask.error", profile), reply_markup=menu)
-        return
-
+        return None
     append_chat_message(conn, user_id, "user", question)
     append_chat_message(conn, user_id, "assistant", answer)
+    notes = []
+    if memory_mod.looks_like_diagnosis(answer):
+        notes.append(("memory_h.not_diagnosis", {}))
+    if tools.locked_rows > 0:
+        notes.append(("memory_h.locked_hint", {"days": memory_mod.FREE_WINDOW_DAYS}))
+    return AskAnswer(answer, notes, tools)
+
+
+def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: dict) -> None:
+    """/ask with history tools (N5), "can I have X?" (N6) and the memory
+    window by tariff. One question = one ``ask`` quota unit."""
+    profile = profile or {}
+    locale = i18n_mod.locale_of(profile)
+    menu = main_menu_keyboard(locale=locale)
+
+    # RELEASE_2_0_PLAN §7: alarming symptoms -> doctor / 103, no food advice,
+    # no model call (and no quota spent).
+    if memory_mod.alarm_symptoms(question):
+        send_message(chat_id, _t("memory_h.alarm", profile), reply_markup=menu)
+        return
+
+    if not _enforce_quota(conn, chat_id, user_id, "ask"):
+        return
+    send_message(chat_id, _t("ask.thinking", profile))
+
+    result = _memory_answer(conn, user_id, question, profile)
+    if result is None:
+        send_message(chat_id, _t("ask.error", profile), reply_markup=menu)
+        return
     set_awaiting_input(conn, user_id, "ask_thread")
 
     # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
-    text = _html.escape(answer, quote=False)
-    if memory_mod.looks_like_diagnosis(answer):
-        text += "\n\n" + _t("memory_h.not_diagnosis", profile)
-    if tools.locked_rows > 0:
-        text += "\n\n" + _t("memory_h.locked_hint", profile, days=memory_mod.FREE_WINDOW_DAYS)
+    text = _html.escape(result.text, quote=False)
+    for key, kw in result.notes:
+        text += "\n\n" + _t(key, profile, **kw)
     n = count_chat_messages(conn, user_id, minutes=60)
     if n >= 4:
         text += "\n\n" + _t("ask.thread_footer", profile, n=n)
-    send_message(chat_id, text, reply_markup=_answer_keyboard(tools, profile) or menu)
+    send_message(chat_id, text, reply_markup=_answer_keyboard(result.tools, profile) or menu)
 
 
 # ----- /memory: "what I know about you" (N19) -----

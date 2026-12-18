@@ -21,7 +21,9 @@ from lib.log import error, setup_sentry  # noqa: E402
 
 setup_sentry("app")
 
-MAX_BODY = 64 * 1024
+# A meal photo travels as base64 inside the JSON (app_api.PHOTO_MAX_BYTES =
+# 3 MiB -> ~4 MiB of text); Vercel refuses request bodies over 4.5 MB.
+MAX_BODY = 4_400_000
 
 _HEADERS = (
     ("Content-Type", "application/json; charset=utf-8"),

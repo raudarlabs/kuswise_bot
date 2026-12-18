@@ -481,6 +481,30 @@ def handle_plan_callback(conn, cb: dict, profile: dict) -> None:
 
 # ---------- F-11: /suggest_meal extensions (fridge + variation) ----------
 
+def suggest_text(conn, user_id: int, profile: dict, pantry: str = "",
+                 extra_hint: str = "") -> str | None:
+    """The recipe idea as plain text (quota already spent); None = failed.
+    Shared by the chat and the app API (lib/app_api.py)."""
+    log = get_today_log(conn, user_id)
+    meals = get_meals_for_day(conn, user_id, log["date"])
+    health_ctx = ""
+    try:
+        health_ctx = addendum_for_profile(get_health_profile(conn, user_id))
+    except Exception as _hx:
+        error("suggest_health_addendum_failed", exc=_hx, user_id=user_id)
+    try:
+        return suggest_meal(
+            log, meals, profile,
+            pantry=pantry,
+            extra_hint=extra_hint,
+            health_addendum=health_ctx,
+            language=language_for_locale(i18n_mod.locale_of(profile)),
+        ) or ""
+    except Exception as e:
+        print("suggest error:", e, flush=True)
+        return None
+
+
 def _run_suggest_meal(
     conn,
     chat_id: int,
@@ -496,24 +520,9 @@ def _run_suggest_meal(
     """
     if not _enforce_quota(conn, chat_id, user_id, "suggest"):
         return
-    log = get_today_log(conn, user_id)
-    meals = get_meals_for_day(conn, user_id, log["date"])
     send_message(chat_id, _t("suggest.thinking", profile))
-    health_ctx = ""
-    try:
-        health_ctx = addendum_for_profile(get_health_profile(conn, user_id))
-    except Exception as _hx:
-        error("suggest_health_addendum_failed", exc=_hx, user_id=user_id)
-    try:
-        recipe = suggest_meal(
-            log, meals, profile,
-            pantry=pantry,
-            extra_hint=extra_hint,
-            health_addendum=health_ctx,
-            language=language_for_locale(i18n_mod.locale_of(profile)),
-        )
-    except Exception as e:
-        print("suggest error:", e, flush=True)
+    recipe = suggest_text(conn, user_id, profile, pantry=pantry, extra_hint=extra_hint)
+    if recipe is None:
         send_message(chat_id, _t("suggest.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
     # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.

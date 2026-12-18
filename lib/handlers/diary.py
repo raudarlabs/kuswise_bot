@@ -644,6 +644,84 @@ def route_photo(conn, message: dict, profile: dict | None, file_id: str) -> bool
     return hooks.first_true("photo.route", ctx)
 
 
+def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
+                 note: str) -> tuple[dict | None, str, str | None]:
+    """Photo bytes or a typed / spoken description -> a checked analysis.
+
+    Shared by the chat (``log_meal``) and the app API (lib/app_api.py).
+    Returns ``(analysis, raw, None)`` or ``(None, "", i18n_error_key)``.
+    The caller has already spent the quota."""
+    locale = i18n_mod.locale_of(profile)
+    health, personal = _addenda(conn, user_id)
+    language = config_mod.language_for_locale(locale)
+    try:
+        if image is not None:
+            analysis, raw = analyze_photo(image, health_addendum=health,
+                                          personalization_addendum=personal,
+                                          language=language, user_note=note)
+        else:
+            analysis, raw = analyze_text(note, health_addendum=health,
+                                         personalization_addendum=personal, language=language)
+    except Exception as exc:
+        error("diary_analysis_failed", exc=exc, user_id=user_id,
+              kind="photo" if image is not None else "text")
+        return None, "", ("errors.photo_analysis_failed" if image is not None
+                          else "errors.text_analysis_failed")
+
+    # Stream C (FIX_PLAN 2.14): refuse NaN / Infinity / absurd numbers.
+    checked = validate_analysis(analysis)
+    if checked is None:
+        error("analysis_rejected", user_id=user_id)
+        return None, "", "security_c.analysis_invalid"
+    analysis = checked
+    if not diary.is_food(analysis):
+        return None, "", "diary_e.not_food"
+    # Stream K (N16): a known Ukrainian dish gets the recipe-calculated
+    # numbers of its variant (flag `image_router`; None = keep the model's).
+    try:
+        from lib import dishes
+        ref = dishes.apply_reference(analysis, conn, user_id)
+        if ref:
+            analysis = ref
+    except Exception as exc:
+        safe_rollback(conn)
+        error("dish_reference_failed", exc=exc, user_id=user_id)
+    return analysis, raw, None
+
+
+def save_analysed(conn, user_id: int, profile: dict, analysis: dict, raw: str, *,
+                  note: str, file_id: str = "", meal_type: str | None = None) -> dict:
+    """Save a checked analysis the way every new meal is saved (daily log,
+    eaten_at, streak, usual portions). Returns what the card needs:
+    ``meal_id``, ``meal_type``, ``clock_type``, ``prev``, ``now``."""
+    now = _now_utc()
+    clock_type = diary.meal_type_for_hour(diary.local_dt(profile, now).hour)
+    meal_type = meal_type or diary.mentioned_meal_type(note) or clock_type
+    prev = diary.last_meal(conn, user_id)
+    meal_id = save_meal(conn, user_id, meal_type, analysis, file_id or "", raw)
+    upsert_daily_log_from_meal(conn, user_id, analysis)
+    diary.set_meal_meta(conn, meal_id, user_id, eaten_at=now.isoformat())
+    _after_save(conn, user_id, profile, analysis)
+    return {"meal_id": meal_id, "meal_type": meal_type, "clock_type": clock_type,
+            "prev": prev, "now": now}
+
+
+def card_asks(conn, user_id: int, profile: dict, analysis: dict, note: str, saved: dict) -> set[str]:
+    """The questions under a fresh card: alternatives, hidden calories, "when"."""
+    prefs = diary.get_prefs(conn, user_id)
+    asks = set()
+    if is_ambiguous(normalize_candidates(analysis)):
+        asks.add("alt")
+    if (not prefs.get("hidden_cal_off") and diary.hidden_calories_likely(analysis)
+            and not _no_numbers(profile)):  # stream F: no oil/sauce question in no-numbers mode
+        asks.add("hc")
+    prev = saved.get("prev")
+    prev_at = diary.parse_iso(prev["created_at"]) if prev else None
+    if diary.is_late_entry(note, prev_at, saved["now"], clock_meal_type=saved["clock_type"]):
+        asks.add("when")
+    return asks
+
+
 def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None = None,
              text: str | None = None) -> int | None:
     """Photo / text / voice → analysis → saved at once → card. Returns
@@ -664,62 +742,23 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
     if not draft.active:
         send_chat_action(chat_id, "typing")
 
-    health, personal = _addenda(conn, user_id)
-    language = config_mod.language_for_locale(locale)
-    try:
-        if file_id:
+    image = None
+    if file_id:
+        try:
             image = get_file_bytes(file_id)
-            analysis, raw = analyze_photo(image, health_addendum=health,
-                                          personalization_addendum=personal,
-                                          language=language, user_note=note)
-        else:
-            analysis, raw = analyze_text(note, health_addendum=health,
-                                         personalization_addendum=personal, language=language)
-    except Exception as exc:
-        error("diary_analysis_failed", exc=exc, user_id=user_id, kind="photo" if file_id else "text")
-        draft.finish(_t("errors.photo_analysis_failed" if file_id else "errors.text_analysis_failed", locale))
+        except Exception as exc:
+            error("diary_analysis_failed", exc=exc, user_id=user_id, kind="photo")
+            draft.finish(_t("errors.photo_analysis_failed", locale))
+            return None
+    analysis, raw, err_key = analyse_meal(conn, user_id, profile, image=image, note=note)
+    if err_key:
+        draft.finish(_t(err_key, locale))
         return None
 
-    # Stream C (FIX_PLAN 2.14): refuse NaN / Infinity / absurd numbers.
-    checked = validate_analysis(analysis)
-    if checked is None:
-        error("analysis_rejected", user_id=user_id)
-        draft.finish(_t("security_c.analysis_invalid", locale))
-        return None
-    analysis = checked
-    if not diary.is_food(analysis):
-        draft.finish(_t("diary_e.not_food", locale))
-        return None
-    # Stream K (N16): a known Ukrainian dish gets the recipe-calculated
-    # numbers of its variant (flag `image_router`; None = keep the model's).
-    try:
-        from lib import dishes
-        ref = dishes.apply_reference(analysis, conn, user_id)
-        if ref:
-            analysis = ref
-    except Exception as exc:
-        safe_rollback(conn)
-        error("dish_reference_failed", exc=exc, user_id=user_id)
-
-    now = _now_utc()
-    clock_type = diary.meal_type_for_hour(diary.local_dt(profile, now).hour)
-    meal_type = diary.mentioned_meal_type(note) or clock_type
-    prev = diary.last_meal(conn, user_id)
-    meal_id = save_meal(conn, user_id, meal_type, analysis, file_id or "", raw)
-    upsert_daily_log_from_meal(conn, user_id, analysis)
-    diary.set_meal_meta(conn, meal_id, user_id, eaten_at=now.isoformat())
-    _after_save(conn, user_id, profile, analysis)
-
+    saved = save_analysed(conn, user_id, profile, analysis, raw, note=note, file_id=file_id or "")
+    meal_id, meal_type, prev = saved["meal_id"], saved["meal_type"], saved["prev"]
     prefs = diary.get_prefs(conn, user_id)
-    asks = set()
-    if is_ambiguous(normalize_candidates(analysis)):
-        asks.add("alt")
-    if (not prefs.get("hidden_cal_off") and diary.hidden_calories_likely(analysis)
-            and not _no_numbers(profile)):  # stream F: no oil/sauce question in no-numbers mode
-        asks.add("hc")
-    prev_at = diary.parse_iso(prev["created_at"]) if prev else None
-    if diary.is_late_entry(note, prev_at, now, clock_meal_type=clock_type):
-        asks.add("when")
+    asks = card_asks(conn, user_id, profile, analysis, note, saved)
     tip_key = _maybe_tip(conn, user_id, profile, analysis, meal_type)
 
     _load_providers(CARD_PROVIDERS, user_id)
@@ -758,6 +797,41 @@ def _rerender(conn, chat_id: int, message_id: int | None, meal_id: int, user_id:
 # fix by words (N2)
 # ====================================================================
 
+def refix_meal(conn, user_id: int, profile: dict, meal: dict,
+               correction: str) -> tuple[dict | None, str | None]:
+    """Patch a saved meal from a free-text correction (quota already spent).
+    Shared by the chat and the app API. Returns ``(fresh_meal, None)`` or
+    ``(None, i18n_error_key)``."""
+    locale = i18n_mod.locale_of(profile)
+    previous = diary.analysis_of_meal(meal)
+    health, personal = _addenda(conn, user_id)
+    try:
+        analysis, raw = analyze_text(
+            correction, previous_analysis=previous, health_addendum=health,
+            personalization_addendum=personal,
+            language=config_mod.language_for_locale(locale),
+        )
+    except Exception as exc:
+        error("diary_fix_failed", exc=exc, user_id=user_id)
+        return None, "errors.text_analysis_failed"
+    checked = validate_analysis(analysis)
+    if checked is None:
+        error("analysis_rejected", user_id=user_id)
+        return None, "security_c.analysis_invalid"
+    analysis = checked
+    if not diary.is_food(analysis):
+        return None, "diary_e.fix_not_understood"
+    try:
+        personalization_mod.record_correction(conn, user_id, source="manual",
+                                              original=previous, corrected=analysis)
+    except Exception as exc:
+        error("record_correction_failed", exc=exc, user_id=user_id)
+    meal_id = int(meal["id"])
+    diary.update_meal_analysis(conn, meal_id, user_id, analysis, raw)
+    recalc_daily_log(conn, user_id, meal["date"])
+    return diary.get_meal(conn, meal_id, user_id) or meal, None
+
+
 def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
              profile: dict) -> bool:
     """Patch a saved meal from a free-text correction and send a fresh card."""
@@ -773,37 +847,12 @@ def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
         return True
     draft = DraftStream(chat_id)
     draft.show(_t("diary_e.recalculating", locale))
-    previous = diary.analysis_of_meal(meal)
-    health, personal = _addenda(conn, user_id)
-    try:
-        analysis, raw = analyze_text(
-            correction, previous_analysis=previous, health_addendum=health,
-            personalization_addendum=personal,
-            language=config_mod.language_for_locale(locale),
-        )
-    except Exception as exc:
-        error("diary_fix_failed", exc=exc, user_id=user_id)
-        draft.finish(_t("errors.text_analysis_failed", locale))
+    fresh, err_key = refix_meal(conn, user_id, profile, meal, correction)
+    if err_key:
+        draft.finish(_t(err_key, locale))
         return True
-    checked = validate_analysis(analysis)
-    if checked is None:
-        error("analysis_rejected", user_id=user_id)
-        draft.finish(_t("security_c.analysis_invalid", locale))
-        return True
-    analysis = checked
-    if not diary.is_food(analysis):
-        draft.finish(_t("diary_e.fix_not_understood", locale))
-        return True
-    try:
-        personalization_mod.record_correction(conn, user_id, source="manual",
-                                              original=previous, corrected=analysis)
-    except Exception as exc:
-        error("record_correction_failed", exc=exc, user_id=user_id)
-    diary.update_meal_analysis(conn, meal_id, user_id, analysis, raw)
-    recalc_daily_log(conn, user_id, meal["date"])
     if meal.get("card_message_id"):
         edit_message_reply_markup(chat_id, meal["card_message_id"], {"inline_keyboard": []})
-    fresh = diary.get_meal(conn, meal_id, user_id) or meal
     _load_providers(CARD_PROVIDERS, user_id)
     resp = draft.finish(
         _t("diary_e.fixed_header", locale) + "\n" + card_text(conn, fresh, profile, set(), None, locale),

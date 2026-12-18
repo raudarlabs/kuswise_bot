@@ -114,3 +114,184 @@ def test_app_is_served_as_a_single_page_with_hashed_assets_cached():
     rw = cfg["rewrites"][0]
     assert rw["destination"] == "/app/index.html" and "_expo" in rw["source"]
     assert any(h["source"] == "/app/_expo/(.*)" for h in cfg["headers"])
+
+
+# ------------------------------------------------------------------- v2 --
+
+import base64  # noqa: E402
+
+from lib import quotas  # noqa: E402
+
+_JPEG = base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 64).decode()
+
+
+def _call(action, **body):
+    return app_api.handle(_NoConn(), {"id": 5}, {"action": action, **body})
+
+
+@pytest.mark.parametrize("body", [
+    {},                                            # nothing
+    {"text": "eggs", "photo": _JPEG},              # two inputs at once
+    {"text": "x"},                                 # too short
+    {"text": "a" * 1001},                          # too long
+    {"text": "two eggs", "type": "brunch"},        # unknown meal type
+    {"photo": "not base64!!"},
+    {"photo": base64.b64encode(b"GIF89a....").decode()},   # not jpeg/png/webp
+    {"voice": base64.b64encode(b"abc").decode(), "format": "exe"},
+])
+def test_meal_add_input_is_checked_before_quota_and_db(on, body):
+    code, out = _call("meal_add", **body)
+    assert (code, out["error"]) == (400, "bad_request")
+
+
+def test_photo_over_limit_is_refused():
+    big = base64.b64encode(b"\xff\xd8\xff" + b"0" * app_api.PHOTO_MAX_BYTES).decode()
+    assert app_api._decode(big, app_api.PHOTO_MAX_BYTES) is None
+    assert app_api._decode(_JPEG, app_api.PHOTO_MAX_BYTES)[:3] == b"\xff\xd8\xff"
+    assert app_api._decode("data:image/jpeg;base64," + _JPEG, app_api.PHOTO_MAX_BYTES)
+
+
+def test_body_limit_fits_a_photo_and_vercel():
+    from api import app as app_endpoint
+    assert app_api.PHOTO_MAX_BYTES * 4 // 3 + 1024 < app_endpoint.MAX_BODY < 4_500_000
+
+
+@pytest.mark.parametrize("reason,status,code", [
+    ("over", 429, "daily_limit"),
+    ("premium_only", 403, "premium_required"),
+    ("spend_cap", 503, "unavailable"),
+    ("error", 503, "unavailable"),
+])
+def test_quota_refusal_stops_before_the_model(on, monkeypatch, reason, status, code):
+    monkeypatch.setattr(quotas, "consume",
+                        lambda conn, uid, action: quotas.QuotaResult(False, reason, "free", limit=3))
+    monkeypatch.setattr(quotas, "rejection_text", lambda *a: "<b>limit</b> reached")
+
+    def no_model(*a, **k):
+        raise AssertionError("model called after a refused quota")
+    from lib.handlers import ask, diary, plan
+    monkeypatch.setattr(diary, "analyse_meal", no_model)
+    monkeypatch.setattr(ask, "compute_answer", no_model)
+    monkeypatch.setattr(plan, "suggest_text", no_model)
+    monkeypatch.setattr("lib.memory.enabled", lambda uid: False)
+    for action, body in (("meal_add", {"text": "two eggs"}), ("meal_add", {"photo": _JPEG}),
+                         ("ask", {"message": "what now?"}), ("suggest_meal", {})):
+        got, out = _call(action, **body)
+        assert (got, out["error"]) == (status, code)
+        assert out["message"] == "limit reached"      # plain text, no HTML
+
+
+def test_meal_add_spends_the_bots_quota_buckets(on, monkeypatch):
+    spent = []
+
+    def consume(conn, uid, action):
+        spent.append(action)
+        return quotas.QuotaResult(False, "over", "free", limit=1)
+    monkeypatch.setattr(quotas, "consume", consume)
+    monkeypatch.setattr(quotas, "rejection_text", lambda *a: "")
+    _call("meal_add", text="two eggs")
+    _call("meal_add", photo=_JPEG)
+    _call("meal_add", voice=base64.b64encode(b"ogg-bytes").decode(), format="ogg")
+    _call("meal_fix", id=7, text="less rice")   # meal lookup comes first -> DB
+    assert spent[:3] == ["meal_analysis", "meal_photo", "voice_transcribe"]
+
+
+def test_voice_goes_through_transcription_then_the_text_bucket(on, monkeypatch):
+    spent = []
+
+    def consume(conn, uid, action):
+        spent.append(action)
+        return quotas.QuotaResult(action == "voice_transcribe", "over", "free", limit=1)
+    monkeypatch.setattr(quotas, "consume", consume)
+    monkeypatch.setattr(quotas, "rejection_text", lambda *a: "")
+    monkeypatch.setattr("lib.openai_voice.transcribe_voice",
+                        lambda audio, filename, locale, content_type: "two boiled eggs")
+    code, _ = _call("meal_add", voice=base64.b64encode(b"m4a").decode(), format="m4a")
+    assert spent == ["voice_transcribe", "meal_analysis"] and code == 429
+
+
+def test_empty_transcript_is_not_understood(on, monkeypatch):
+    monkeypatch.setattr(quotas, "consume", lambda *a: quotas.QuotaResult(True, "ok", "free"))
+    monkeypatch.setattr("lib.openai_voice.transcribe_voice", lambda *a, **k: "")
+    code, out = _call("meal_add", voice=base64.b64encode(b"m4a").decode())
+    assert (code, out["error"]) == (422, "not_understood") and out["message"]
+
+
+def test_grams_rescale_ingredients_and_totals():
+    analysis = {"ingredients": [{"name": "rice", "estimated_grams": 200, "estimated_calories": 260},
+                                {"name": "chicken", "estimated_grams": 100, "estimated_calories": 165}],
+                "nutrition": {"calories": 425, "protein_g": 36, "carbs_g": 58, "fat_g": 5,
+                              "fiber_g": 1, "sugar_g": 0}}
+    out = app_api._scaled(analysis, [100, 100])
+    assert [i["estimated_calories"] for i in out["ingredients"]] == [130, 165]
+    assert out["nutrition"]["calories"] == round(425 * 295 / 425)
+    assert analysis["ingredients"][0]["estimated_grams"] == 200        # input untouched
+    assert app_api._scaled(analysis, [100]) is None                    # wrong length
+
+
+@pytest.mark.parametrize("body", [
+    {"id": 3},                               # nothing to change
+    {"id": 3, "type": "brunch"},
+    {"id": 3, "grams": [100, -1]},
+    {"id": 3, "grams": [100, 5001]},
+    {"id": 3, "grams": [True]},
+    {"id": 3, "grams": "100"},
+    {"id": "x", "type": "lunch"},
+])
+def test_meal_edit_is_checked_before_db(on, body):
+    assert _call("meal_edit", **body)[0] == 400
+
+
+@pytest.mark.parametrize("body", [{"id": 3, "ask": "drop"}, {"id": 3}])
+def test_meal_answer_only_knows_the_cards_questions(on, body):
+    assert _call("meal_answer", **body)[0] == 400
+
+
+def test_meal_fix_and_ask_check_text_length(on):
+    assert _call("meal_fix", id=3, text="a")[0] == 400
+    assert _call("meal_fix", id=3, text="a" * 501)[0] == 400
+    assert _call("ask", message="")[0] == 400
+    assert _call("ask", message="a" * 1001)[0] == 400
+    assert _call("suggest_meal", pantry="a" * 301)[0] == 400
+
+
+def test_alarm_symptoms_answer_without_quota_or_model(on, monkeypatch):
+    monkeypatch.setattr("lib.memory.enabled", lambda uid: True)
+    monkeypatch.setattr("lib.memory.alarm_symptoms", lambda text: True)
+    code, out = _call("ask", message="chest pain after eating")
+    assert code == 200 and out["alarm"] is True and out["reply"]
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"meals": [{"type": "lunch", "time": "25:00"}]},
+    {"meals": "13:00"},
+    {"water_times": ["10:30", "nope"]},
+    {"water_times": ["10:00", "11:00", "12:00", "13:00", "14:00"]},
+    {"meals_on": "yes"},
+    {"daily_messages": 1},
+])
+def test_routine_set_is_checked_before_db(on, body):
+    assert _call("routine_set", **body)[0] == 400
+
+
+def test_routine_times_need_the_routine_flag(monkeypatch):
+    monkeypatch.setenv("FEATURES", "app_ui=on,routine=off")
+    monkeypatch.setattr("lib.database.get_profile", lambda conn, uid: {"user_id": uid})
+    code, out = _call("routine_set", water_on=True)
+    assert (code, out["error"]) == (403, "unavailable")
+
+
+def test_shared_cores_keep_chat_and_app_on_one_path():
+    import inspect
+    from lib.handlers import ask, diary, plan
+    assert "analyse_meal(" in inspect.getsource(diary.log_meal)
+    assert "save_analysed(" in inspect.getsource(diary.log_meal)
+    assert "refix_meal(" in inspect.getsource(diary.fix_meal)
+    assert "_memory_answer(" in inspect.getsource(ask.handle_ask_memory)
+    assert "compute_answer(" in inspect.getsource(ask.handle_ask)
+    assert "suggest_text(" in inspect.getsource(plan._run_suggest_meal)
+    src = inspect.getsource(app_api)
+    for core in ("dh.analyse_meal(", "dh.save_analysed(", "dh.refix_meal(",
+                 "ask_handlers.compute_answer(", "suggest_text("):
+        assert core in src

@@ -388,6 +388,489 @@ def act_memory_delete(ctx: Ctx, body: dict) -> Result:
     return 200, {"ok": True}
 
 
+# ===================================================================== v2 --
+# Food entry, the card's questions, saved meals, the assistant, the meal
+# idea and reminders. Every paid step goes through quotas.consume() before
+# any download or model call, exactly like the chat (lib/handlers/*).
+
+TEXT_MIN, TEXT_MAX = 2, 1000
+FIX_MAX = 500
+PANTRY_MAX = 300
+ASK_MAX = 1000
+PHOTO_MAX_BYTES = 3 * 1024 * 1024
+VOICE_TYPES = {"m4a": "audio/mp4", "mp4": "audio/mp4", "aac": "audio/aac", "webm": "audio/webm",
+               "ogg": "audio/ogg", "mp3": "audio/mpeg", "wav": "audio/wav"}
+GRAMS_MAX = 5000
+CHAT_LIMIT = 40
+
+
+def _say(ctx: Ctx, key: str, **kw) -> str:
+    """An i18n string as plain text (the app draws its own styling)."""
+    from lib.i18n import t
+    from lib.telegram_helpers import html_to_plain
+    return html_to_plain(t(key, locale=ctx.lang, **kw))
+
+
+def _spend(ctx: Ctx, action: str) -> Result | None:
+    """One quota unit, or the refusal the app shows (None = go ahead)."""
+    from lib import quotas
+    q = quotas.consume(ctx.conn, ctx.user_id, action)
+    if q.allowed:
+        return None
+    text = quotas.rejection_text(q, action, ctx.lang) or ""
+    from lib.telegram_helpers import html_to_plain
+    text = html_to_plain(text)
+    if q.reason == "premium_only":
+        return err(403, "premium_required", text)
+    if q.reason == "over":
+        return err(429, "daily_limit", text)
+    return err(503, "unavailable", text)
+
+
+def _failed(ctx: Ctx, key: str) -> Result:
+    """A model step did not work out: 422 for "not food / not understood",
+    502 for a failed call. ``message`` is the bot's own wording."""
+    code = {"diary_e.not_food": "not_food", "diary_e.fix_not_understood": "not_understood",
+            "voice.empty": "not_understood"}.get(key, "failed")
+    return err(422 if code != "failed" else 502, code, _say(ctx, key))
+
+
+def _decode(value: Any, max_bytes: int) -> bytes | None:
+    import base64
+    import binascii
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("data:"):
+        value = value.split(",", 1)[-1]
+    if len(value) > (max_bytes * 4) // 3 + 8:
+        return None
+    try:
+        data = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return data if 0 < len(data) <= max_bytes else None
+
+
+def _is_image(data: bytes) -> bool:
+    return (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"
+            or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+
+
+def _flag_text(x: Any) -> str:
+    if isinstance(x, str):
+        return x
+    if isinstance(x, dict):
+        return str(x.get("message") or x.get("text") or x.get("name") or "")
+    return ""
+
+
+def _meal_full(ctx: Ctx, meal: dict) -> dict:
+    """A meal with what the review / card screen shows."""
+    from lib import diary
+    from lib.handlers.diary import _alternatives
+    mid = int(meal.get("id") or 0)
+    out = _meal_json(ctx, meal, {mid} if meal.get("is_favorite") else set())
+    analysis = diary.analysis_of_meal(meal)
+    items = []
+    for ing in analysis.get("ingredients") or []:
+        if isinstance(ing, dict) and ing.get("name"):
+            items.append({"name": str(ing["name"])[:80],
+                          "grams": _int(ing.get("estimated_grams")),
+                          "kcal": _int(ing.get("estimated_calories"))})
+    gi = analysis.get("glycemic_index") if isinstance(analysis.get("glycemic_index"), dict) else {}
+    warnings = [w for w in (_flag_text(x) for x in list(meal.get("allergen_warnings") or [])
+                            + list(meal.get("crohn_warnings") or [])) if w]
+    out.update({
+        "date": str(meal.get("date") or ""),
+        "items": items,
+        "portion": str(analysis.get("estimated_portion") or ""),
+        "gi": gi.get("level") if gi.get("level") in ("low", "medium", "high") else None,
+        "warnings": warnings[:6],
+        "alternatives": [{"name": a["name"], "kcal": _int(a["calories"])}
+                         for a in _alternatives(meal)[:2]],
+        "has_photo": bool(meal.get("photo_file_id")),
+    })
+    return out
+
+
+def _own_meal(ctx: Ctx, body: dict) -> tuple[dict | None, Result | None]:
+    from lib import diary
+    mid = _meal_id(body)
+    if mid is None:
+        return None, err(400, "bad_request")
+    meal = diary.get_meal(ctx.conn, mid, ctx.user_id)
+    if not meal:
+        return None, err(404, "not_found")
+    return meal, None
+
+
+def act_meal_add(ctx: Ctx, body: dict) -> Result:
+    """Text, photo or voice -> analysis -> saved at once (like the chat)."""
+    from lib import diary
+    from lib.handlers import diary as dh
+    text = str(body.get("text") or "").strip()
+    note = str(body.get("note") or "").strip()[:300]
+    mtype = body.get("type")
+    if mtype is not None and mtype not in MEAL_TYPES:
+        return err(400, "bad_request")
+    photo, voice = body.get("photo"), body.get("voice")
+    if sum(1 for x in (text, photo, voice) if x) != 1:
+        return err(400, "bad_request")
+    image = None
+    transcript = None
+    if photo:
+        image = _decode(photo, PHOTO_MAX_BYTES)
+        if image is None or not _is_image(image):
+            return err(400, "bad_request")
+        refused = _spend(ctx, "meal_photo")
+        if refused:
+            return refused
+    elif voice:
+        from lib.quotas import MAX_VOICE_BYTES
+        fmt = str(body.get("format") or "m4a").lower()
+        audio = _decode(voice, MAX_VOICE_BYTES)
+        if fmt not in VOICE_TYPES or audio is None:
+            return err(400, "bad_request")
+        refused = _spend(ctx, "voice_transcribe")
+        if refused:
+            return refused
+        from lib.openai_voice import transcribe_voice
+        try:
+            transcript = transcribe_voice(audio, filename=f"voice.{fmt}", locale=ctx.lang,
+                                          content_type=VOICE_TYPES[fmt])
+        except Exception as exc:
+            from lib.log import error
+            error("app_voice_failed", exc=exc, user_id=ctx.user_id)
+            return _failed(ctx, "voice.error")
+        if not transcript or len(transcript) < 3:
+            return _failed(ctx, "voice.empty")
+        text = transcript[:TEXT_MAX]
+    if image is None:
+        if not TEXT_MIN <= len(text) <= TEXT_MAX:
+            return err(400, "bad_request")
+        refused = _spend(ctx, "meal_analysis")
+        if refused:
+            return refused
+        note = text
+    analysis, raw, key = dh.analyse_meal(ctx.conn, ctx.user_id, ctx.profile, image=image, note=note)
+    if key:
+        return _failed(ctx, key)
+    saved = dh.save_analysed(ctx.conn, ctx.user_id, ctx.profile, analysis, raw, note=note,
+                             meal_type=mtype)
+    asks = dh.card_asks(ctx.conn, ctx.user_id, ctx.profile, analysis, note, saved)
+    tip_key = dh._maybe_tip(ctx.conn, ctx.user_id, ctx.profile, analysis, saved["meal_type"])
+    trial_until = None
+    if saved["prev"] is None:
+        try:
+            from lib import billing
+            end = billing.start_trial_if_eligible(ctx.conn, ctx.user_id)
+            trial_until = end.date().isoformat() if end else None
+        except Exception as exc:
+            from lib.log import error
+            error("app_trial_start_failed", exc=exc, user_id=ctx.user_id)
+    meal = diary.get_meal(ctx.conn, saved["meal_id"], ctx.user_id) or {"id": saved["meal_id"]}
+    return 200, {"meal": _meal_full(ctx, meal), "asks": sorted(asks),
+                 "tip": _say(ctx, tip_key) if tip_key else None,
+                 "transcript": transcript, "trial_until": trial_until}
+
+
+def act_meal_get(ctx: Ctx, body: dict) -> Result:
+    meal, refused = _own_meal(ctx, body)
+    if refused:
+        return refused
+    return 200, {"meal": _meal_full(ctx, meal)}
+
+
+def act_meal_fix(ctx: Ctx, body: dict) -> Result:
+    """"Correct with words": the same patch as the chat's ✏️."""
+    from lib.handlers import diary as dh
+    text = str(body.get("text") or "").strip()
+    if not TEXT_MIN <= len(text) <= FIX_MAX:
+        return err(400, "bad_request")
+    meal, refused = _own_meal(ctx, body)
+    if refused:
+        return refused
+    refused = _spend(ctx, "meal_analysis")
+    if refused:
+        return refused
+    fresh, key = dh.refix_meal(ctx.conn, ctx.user_id, ctx.profile, meal, text)
+    if key:
+        return _failed(ctx, key)
+    return 200, {"meal": _meal_full(ctx, fresh)}
+
+
+def _scaled(analysis: dict, grams: list[int]) -> dict | None:
+    """The analysis with new grams per ingredient; totals follow the
+    ingredients' calories. None when the list does not fit."""
+    import json
+    out = json.loads(json.dumps(analysis or {}))
+    ings = out.get("ingredients") or []
+    if not isinstance(ings, list) or len(ings) != len(grams) or not ings:
+        return None
+    old_kcal = new_kcal = 0.0
+    for ing, g in zip(ings, grams):
+        if not isinstance(ing, dict):
+            return None
+        og = float(ing.get("estimated_grams") or 0)
+        oc = float(ing.get("estimated_calories") or 0)
+        nc = oc * g / og if og > 0 else oc
+        old_kcal += oc
+        new_kcal += nc
+        ing["estimated_grams"] = g
+        ing["estimated_calories"] = round(nc)
+    nut = out.setdefault("nutrition", {})
+    total = float(nut.get("calories") or 0)
+    ratio = new_kcal / old_kcal if old_kcal > 0 else 1.0
+    nut["calories"] = round(total * ratio)
+    for k in ("protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g"):
+        nut[k] = round(float(nut.get(k) or 0) * ratio, 1)
+    return out
+
+
+def act_meal_edit(ctx: Ctx, body: dict) -> Result:
+    """Meal type and / or grams per ingredient (no model call)."""
+    from lib import diary
+    from lib.database import recalc_daily_log
+    mtype, grams = body.get("type"), body.get("grams")
+    if mtype is None and grams is None:
+        return err(400, "bad_request")
+    if mtype is not None and mtype not in MEAL_TYPES:
+        return err(400, "bad_request")
+    if grams is not None:
+        if not isinstance(grams, list) or not all(
+                isinstance(g, (int, float)) and not isinstance(g, bool) and 0 <= g <= GRAMS_MAX
+                for g in grams):
+            return err(400, "bad_request")
+        grams = [int(round(g)) for g in grams]
+    meal, refused = _own_meal(ctx, body)
+    if refused:
+        return refused
+    mid = int(meal["id"])
+    if grams is not None:
+        previous = diary.analysis_of_meal(meal)
+        new = _scaled(previous, grams)
+        if new is None:
+            return err(400, "bad_request")
+        try:
+            from lib import personalization
+            personalization.record_correction(ctx.conn, ctx.user_id, source="manual",
+                                              original=previous, corrected=new)
+        except Exception as exc:
+            from lib.log import error
+            error("record_correction_failed", exc=exc, user_id=ctx.user_id)
+        diary.update_meal_analysis(ctx.conn, mid, ctx.user_id, new)
+        recalc_daily_log(ctx.conn, ctx.user_id, meal["date"])
+    if mtype is not None:
+        diary.set_meal_meta(ctx.conn, mid, ctx.user_id, meal_type=mtype)
+    return 200, {"meal": _meal_full(ctx, diary.get_meal(ctx.conn, mid, ctx.user_id) or meal)}
+
+
+def act_meal_answer(ctx: Ctx, body: dict) -> Result:
+    """The card's questions: "maybe it's …" (alt), hidden calories (hc),
+    "when did you eat?" (when) — same effects as the chat's buttons."""
+    from datetime import timezone
+    from lib import diary, personalization
+    from lib.database import recalc_daily_log
+    from lib.handlers.diary import _alternatives
+    from lib.openai_vision import candidate_to_analysis
+    ask, value = body.get("ask"), str(body.get("value") or "")
+    if ask not in ("alt", "hc", "when"):
+        return err(400, "bad_request")
+    meal, refused = _own_meal(ctx, body)
+    if refused:
+        return refused
+    mid = int(meal["id"])
+    if ask == "alt":
+        alts = _alternatives(meal)
+        if not value.isdigit() or not 1 <= int(value) <= len(alts):
+            return err(400, "bad_request")
+        previous = diary.analysis_of_meal(meal)
+        new = candidate_to_analysis(alts[int(value) - 1], base=previous)
+        try:
+            personalization.record_correction(ctx.conn, ctx.user_id, source="pick_alt",
+                                              original=previous, corrected=new)
+        except Exception as exc:
+            from lib.log import error
+            error("record_correction_failed", exc=exc, user_id=ctx.user_id)
+        diary.update_meal_analysis(ctx.conn, mid, ctx.user_id, new)
+        recalc_daily_log(ctx.conn, ctx.user_id, meal["date"])
+    elif ask == "hc":
+        if value in diary.HIDDEN_ADDONS:
+            new = diary.apply_addon(diary.analysis_of_meal(meal), value, ctx.lang)
+            diary.update_meal_analysis(ctx.conn, mid, ctx.user_id, new)
+            recalc_daily_log(ctx.conn, ctx.user_id, meal["date"])
+        elif value == "off":
+            diary.set_prefs(ctx.conn, ctx.user_id, hidden_cal_off=True)
+        elif value != "no":
+            return err(400, "bad_request")
+    else:
+        minutes = diary.minutes_for_when(value)
+        if minutes is None:
+            return err(400, "bad_request")
+        created = diary.parse_iso(meal.get("created_at")) or datetime.now(timezone.utc)
+        eaten = created - timedelta(minutes=minutes)
+        new_type = diary.meal_type_for_hour(diary.local_dt(ctx.profile, eaten).hour)
+        diary.set_meal_meta(ctx.conn, mid, ctx.user_id, eaten_at=eaten.isoformat(),
+                            meal_type=new_type)
+    return 200, {"meal": _meal_full(ctx, diary.get_meal(ctx.conn, mid, ctx.user_id) or meal)}
+
+
+def act_meals_saved(ctx: Ctx, body: dict) -> Result:
+    """Favourites or recent dishes (one per name), for "add again"."""
+    from lib.database import get_favorites, get_recent_meals
+    kind = body.get("kind")
+    if kind not in ("favourites", "recent"):
+        return err(400, "bad_request")
+    rows = (get_favorites(ctx.conn, ctx.user_id, limit=20) if kind == "favourites"
+            else get_recent_meals(ctx.conn, ctx.user_id, limit=10))
+    out = []
+    for m in rows:
+        mtype = (m.get("meal_type") or "").lower()
+        out.append({"id": m.get("id"), "name": m.get("description") or "",
+                    "type": mtype if mtype in MEAL_TYPES else "snack",
+                    "kcal": _int(m.get("calories")), "protein": _int(m.get("protein_g")),
+                    "carbs": _int(m.get("carbs_g")), "fat": _int(m.get("fat_g")),
+                    "favourite": bool(m.get("is_favorite"))})
+    return 200, {"kind": kind, "meals": out}
+
+
+def act_meal_relog(ctx: Ctx, body: dict) -> Result:
+    """"Eat it again": a copy into today, typed by the local hour."""
+    from datetime import timezone
+    from lib import diary
+    from lib.database import clone_meal_for_today
+    src, refused = _own_meal(ctx, body)
+    if refused:
+        return refused
+    mtype = body.get("type")
+    if mtype is not None and mtype not in MEAL_TYPES:
+        return err(400, "bad_request")
+    mtype = mtype or diary.meal_type_for_hour(
+        diary.local_dt(ctx.profile, datetime.now(timezone.utc)).hour)
+    new_id = clone_meal_for_today(ctx.conn, int(src["id"]), ctx.user_id, mtype)
+    if not new_id:
+        return err(404, "not_found")
+    return 200, {"meal": _meal_full(ctx, diary.get_meal(ctx.conn, new_id, ctx.user_id) or {"id": new_id})}
+
+
+def act_ask(ctx: Ctx, body: dict) -> Result:
+    """The assistant: same model, history and memory as /ask in the chat."""
+    from lib import memory
+    from lib.handlers import ask as ask_handlers
+    question = str(body.get("message") or "").strip()
+    if not 1 <= len(question) <= ASK_MAX:
+        return err(400, "bad_request")
+    if memory.enabled(ctx.user_id) and memory.alarm_symptoms(question):
+        return 200, {"reply": _say(ctx, "memory_h.alarm"), "notes": [], "alarm": True}
+    refused = _spend(ctx, "ask")
+    if refused:
+        return refused
+    result = ask_handlers.compute_answer(ctx.conn, ctx.user_id, question, ctx.profile)
+    if result is None:
+        return _failed(ctx, "ask.error")
+    return 200, {"reply": result.text, "notes": [_say(ctx, k, **kw) for k, kw in result.notes],
+                 "alarm": False}
+
+
+def act_chat_history(ctx: Ctx, body: dict) -> Result:
+    """The running conversation (the chat's last hour, shared with /ask)."""
+    from lib.database import get_chat_history
+    rows = get_chat_history(ctx.conn, ctx.user_id, limit=CHAT_LIMIT, minutes=60)
+    return 200, {"messages": [{"role": r.get("role"), "text": r.get("content") or ""}
+                              for r in rows if r.get("role") in ("user", "assistant")]}
+
+
+def act_chat_clear(ctx: Ctx, body: dict) -> Result:
+    from lib.database import clear_chat_history
+    clear_chat_history(ctx.conn, ctx.user_id)
+    return 200, {"ok": True}
+
+
+def act_suggest_meal(ctx: Ctx, body: dict) -> Result:
+    """"What to eat?": the chat's recipe idea for what is left of the day."""
+    from lib import routine
+    from lib.handlers.plan import suggest_text
+    pantry = str(body.get("pantry") or "").strip()
+    if len(pantry) > PANTRY_MAX:
+        return err(400, "bad_request")
+    refused = _spend(ctx, "suggest")
+    if refused:
+        return refused
+    hint = ""
+    if routine.enabled(ctx.user_id):
+        try:
+            hint = routine.suggest_hint(ctx.conn, ctx.user_id, ctx.profile)
+        except Exception:
+            ctx.conn.rollback()
+    text = suggest_text(ctx.conn, ctx.user_id, ctx.profile, pantry=pantry, extra_hint=hint)
+    if text is None:
+        return _failed(ctx, "suggest.failed")
+    return 200, {"text": text}
+
+
+def act_routine_get(ctx: Ctx, body: dict) -> Result:
+    from lib import routine
+    prefs = routine.get(ctx.conn, ctx.user_id)
+    return 200, {
+        "available": routine.enabled(ctx.user_id),
+        "meals_on": prefs.meals_on, "meals": prefs.meals,
+        "water_on": prefs.water_on, "water_times": prefs.water_times,
+        "paused": bool(prefs.paused_at),
+        "daily_messages": not bool(ctx.profile.get("nudge_optout")),
+    }
+
+
+def act_routine_set(ctx: Ctx, body: dict) -> Result:
+    """Reminder switches and times (the chat's /routine card) and the
+    morning / evening messages (the chat's quiet switch)."""
+    from lib import routine
+    from lib.database import get_profile, set_nudge_optout
+    fields: dict[str, Any] = {}
+    if "meals" in body:
+        raw = body["meals"]
+        if not isinstance(raw, list) or len(raw) > routine.MAX_MEAL_SLOTS:
+            return err(400, "bad_request")
+        meals = routine.normalize_meals(raw)
+        if len(meals) != len(raw):
+            return err(400, "bad_request")
+        fields["meals"] = meals
+    if "water_times" in body:
+        raw = body["water_times"]
+        if not isinstance(raw, list) or len(raw) > routine.MAX_WATER_SLOTS:
+            return err(400, "bad_request")
+        times = [routine.valid_time(x) for x in raw]
+        if not all(times):
+            return err(400, "bad_request")
+        fields["water_times"] = times
+    for key in ("meals_on", "water_on"):
+        if key in body:
+            if not isinstance(body[key], bool):
+                return err(400, "bad_request")
+            fields[key] = body[key]
+    daily = body.get("daily_messages")
+    if daily is not None and not isinstance(daily, bool):
+        return err(400, "bad_request")
+    if not fields and daily is None:
+        return err(400, "bad_request")
+    if fields:
+        if not routine.enabled(ctx.user_id):
+            return err(403, "unavailable")
+        prefs = routine.get(ctx.conn, ctx.user_id)
+        if fields.get("meals_on") and not (fields.get("meals") or prefs.meals):
+            return err(400, "bad_request", "times")
+        routine.save(ctx.conn, ctx.user_id, paused_at=None, unanswered=0, **fields)
+        prefs = routine.get(ctx.conn, ctx.user_id)
+        if prefs.water_on and not prefs.water_times:
+            routine.save(ctx.conn, ctx.user_id, water_times=routine.default_water_times(prefs.meals))
+            prefs = routine.get(ctx.conn, ctx.user_id)
+        routine.replan(ctx.conn, ctx.user_id, ctx.profile, prefs)
+        ctx.conn.commit()
+    if daily is not None:
+        set_nudge_optout(ctx.conn, ctx.user_id, not daily)
+        ctx.profile = get_profile(ctx.conn, ctx.user_id) or ctx.profile
+    return act_routine_get(ctx, {})
+
+
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "me": act_me,
     "day": act_day,
@@ -401,6 +884,20 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "weight_add": act_weight_add,
     "settings_set": act_settings_set,
     "memory_delete": act_memory_delete,
+    # v2
+    "meal_add": act_meal_add,
+    "meal_get": act_meal_get,
+    "meal_fix": act_meal_fix,
+    "meal_edit": act_meal_edit,
+    "meal_answer": act_meal_answer,
+    "meals_saved": act_meals_saved,
+    "meal_relog": act_meal_relog,
+    "ask": act_ask,
+    "chat_history": act_chat_history,
+    "chat_clear": act_chat_clear,
+    "suggest_meal": act_suggest_meal,
+    "routine_get": act_routine_get,
+    "routine_set": act_routine_set,
 }
 
 

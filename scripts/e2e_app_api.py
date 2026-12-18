@@ -95,6 +95,77 @@ def main():
     check("meal_delete again -> 404", call(base, auth, {"action": "meal_delete", "id": mid}), 404)
     check("day after delete", call(base, auth, {"action": "day", "date": today}),
           pred=lambda b: all(x["id"] != mid for x in b["meals"]))
+
+    # ---- v2: food entry, card questions, saved meals, assistant, idea, reminders
+    import base64
+    sent_before = len(e.SENT)
+    jpeg = base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 2000).decode()
+    added = check("meal_add text", call(base, auth, {"action": "meal_add", "text": "омлет з двох яєць"}),  # noqa: i18n
+                  pred=lambda b: b["meal"]["kcal"] > 0 and len(b["meal"]["items"]) == 3)
+    new_id = (added.get("meal") or {}).get("id", 0)
+    check("meal_add photo + type", call(base, auth, {"action": "meal_add", "photo": jpeg,
+                                                      "type": "dinner"}),
+          pred=lambda b: b["meal"]["type"] == "dinner")
+    check("meal_add voice", call(base, auth, {"action": "meal_add", "format": "webm",
+                                              "voice": base64.b64encode(b"webm-bytes").decode()}),
+          pred=lambda b: b["transcript"] and b["meal"]["id"])
+    check("meal_add photo not an image -> 400",
+          call(base, auth, {"action": "meal_add", "photo": base64.b64encode(b"hello").decode()}), 400)
+    check("meal_get", call(base, auth, {"action": "meal_get", "id": new_id}),
+          pred=lambda b: b["meal"]["items"][0]["grams"] == 350)
+    check("meal_edit grams", call(base, auth, {"action": "meal_edit", "id": new_id,
+                                               "grams": [175, 60, 20]}),
+          pred=lambda b: b["meal"]["items"][0]["kcal"] == 125 and b["meal"]["kcal"] < 420)
+    check("meal_edit wrong length -> 400",
+          call(base, auth, {"action": "meal_edit", "id": new_id, "grams": [1]}), 400)
+    check("meal_edit type", call(base, auth, {"action": "meal_edit", "id": new_id, "type": "snack"}),
+          pred=lambda b: b["meal"]["type"] == "snack")
+    check("meal_answer hc oil", call(base, auth, {"action": "meal_answer", "id": new_id,
+                                                  "ask": "hc", "value": "oil"}),
+          pred=lambda b: len(b["meal"]["items"]) == 4)
+    check("meal_answer when 1h", call(base, auth, {"action": "meal_answer", "id": new_id,
+                                                   "ask": "when", "value": "1h"}))
+    check("meal_answer alt missing -> 400", call(base, auth, {"action": "meal_answer", "id": new_id,
+                                                              "ask": "alt", "value": "1"}), 400)
+    check("meal_fix", call(base, auth, {"action": "meal_fix", "id": new_id, "text": "без хліба"}),  # noqa: i18n
+          pred=lambda b: b["meal"]["id"] == new_id)
+    check("meal_fix other user's meal -> 404",
+          call(base, auth, {"action": "meal_fix", "id": 99999999, "text": "less"}), 404)
+    check("meal_favourite new", call(base, auth, {"action": "meal_favourite", "id": new_id, "on": True}))
+    check("meals_saved favourites", call(base, auth, {"action": "meals_saved", "kind": "favourites"}),
+          pred=lambda b: any(x["id"] == new_id for x in b["meals"]))
+    check("meals_saved recent", call(base, auth, {"action": "meals_saved", "kind": "recent"}),
+          pred=lambda b: len(b["meals"]) >= 1)
+    relog = check("meal_relog", call(base, auth, {"action": "meal_relog", "id": new_id}),
+                  pred=lambda b: b["meal"]["id"] != new_id)
+    check("day sums the new meals", call(base, auth, {"action": "day", "date": today}),
+          pred=lambda b: any(x["id"] == (relog.get("meal") or {}).get("id") for x in b["meals"]))
+    check("ask", call(base, auth, {"action": "ask", "message": "що з'їсти на вечерю?"}),  # noqa: i18n
+          pred=lambda b: b["reply"] and b["alarm"] is False)
+    check("chat_history", call(base, auth, {"action": "chat_history"}),
+          pred=lambda b: [x["role"] for x in b["messages"]][-2:] == ["user", "assistant"])
+    check("chat_clear", call(base, auth, {"action": "chat_clear"}))
+    check("chat_history empty", call(base, auth, {"action": "chat_history"}),
+          pred=lambda b: b["messages"] == [])
+    check("suggest_meal", call(base, auth, {"action": "suggest_meal"}), pred=lambda b: b["text"])
+    check("suggest_meal pantry", call(base, auth, {"action": "suggest_meal", "pantry": "eggs, rice"}),
+          pred=lambda b: b["text"])
+    check("routine_get", call(base, auth, {"action": "routine_get"}),
+          pred=lambda b: b["available"] is True and "meals" in b)
+    check("routine_set meals on without times -> 400",
+          call(base, auth, {"action": "routine_set", "meals_on": True}), 400)
+    check("routine_set meals + water", call(base, auth, {
+        "action": "routine_set", "meals_on": True, "water_on": True,
+        "meals": [{"type": "breakfast", "time": "08:30"}, {"type": "lunch", "time": "13:00"},
+                  {"type": "dinner", "time": "19:00"}]}),
+        pred=lambda b: b["meals_on"] and b["water_on"] and len(b["meals"]) == 3 and b["water_times"])
+    check("routine_set daily off", call(base, auth, {"action": "routine_set", "daily_messages": False}),
+          pred=lambda b: b["daily_messages"] is False)
+    check("routine_set water times", call(base, auth, {"action": "routine_set",
+                                                       "water_times": ["10:00", "16:00"]}),
+          pred=lambda b: b["water_times"] == ["10:00", "16:00"])
+    chat = [x["method"] for x in e.SENT[sent_before:] if x["method"].startswith("send")]
+    check("app actions send nothing to the chat", (200 if not chat else 500, {"sent": chat}))
     print(f"\nbackend errors: {len(e.ERRORS)}")
     for err in e.ERRORS[:10]:
         print("  ", err["event"], (err.get("error") or "")[:200])
