@@ -111,8 +111,11 @@ def test_menu_button_opens_app_only_with_flag(monkeypatch):
 def test_app_is_served_as_a_single_page_with_hashed_assets_cached():
     import pathlib
     cfg = json.loads((pathlib.Path(__file__).resolve().parents[1] / "vercel.json").read_text())
-    rw = cfg["rewrites"][0]
-    assert rw["destination"] == "/app/index.html" and "_expo" in rw["source"]
+    rw = next(r for r in cfg["rewrites"] if r["destination"] == "/app/index.html")
+    assert "_expo" in rw["source"]
+    login = {r["source"]: r["destination"] for r in cfg["rewrites"]}
+    assert login["/app-login"] == "/api/app_login"
+    assert login["/.well-known/apple-app-site-association"] == "/api/app_login?page=aasa"
     assert any(h["source"] == "/app/_expo/(.*)" for h in cfg["headers"])
 
 

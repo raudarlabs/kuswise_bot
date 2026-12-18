@@ -33,6 +33,14 @@
   ],
   "rewrites": [
     {
+      "source": "/app-login",
+      "destination": "/api/app_login"
+    },
+    {
+      "source": "/.well-known/apple-app-site-association",
+      "destination": "/api/app_login?page=aasa"
+    },
+    {
       "source": "/app/:path((?!_expo/|assets/).*)",
       "destination": "/app/index.html"
     }

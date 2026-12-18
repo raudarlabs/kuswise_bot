@@ -303,6 +303,8 @@ from lib.handlers import wellbeing as wellbeing_handlers  # noqa: E402  # stream
 from lib.handlers import diary as diary_handlers  # noqa: E402  # stream E
 from lib.handlers import training as training_handlers  # noqa: E402  # training days, height for the direct tone
 from lib.handlers import routine as routine_handlers  # noqa: E402  # extended onboarding, reminders
+from lib.handlers import app_login as app_login_handlers  # noqa: E402  # iPhone app login (lib/app_auth.py)
+from lib import app_auth as _app_auth  # noqa: E402
 from lib.handlers import recognition as recognition_handlers  # noqa: E402  # stream K: photo router, dish variants
 from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
@@ -545,6 +547,10 @@ def process_update(update: dict) -> None:
         if _msg_text.startswith("/start") and len(_msg_text) > 6:
             _raw = _msg_text[6:].strip()
             source = "".join(c for c in _raw if c.isalnum() or c in "_-")[:64]
+        # iPhone app login (/start al_<challenge>): not a signup source.
+        login_challenge = _app_auth.parse_start(source) if source else None
+        if source.startswith(_app_auth.START_PREFIX):
+            source = ""
 
         if not _is_allowed(user_id):
             chat_id = message.get("chat", {}).get("id")
@@ -580,6 +586,10 @@ def process_update(update: dict) -> None:
                 error("expire_input_state_failed", exc=exc, user_id=user_id)
         text = (message.get("text") or "").strip()
         is_start = text.lower().startswith("/start")
+        if is_start and user_id and login_challenge:
+            app_login_handlers.handle_login_start(conn, chat_id, user_id, profile,
+                                                  user.get("language_code"), login_challenge)
+            return
         # stream J: invite link /start ref_<code> (N14). Records the inviter
         # for a brand-new user only; onboarding (stream E) runs as usual.
         if is_start and user_id and source.startswith(_referrals.PREFIX):
@@ -989,6 +999,9 @@ def _dispatch_callback(conn, cb: dict) -> None:
         return
     if data.startswith(training_handlers.PREFIX):  # training days (asked in onboarding too)
         training_handlers.handle_callback(conn, cb)
+        return
+    if data.startswith(_app_auth.CALLBACK_PREFIX):  # "end all app sign-ins" (lib/app_auth.py)
+        app_login_handlers.handle_callback(conn, cb)
         return
     if data.startswith(routine_handlers.PREFIX):  # daily routine, reminder buttons (flag `routine`)
         routine_handlers.handle_callback(conn, cb)

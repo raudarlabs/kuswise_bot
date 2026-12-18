@@ -822,5 +822,17 @@
   "cmd.profile":      "⚙️ Profile (weight, goal, water)",
   "cmd.quiet":        "🔕 Mute / unmute reminders",
   "cmd.cancel":       "❌ Cancel current action",
-  "cmd.help":         "ℹ️ Help"
+  "cmd.help":         "ℹ️ Help",
+
+  "app_login.prompt": "🔐 <b>Signing in to the KusWise app on iPhone</b>\n\nTap the button below — the app opens and you're in.\n\nIf you are not signing in to the app right now, don't tap anything. Never forward this button: it opens your diary. It works for 5 minutes.",
+  "app_login.button": "📱 Open KusWise",
+  "app_login.need_profile": "To sign in to the app, first send me your first meal — a photo, text or voice. Then go back to the app and tap “Sign in” again.",
+  "app_login.unavailable": "Signing in to the app isn't available yet.",
+  "app_login.new_login": "🔐 New sign-in to the KusWise app{device} at {time}.\n\nIf this wasn't you, tap the button below: every app sign-in will be ended.",
+  "app_login.revoke_button": "🚪 End all app sign-ins",
+  "app_login.revoked": "Done: every app sign-in has been ended. To sign in again, tap “Sign in” in the app.",
+  "app_login.page_title": "Sign in to KusWise",
+  "app_login.page_text": "Tap the button to go back to the app and finish signing in.",
+  "app_login.page_button": "Open the app",
+  "app_login.page_note": "Signing in works only in the KusWise app on this phone. If you weren't signing in, just close this page."
 }

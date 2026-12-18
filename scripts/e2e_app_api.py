@@ -190,10 +190,103 @@ def main():
           pred=lambda b: b["water_times"] == ["10:00", "16:00"])
     chat = [x["method"] for x in e.SENT[sent_before:] if x["method"].startswith("send")]
     check("app actions send nothing to the chat", (200 if not chat else 500, {"sent": chat}))
+    login_flow(base)
     print(f"\nbackend errors: {len(e.ERRORS)}")
     for err in e.ERRORS[:10]:
         print("  ", err["event"], (err.get("error") or "")[:200])
     print("FAILED:", FAIL or "none")
+
+
+def _login_button(n: int) -> str:
+    """The code from the newest "Open KusWise" URL button sent after SENT[n]."""
+    from urllib.parse import parse_qs, urlsplit
+    for s in reversed(e.SENT[n:]):
+        rm = s["payload"].get("reply_markup")
+        rm = json.loads(rm) if isinstance(rm, str) else rm
+        for row in (rm or {}).get("inline_keyboard") or []:
+            for b in row:
+                if "/app-login?c=" in (b.get("url") or ""):
+                    return parse_qs(urlsplit(b["url"]).query)["c"][0]
+    return ""
+
+
+def login_flow(base: str) -> None:
+    """iPhone login through the bot: /start al_<challenge> -> code -> token."""
+    import secrets
+    from api import app_login as page_http
+    from lib import app_auth
+    verifier = secrets.token_urlsafe(32)
+    challenge = app_auth.challenge_of(verifier)
+
+    def start() -> str:
+        n = len(e.SENT)
+        e.text(f"/start {app_auth.START_PREFIX}{challenge}")
+        return _login_button(n)
+    code = start()
+    check("bot sends a login button", (200 if code else 500, {"code": bool(code)}))
+    from lib.database import get_conn
+    c = get_conn()
+    with c.cursor() as cur:
+        cur.execute("SELECT source FROM users WHERE user_id = %s", (e.UID,))
+        src = (cur.fetchone() or [""])[0] or ""
+    c.close()
+    check("login link is not a signup source", (200 if not src.startswith("al_") else 500, {"source": src}))
+    check("me without auth -> 401", call(base, None, {"action": "me"}), 401)
+    check("exchange wrong verifier -> 401", call(base, None, {
+        "action": "auth_exchange", "code": code, "verifier": secrets.token_urlsafe(32)}), 401)
+    check("code burnt by the wrong try -> 401", call(base, None, {
+        "action": "auth_exchange", "code": code, "verifier": verifier}), 401)
+    code = start()
+    n = len(e.SENT)
+    got = check("auth_exchange", call(base, None, {"action": "auth_exchange", "code": code,
+                                                   "verifier": verifier, "device": "iPhone 17, iOS 27.3"}),
+                pred=lambda b: len(b["token"]) > 30 and b["expires_at"])
+    notice = [b for b in e.buttons_since(n) if b[0] == app_auth.CALLBACK_PREFIX + "revoke"]
+    check("chat gets a new-login notice", (200 if notice else 500, {"buttons": notice}))
+    check("code works once -> 401", call(base, None, {"action": "auth_exchange", "code": code,
+                                                       "verifier": verifier}), 401)
+    bearer = "Bearer " + got.get("token", "")
+    check("me with Bearer", call(base, bearer, {"action": "me"}),
+          pred=lambda b: b["user"]["id"] == e.UID)
+    check("tma auth_logout -> 400", call(base, "tma " + m.init_data(e.UID), {"action": "auth_logout"}), 400)
+    check("auth_logout", call(base, bearer, {"action": "auth_logout"}), pred=lambda b: b["ok"])
+    check("me after logout -> 401", call(base, bearer, {"action": "me"}), 401)
+    code = start()
+    got = check("auth_exchange again", call(base, None, {"action": "auth_exchange", "code": code,
+                                                         "verifier": verifier}))
+    bearer = "Bearer " + got.get("token", "")
+    check("me with the new token", call(base, bearer, {"action": "me"}))
+    os.environ["FEATURES"] = os.environ["FEATURES"].replace("app_login=on", "app_login=off")
+    check("flag off -> 403", call(base, bearer, {"action": "me"}), 403)
+    os.environ["FEATURES"] = os.environ["FEATURES"].replace("app_login=off", "app_login=on")
+    if notice:
+        e.press(notice[0][0], notice[0][1])
+    check("\"end all sign-ins\" button -> 401", call(base, bearer, {"action": "me"}), 401)
+    big = {"action": "auth_exchange", "code": "x", "verifier": "y" * 5000}
+    check("anonymous big body -> 401", call(base, None, big), 401)
+    codes = [call(base, None, {"action": "auth_exchange", "code": "a" * 43, "verifier": "b" * 43})[0]
+             for _ in range(12)]
+    check("auth_exchange is rate-limited", (200 if 429 in codes else 500, {"codes": codes}))
+    pg = m.serve(page_http)
+
+    def get(path: str) -> tuple[int, str, str]:
+        try:
+            with urllib.request.urlopen(pg + path, timeout=30) as r:
+                return r.status, r.headers.get("Content-Type", ""), r.read().decode()
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers.get("Content-Type", ""), ""
+    st, ct, body = get("/app-login?c=" + "Z" * 43)
+    check("fallback page", (st, {}), pred=lambda _: "kuswise://app-login?c=" + "Z" * 43 in body
+          and "<script" not in body and ct.startswith("text/html"))
+    st, _, body = get("/app-login?c=%22%3E%3Cscript%3E")
+    check("fallback page ignores a bad code", (st, {}), pred=lambda _: "kuswise://" not in body
+          and "<script>" not in body)
+    os.environ.pop("APPLE_APP_IDS", None)
+    check("aasa unset -> 404", (get("/app-login?page=aasa")[0], {}), 404)
+    os.environ["APPLE_APP_IDS"] = "ABCDE12345.app.kuswise.ios"
+    st, ct, body = get("/app-login?page=aasa")
+    check("aasa", (st, {}), pred=lambda _: ct == "application/json"
+          and json.loads(body)["applinks"]["details"][0]["appIDs"] == ["ABCDE12345.app.kuswise.ios"])
 
 
 if __name__ == "__main__":

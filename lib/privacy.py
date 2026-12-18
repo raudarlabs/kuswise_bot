@@ -125,6 +125,8 @@ USER_TABLES: dict[str, str] = {
     "training_marks": "user_id",      # "training today" overrides per date
     "routine_prefs": "user_id",       # meal / water times, reminder switches (lib/routine.py)
     "routine_sent": "user_id",        # reminders sent, per day and slot
+    "app_login_codes": "user_id",     # iPhone app login: one-time codes (hashes, lib/app_auth.py)
+    "app_tokens": "user_id",          # iPhone app login: sessions (token hashes, device name)
 }
 
 # Special-category (health) data: deleted by /delete AND by withdrawing
@@ -164,6 +166,7 @@ NON_USER_TABLES: dict[str, str] = {
     "processed_updates": "Telegram update_id only (stream A dedupe), pruned after 2 days",
     "openai_spend_daily": "global spend counter per UTC day (stream C), no user data",
     "admin_auth_failures": "admin panel login failures by IP (stream C), no Telegram user",
+    "app_auth_attempts": "iPhone app login attempts per hashed IP per minute, no Telegram user",
 }
 
 

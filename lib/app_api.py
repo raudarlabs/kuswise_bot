@@ -974,13 +974,18 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
 }
 
 
-def handle(conn, user: dict, body: dict) -> Result:
-    """Run one action for a verified user. Never raises."""
+def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
+    """Run one action for a verified user. Never raises.
+
+    ``via="tma"``: the Mini App in Telegram, gated by ``app_ui``.
+    ``via="bearer"``: the iPhone app's login (lib/app_auth.py), gated by
+    ``app_login`` instead, so switching that flag off also ends sessions."""
     action = str(body.get("action") or "")
     fn = ACTIONS.get(action)
     if fn is None:
         return err(400, "bad_request")
-    if not flags.is_enabled(FLAG, int(user["id"])):
+    gate = "app_login" if via == "bearer" else FLAG
+    if not flags.is_enabled(gate, int(user["id"])):
         return err(403, "unavailable")
     from lib.database import get_profile
     try:
