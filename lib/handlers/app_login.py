@@ -43,7 +43,7 @@ def handle_login_start(conn, chat_id: int, user_id: int, profile: dict | None,
         return
     code = app_auth.start_login(conn, user_id, challenge)
     keyboard = {"inline_keyboard": [[{"text": _t("app_login.button", locale),
-                                      "url": f"https://{host}/app-login?c={code}"}]]}
+                                      "url": f"https://{host}/app/signin?c={code}"}]]}
     send_message(chat_id, _t("app_login.prompt", locale), reply_markup=keyboard)
 
 

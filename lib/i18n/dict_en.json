@@ -830,9 +830,5 @@
   "app_login.unavailable": "Signing in to the app isn't available yet.",
   "app_login.new_login": "🔐 New sign-in to the KusWise app{device} at {time}.\n\nIf this wasn't you, tap the button below: every app sign-in will be ended.",
   "app_login.revoke_button": "🚪 End all app sign-ins",
-  "app_login.revoked": "Done: every app sign-in has been ended. To sign in again, tap “Sign in” in the app.",
-  "app_login.page_title": "Sign in to KusWise",
-  "app_login.page_text": "Tap the button to go back to the app and finish signing in.",
-  "app_login.page_button": "Open the app",
-  "app_login.page_note": "Signing in works only in the KusWise app on this phone. If you weren't signing in, just close this page."
+  "app_login.revoked": "Done: every app sign-in has been ended. To sign in again, tap “Sign in” in the app."
 }
