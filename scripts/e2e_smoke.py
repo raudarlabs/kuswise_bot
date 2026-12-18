@@ -36,7 +36,7 @@ os.environ.update({
     "CRON_SECRET": "x",
     "FEATURES": ",".join(f"{f}=on" for f in (
         "diary_v2", "wellbeing", "memory", "billing", "privacy_cmds", "growth",
-        "image_router", "insights", "routine")),
+        "image_router", "insights", "routine", "app_ui")),
     "VERCEL_URL": "kuswise-test.vercel.app",
     "TELEGRAM_BOT_USERNAME": "kuswise_test_bot",
 })

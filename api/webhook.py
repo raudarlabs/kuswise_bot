@@ -690,7 +690,7 @@ def process_update(update: dict) -> None:
             send_message(
                 chat_id,
                 _t("dashboard.open_prompt", profile),
-                reply_markup=dashboard_inline_keyboard(locale=i18n_mod.locale_of(profile)),
+                reply_markup=dashboard_inline_keyboard(locale=i18n_mod.locale_of(profile), user_id=user_id),
             )
             return
         if text in _water_labels:

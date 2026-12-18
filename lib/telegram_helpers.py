@@ -68,8 +68,17 @@ def _build_miniapp_url(path: str, locale: str = "en") -> str:
     return f"{base}?{'&'.join(qs)}"
 
 
-def _dashboard_url(locale: str = "en") -> str:
-    """Absolute HTTPS URL for the miniapp dashboard."""
+def _dashboard_url(locale: str = "en", user_id: int | None = None) -> str:
+    """Absolute HTTPS URL for the miniapp dashboard. With the ``app_ui``
+    flag on for this user it is the web build of the KusWise app (/app/),
+    the same app as on iPhone; otherwise the old dashboard page."""
+    if user_id:
+        try:
+            from lib import flags
+            if flags.is_enabled("app_ui", int(user_id)):
+                return _build_miniapp_url("/app/", locale=locale)
+        except Exception:
+            pass
     return _build_miniapp_url("/api/dashboard", locale=locale)
 
 
@@ -877,13 +886,13 @@ def profile_goal_keyboard(locale: str = "en") -> dict:
     }
 
 
-def dashboard_inline_keyboard(locale: str = "en") -> dict:
+def dashboard_inline_keyboard(locale: str = "en", user_id: int | None = None) -> dict:
     """Inline keyboard with a single web_app button — this launch mode DOES
     provide signed initData, unlike the KeyboardButton.web_app mode.
     """
     return {
         "inline_keyboard": [[
-            {"text": _i18n_t("inline_button.open_dashboard", locale=locale), "web_app": {"url": _dashboard_url(locale=locale)}}
+            {"text": _i18n_t("inline_button.open_dashboard", locale=locale), "web_app": {"url": _dashboard_url(locale=locale, user_id=user_id)}}
         ]]
     }
 
@@ -898,7 +907,7 @@ def set_chat_menu_button(chat_id: int | None = None, locale: str = "en") -> dict
         "menu_button": {
             "type": "web_app",
             "text": "📱 Dashboard",
-            "web_app": {"url": _dashboard_url(locale=locale)},
+            "web_app": {"url": _dashboard_url(locale=locale, user_id=chat_id)},
         }
     }
     if chat_id is not None:

@@ -33,6 +33,7 @@ KNOWN_FLAGS: frozenset[str] = frozenset({
     "insights",       # stream I: scores, weekly analysis, reports
     "notify_v2",      # stream B: mute button on reminders, rarer for inactive
     "routine",        # extended onboarding, eat / drink reminders (lib/routine.py)
+    "app_ui",         # Mini App = the web build of the iPhone app (/app/, api/app.py)
 })
 
 _VALID_MODES = ("on", "testers", "off")
