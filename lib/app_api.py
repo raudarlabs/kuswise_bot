@@ -1085,6 +1085,254 @@ def act_account_delete(ctx: Ctx, body: dict) -> Result:
     return 200, {"ok": True}
 
 
+# ------------------------------------- parity: health, consent, wellbeing --
+
+CONSENT_TEXT_VERSION = "2026-12"
+
+
+def _consent(ctx: Ctx) -> str:
+    from lib import privacy
+    status = privacy.consent_status(ctx.conn, ctx.user_id)
+    if status == privacy.STATUS_GRANTED:
+        return "granted"
+    if status in (privacy.STATUS_DECLINED, privacy.STATUS_REVOKED):
+        return "declined"
+    return "none"
+
+
+def _health_json(ctx: Ctx) -> dict:
+    from lib import health
+    from lib.database import get_health_profile
+    from lib.i18n import t
+    consent = _consent(ctx)
+    h = (get_health_profile(ctx.conn, ctx.user_id) or {}) if consent == "granted" else {}
+    return {
+        "consent": consent,
+        "allergens": [a for a in (h.get("allergens") or []) if a in health.ALLERGENS],
+        "conditions": [c for c in (h.get("conditions") or []) if c in health.CONDITIONS],
+        "options": {
+            "allergens": [{"id": a, "label": t(f"health.allergens.{a}", locale=ctx.lang)}
+                          for a in health.ALLERGEN_IDS],
+            "conditions": [{"id": c, "label": t(f"health.conditions.{c}", locale=ctx.lang)}
+                           for c in health.CONDITION_IDS],
+        },
+    }
+
+
+def act_health_get(ctx: Ctx, body: dict) -> Result:
+    return 200, _health_json(ctx)
+
+
+def act_health_set(ctx: Ctx, body: dict) -> Result:
+    """The chat's /health lists. Special-category data: only with consent."""
+    from lib import health
+    from lib.database import set_health_allergens, set_health_conditions
+    allergens, conditions = body.get("allergens"), body.get("conditions")
+    if allergens is None and conditions is None:
+        return err(400, "bad_request")
+    for value, known in ((allergens, health.ALLERGENS), (conditions, health.CONDITIONS)):
+        if value is not None and (not isinstance(value, list) or len(value) > 30
+                                  or not all(isinstance(x, str) and x in known for x in value)):
+            return err(400, "bad_request")
+    if _consent(ctx) != "granted":
+        return err(403, "consent_required")
+    if allergens is not None:
+        set_health_allergens(ctx.conn, ctx.user_id, sorted(set(allergens)))
+    if conditions is not None:
+        set_health_conditions(ctx.conn, ctx.user_id, sorted(set(conditions)))
+    return 200, _health_json(ctx)
+
+
+def act_consent_set(ctx: Ctx, body: dict) -> Result:
+    """Health-data consent: grant / decline / revoke (revoking deletes the
+    health data, as the chat's /privacy does)."""
+    from lib import privacy
+    decision = body.get("decision")
+    if decision == "grant":
+        privacy.grant_health_consent(ctx.conn, ctx.user_id)
+    elif decision == "decline":
+        privacy.decline_health_consent(ctx.conn, ctx.user_id)
+    elif decision == "revoke":
+        privacy.revoke_health_consent(ctx.conn, ctx.user_id)
+    else:
+        return err(400, "bad_request")
+    return 200, {"consent": _consent(ctx), "text_version": CONSENT_TEXT_VERSION}
+
+
+def _wellbeing_options(ctx: Ctx) -> list[dict]:
+    from lib import wellbeing as wb
+    return [{"id": s, "label": wb.symptom_label(s, ctx.profile)} for s in wb.BUTTON_SYMPTOMS]
+
+
+def act_wellbeing_day(ctx: Ctx, body: dict) -> Result:
+    from lib import wellbeing as wb
+    if not wb.is_enabled(ctx.user_id):
+        return err(403, "unavailable")
+    day = body.get("date") or ctx.today()
+    if not _valid_date(day):
+        return err(400, "bad_request")
+    marks = []
+    if _consent(ctx) == "granted":
+        marks = [{"symptom": s, "label": wb.symptom_label(s, ctx.profile), "count": n, "severity": None}
+                 for s, n in wb.day_symptoms(ctx.conn, ctx.user_id, day, ctx.profile)]
+    return 200, {"marks": marks, "options": _wellbeing_options(ctx)}
+
+
+def act_wellbeing_add(ctx: Ctx, body: dict) -> Result:
+    """A wellbeing mark, as the chat's buttons / free text. A danger sign is
+    answered first (see a doctor), even without consent, as in the chat."""
+    from lib import tone as tone_mod
+    from lib import wellbeing as wb
+    if not wb.is_enabled(ctx.user_id):
+        return err(403, "unavailable")
+    symptom = body.get("symptom")
+    severity = body.get("severity")
+    note = body.get("note")
+    if symptom not in wb.TEXT_SYMPTOMS:
+        return err(400, "bad_request")
+    if severity is not None and severity not in (1, 2, 3):
+        return err(400, "bad_request")
+    if note is not None and (not isinstance(note, str) or len(note) > wb.NOTE_MAX_CHARS):
+        return err(400, "bad_request")
+    note = (note or "").strip() or None
+    profile = tone_mod.attach(ctx.conn, dict(ctx.profile or {"user_id": ctx.user_id}))
+    consent = _consent(ctx) == "granted"
+    if note and wb.is_red_flag(note):
+        log_id = None
+        if consent:
+            log_id = wb.save_mark(ctx.conn, ctx.user_id, wb.classify(note) if symptom == "other" else symptom,
+                                  meal_ids=wb.recent_meal_ids(ctx.conn, ctx.user_id), note=note,
+                                  source="app", severity=severity, red_flag=True)
+        from lib.telegram_helpers import html_to_plain
+        return 200, {"id": int(log_id or 0), "symptom": symptom, "red_flag": True,
+                     "reply": html_to_plain(wb.red_flag_text(profile, log_id is not None))}
+    if not consent:
+        return err(403, "consent_required")
+    log_id = wb.save_mark(ctx.conn, ctx.user_id, symptom,
+                          meal_ids=wb.recent_meal_ids(ctx.conn, ctx.user_id),
+                          note=note, source="app", severity=severity)
+    if log_id is None:
+        return err(403, "consent_required")
+    from lib.telegram_helpers import html_to_plain
+    reply = tone_mod.phrase("wellbeing.note_saved", profile, symptom=wb.symptom_label(symptom, profile))
+    return 200, {"id": int(log_id), "symptom": symptom, "red_flag": False, "reply": html_to_plain(reply)}
+
+
+# ------------------------------------------------------- parity: profile --
+
+def _body_json(ctx: Ctx) -> dict:
+    from lib import goals, targets
+    from lib.database import get_profile, get_water_prefs
+    p = get_profile(ctx.conn, ctx.user_id) or ctx.profile or {}
+    water = get_water_prefs(ctx.conn, ctx.user_id) or {}
+    day_t = targets.for_day(ctx.conn, ctx.user_id, p, ctx.today())
+    from api.dashboard import _fiber_sugar_targets
+    fiber, _sugar = _fiber_sugar_targets(p, int(day_t.get("calories") or 2000))
+    water_ml = int(water.get("target_ml") or 2000)
+    proj = goals.projection_for_profile(p)
+    sex = {"male": "m", "female": "f"}.get(str(p.get("sex") or ""))
+
+    def num(v):
+        try:
+            return None if v is None else round(float(v), 1)
+        except (TypeError, ValueError):
+            return None
+    return {
+        "timezone": p.get("tz") or "Europe/Kyiv",
+        "sex": sex,
+        "age": int(p["age"]) if p.get("age") else None,
+        "height_cm": int(p["height_cm"]) if p.get("height_cm") else None,
+        "weight_kg": num(p.get("weight_kg")),
+        "target_weight_kg": num(p.get("target_weight_kg")),
+        "weekly_delta_kg": num(p.get("weekly_delta_kg")),
+        "water_ml": water_ml,
+        "water_overridden": bool(water.get("target_overridden")),
+        "targets": {"kcal": _int(day_t.get("calories")), "protein": _int(day_t.get("protein")),
+                    "carbs": _int(day_t.get("carbs")), "fat": _int(day_t.get("fat")),
+                    "fiber": fiber, "water_ml": water_ml},
+        "projection": ({"weeks": proj.weeks_to_goal, "date": proj.projected_date.isoformat()}
+                       if proj.reason == "ok" and proj.projected_date else None),
+    }
+
+
+def act_profile_get(ctx: Ctx, body: dict) -> Result:
+    return 200, _body_json(ctx)
+
+
+def _num_in(v, lo: float, hi: float) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def act_profile_set(ctx: Ctx, body: dict) -> Result:
+    """Body and goal details from /profile and /goals, with the same ranges
+    and goal checks as the chat. ``null`` clears the target weight / pace.
+    The norm is recomputed as in the chat (age and target weight feed it)."""
+    from lib import targets
+    from lib.database import get_profile, set_water_target, update_profile
+    from lib.datehelpers import is_valid_tz
+    keys = ("timezone", "sex", "age", "height_cm", "target_weight_kg", "weekly_delta_kg", "water_ml")
+    if not any(k in body for k in keys):
+        return err(400, "bad_request")
+    fields: dict[str, Any] = {}
+    p = ctx.profile or {}
+    goal = p.get("goal") or "maintain"
+    current = p.get("weight_kg")
+    if "timezone" in body:
+        if not isinstance(body["timezone"], str) or not is_valid_tz(body["timezone"]):
+            return err(400, "bad_request")
+        fields["tz"] = body["timezone"]
+    if "sex" in body:
+        if body["sex"] not in ("m", "f"):
+            return err(400, "bad_request")
+        fields["sex"] = "male" if body["sex"] == "m" else "female"
+    if "age" in body:
+        if not _num_in(body["age"], 12, 100):
+            return err(400, "bad_request")
+        fields["age"] = int(body["age"])
+    if "height_cm" in body:
+        if not _num_in(body["height_cm"], 100, 250):
+            return err(400, "bad_request")
+        fields["height_cm"] = int(round(body["height_cm"]))
+    if "target_weight_kg" in body:
+        tw = body["target_weight_kg"]
+        if tw is not None:
+            if not _num_in(tw, 30, 300):
+                return err(400, "bad_request")
+            if current is not None and goal == "lose" and tw >= float(current):
+                return err(400, "bad_request", _say(ctx, "target_weight.lose_mismatch", current=current))
+            if current is not None and goal == "gain" and tw <= float(current):
+                return err(400, "bad_request", _say(ctx, "target_weight.gain_mismatch", current=current))
+            tw = float(tw)
+        fields["target_weight_kg"] = tw
+    if "weekly_delta_kg" in body:
+        d = body["weekly_delta_kg"]
+        if d is not None:
+            if not _num_in(d, -2.0, 2.0) or abs(d) < 0.1:
+                return err(400, "bad_request", _say(ctx, "goals.weekly_invalid"))
+            if goal == "maintain":
+                return err(400, "bad_request", _say(ctx, "goals.weekly_not_for_maintain"))
+            if (goal == "lose" and d > 0) or (goal == "gain" and d < 0):
+                return err(400, "bad_request", _say(ctx, "goals.weekly_wrong_sign"))
+            d = float(d)
+        fields["weekly_delta_kg"] = d
+    water = body.get("water_ml")
+    if "water_ml" in body and not _num_in(water, 1500, 4000):
+        return err(400, "bad_request", _say(ctx, "profile.water_range"))
+    if fields:
+        update_profile(ctx.conn, ctx.user_id, **fields)
+    if "water_ml" in body:
+        set_water_target(ctx.conn, ctx.user_id, int(water), overridden=True)
+    if "age" in fields or "target_weight_kg" in fields:
+        fresh = get_profile(ctx.conn, ctx.user_id) or {}
+        try:
+            targets.recompute_norm(ctx.conn, ctx.user_id, fresh)
+        except Exception as exc:
+            from lib.log import error
+            error("app_profile_recompute_failed", exc=exc, user_id=ctx.user_id)
+            ctx.conn.rollback()
+    return 200, _body_json(ctx)
+
+
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "me": act_me,
     "day": act_day,
@@ -1121,6 +1369,13 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "training_set": act_training_set,
     "account_export": act_account_export,
     "account_delete": act_account_delete,
+    "health_get": act_health_get,
+    "health_set": act_health_set,
+    "consent_set": act_consent_set,
+    "wellbeing_day": act_wellbeing_day,
+    "wellbeing_add": act_wellbeing_add,
+    "profile_get": act_profile_get,
+    "profile_set": act_profile_set,
 }
 
 

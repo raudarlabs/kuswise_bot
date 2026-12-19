@@ -397,3 +397,30 @@ def test_account_delete_needs_the_word(on, confirm):
 def test_parity_actions_are_registered():
     for a in ("training_get", "training_set", "account_export", "account_delete"):
         assert a in app_api.ACTIONS
+
+
+@pytest.mark.parametrize("body", [{}, {"allergens": "peanut"}, {"allergens": ["unicorn"]},
+                                  {"conditions": [1]}])
+def test_health_set_is_checked_before_db(on, body):
+    code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": "health_set", **body})
+    assert code == 400
+
+
+@pytest.mark.parametrize("decision", [None, "", "yes", "GRANT"])
+def test_consent_needs_a_known_decision(on, decision):
+    code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": "consent_set", "decision": decision})
+    assert code == 400
+
+
+@pytest.mark.parametrize("body", [{}, {"age": 5}, {"age": "30"}, {"height_cm": 300}, {"sex": "x"},
+                                  {"water_ml": 900}, {"timezone": "Mars/Base"}, {"age": True}])
+def test_profile_set_is_checked(on, body, monkeypatch):
+    monkeypatch.setattr("lib.database.update_profile", lambda *a, **k: pytest.fail("no write"))
+    code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": "profile_set", **body})
+    assert code == 400
+
+
+def test_parity_actions_phase1_registered():
+    for a in ("health_get", "health_set", "consent_set", "wellbeing_day", "wellbeing_add",
+              "profile_get", "profile_set"):
+        assert a in app_api.ACTIONS

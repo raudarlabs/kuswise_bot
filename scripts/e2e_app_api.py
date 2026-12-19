@@ -204,6 +204,44 @@ def main():
     check("account_export", call(base, auth, {"action": "account_export"}),
           pred=lambda b: b["filename"].endswith(".json") and "training_prefs" in _json.loads(
               base64.b64decode(b["json_base64"]))["tables"])
+    # ---- parity: health + consent, wellbeing, body profile
+    check("health_get no consent", call(base, auth, {"action": "health_get"}),
+          pred=lambda b: b["consent"] == "none" and len(b["options"]["allergens"]) > 10)
+    check("health_set without consent -> 403",
+          call(base, auth, {"action": "health_set", "allergens": ["peanut"]}), 403)
+    check("wellbeing_add without consent -> 403",
+          call(base, auth, {"action": "wellbeing_add", "symptom": "heavy"}), 403)
+    check("consent grant", call(base, auth, {"action": "consent_set", "decision": "grant"}),
+          pred=lambda b: b["consent"] == "granted")
+    check("health_set", call(base, auth, {"action": "health_set", "allergens": ["peanut", "dairy"],
+                                          "conditions": ["ibs"]}),
+          pred=lambda b: b["allergens"] == ["dairy", "peanut"] and b["conditions"] == ["ibs"])
+    check("wellbeing_add", call(base, auth, {"action": "wellbeing_add", "symptom": "heavy", "severity": 2}),
+          pred=lambda b: b["id"] > 0 and b["red_flag"] is False and b["reply"])
+    check("wellbeing_add red flag", call(base, auth, {"action": "wellbeing_add", "symptom": "other",
+                                                      "note": "кров у стільці"}),  # noqa: i18n
+          pred=lambda b: b["red_flag"] is True and b["reply"])
+    check("wellbeing_day", call(base, auth, {"action": "wellbeing_day", "date": today}),
+          pred=lambda b: any(m["symptom"] == "heavy" for m in b["marks"]) and b["options"])
+    check("consent revoke deletes health", call(base, auth, {"action": "consent_set", "decision": "revoke"}),
+          pred=lambda b: b["consent"] == "declined")
+    check("health after revoke", call(base, auth, {"action": "health_get"}),
+          pred=lambda b: b["allergens"] == [] and b["consent"] == "declined")
+    check("profile_get", call(base, auth, {"action": "profile_get"}),
+          pred=lambda b: b["targets"]["kcal"] > 0 and b["timezone"])
+    check("profile_set body", call(base, auth, {"action": "profile_set", "age": 34, "height_cm": 178,
+                                                "sex": "m", "water_ml": 2600, "timezone": "Europe/Warsaw"}),
+          pred=lambda b: b["age"] == 34 and b["height_cm"] == 178 and b["sex"] == "m"
+          and b["water_ml"] == 2600 and b["water_overridden"] and b["timezone"] == "Europe/Warsaw")
+    prof = check("profile_get again", call(base, auth, {"action": "profile_get"}))
+    w = prof.get("weight_kg") or 70
+    check("profile_set target + pace", call(base, auth, {"action": "profile_set",
+                                                         "target_weight_kg": w - 5, "weekly_delta_kg": -0.5}),
+          pred=lambda b: b["target_weight_kg"] == round(w - 5, 1) and b["projection"]["weeks"] == 10.0)
+    check("profile_set wrong sign -> 400",
+          call(base, auth, {"action": "profile_set", "weekly_delta_kg": 0.5}), 400)
+    check("profile_set clear target", call(base, auth, {"action": "profile_set", "target_weight_kg": None}),
+          pred=lambda b: b["target_weight_kg"] is None and b["projection"] is None)
     chat = [x["method"] for x in e.SENT[sent_before:] if x["method"].startswith("send")]
     check("app actions send nothing to the chat", (200 if not chat else 500, {"sent": chat}))
     login_flow(base)
