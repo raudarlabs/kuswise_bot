@@ -682,7 +682,7 @@ def delete_user_all_data(conn, user_id: int) -> bool:
             "water_logs", "water_prefs", "weight_history",
             "usage_quota", "user_health_profile", "user_streaks",
             "corrections", "user_food_aliases", "menu_ocr_results",
-            "meal_plans", "user_ingredient_portions", "habit_digests",
+            "meal_plans", "user_ingredient_portions", "habit_digests", "meal_drafts",
         ):
             cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
         cur.execute("DELETE FROM users WHERE user_id = %s", (user_id,))

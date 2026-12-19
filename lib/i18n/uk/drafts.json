@@ -1,0 +1,19 @@
+{
+  "drafts.header": "📝 <b>Чернетка — ще не записано</b>",
+  "drafts.autosave_note": "<i>Перевір і натисни «✅ Записати». Якщо нічого не натиснути, через {min} хв запишеться автоматично.</i>",
+  "drafts.btn_save": "✅ Записати",
+  "drafts.btn_discard": "❌ Не записувати",
+  "drafts.btn_earlier": "🕐 Було раніше",
+  "drafts.saved_header": "✅ <b>Записано</b>",
+  "drafts.autosaved_header": "✅ <b>Записано автоматично</b>",
+  "drafts.discarded": "❌ Не записано: {dish}",
+  "drafts.toast_saved": "Записано ✓",
+  "drafts.toast_discarded": "Не записую",
+  "drafts.toast_answer": "Враховано: {kcal} ккал",
+  "drafts.gone": "Цієї чернетки вже немає — надішли страву ще раз.",
+  "drafts.quick_off_btn": "⚡ Швидкий запис: вимкнено",
+  "drafts.quick_on_btn": "⚡ Швидкий запис: увімкнено",
+  "drafts.quick_on_toast": "Швидкий запис: їжа записується одразу, без чернетки",
+  "drafts.quick_off_toast": "Спершу чернетка — запис після «✅ Записати»",
+  "drafts.purpose_question": "Одне питання, щоб я підказував по суті:\n\n<b>Навіщо тобі KusWise?</b>"
+}

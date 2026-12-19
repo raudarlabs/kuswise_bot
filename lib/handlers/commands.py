@@ -291,6 +291,13 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
                 [{"text": _t("diary_e.btn_change_purpose", profile),
                   "callback_data": f"{diary_handlers.ONB_PREFIX}repurpose"}],
             ] + list(kb.get("inline_keyboard") or [])}
+        # Meal drafts: quick logging on / off (lib/meal_drafts.py).
+        if v2:
+            try:
+                kb = {"inline_keyboard": list(kb.get("inline_keyboard") or [])
+                      + [[diary_handlers.quick_log_button(conn, user_id, i18n_mod.locale_of(profile))]]}
+            except Exception as exc:
+                error("profile_quick_log_button_failed", exc=exc, user_id=user_id)
         # stream F: wellbeing question and assistant tone settings.
         try:
             from lib import wellbeing as _wb

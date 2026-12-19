@@ -97,10 +97,24 @@ def _settings(ctx: Ctx) -> dict:
     prefs = diary.get_prefs(ctx.conn, ctx.user_id)
     purpose = diary.purpose_of(prefs, ctx.profile) or "diary"
     t = tone.get_tone({**ctx.profile, "user_id": ctx.user_id}, ctx.conn)
+    from lib import meal_drafts
+    delay = None
+    try:
+        from lib import wellbeing
+        if wellbeing.is_active(ctx.user_id):
+            wp = wellbeing.get_prefs(ctx.conn, ctx.user_id)
+            delay = 0 if wp.ask_off else int(wp.delay_min)
+    except Exception:
+        ctx.conn.rollback()
     return {
         "goal": _PURPOSE_TO_GOAL.get(purpose, "diary"),
         "tone": t if t in TONES else "soft",
         "no_numbers": t == tone.NO_NUMBERS,
+        # Meal drafts: True = saved at once, no draft (lib/meal_drafts.py).
+        "quick_log": meal_drafts.quick_log(ctx.conn, ctx.user_id),
+        # The wellbeing question after a meal: 15 / 60 / 120 min, 0 = off,
+        # None = not available (no wellbeing flag).
+        "wellbeing_delay": delay,
     }
 
 
@@ -176,6 +190,7 @@ def _meal_json(ctx: Ctx, m: dict, favourites: set[int],
         "fiber": _int(m.get("fiber_g")),
         "sugar": _int(m.get("sugar_g")),
         "favourite": int(m.get("id") or 0) in favourites,
+        "draft": bool(m.get("draft")),
     }
 
 
@@ -284,6 +299,10 @@ def act_day(ctx: Ctx, body: dict) -> Result:
     items = [_meal_json(ctx, m, favs, extras) for m in meals]
     totals = {k: sum(i[k] for i in items) for k in ("kcal", "protein", "carbs", "fat", "fiber", "sugar")}
     totals["meals"] = len(items)
+    # Open drafts of this day are listed (greyed out in the app), never counted.
+    items += [d for d in _drafts_json(ctx) if d.get("_date") == day]
+    for d in items:
+        d.pop("_date", None)
     return 200, {"date": day, "meals": items, "totals": totals,
                  "water_ml": int(get_water_for_date(ctx.conn, ctx.user_id, day) or 0),
                  "summary": _day_summary(ctx, day)}
@@ -389,6 +408,11 @@ def _meal_id(body: dict) -> int | None:
 
 def act_meal_delete(ctx: Ctx, body: dict) -> Result:
     from lib.database import delete_meal, recalc_daily_log
+    if _draft_target(body):
+        from lib import meal_drafts
+        if not meal_drafts.discard(ctx.conn, ctx.user_id, _draft_target(body)):
+            return err(404, "not_found")
+        return 200, {"ok": True}
     mid = _meal_id(body)
     if mid is None:
         return err(400, "bad_request")
@@ -444,6 +468,21 @@ def act_settings_set(ctx: Ctx, body: dict) -> Result:
             from lib import targets
             update_profile(ctx.conn, ctx.user_id, goal=diary.PURPOSE_GOAL[purpose])
             targets.recompute_norm(ctx.conn, ctx.user_id, get_profile(ctx.conn, ctx.user_id))
+    if "quick_log" in body:
+        if not isinstance(body["quick_log"], bool):
+            return err(400, "bad_request")
+        from lib import meal_drafts
+        meal_drafts.set_quick_log(ctx.conn, ctx.user_id, body["quick_log"])
+    if "wellbeing_delay" in body:
+        from lib import scheduler, wellbeing
+        minutes = body["wellbeing_delay"]
+        if isinstance(minutes, bool) or minutes not in wellbeing.DELAYS_MIN + (0,):
+            return err(400, "bad_request")
+        if not wellbeing.is_active(ctx.user_id):
+            return err(403, "unavailable")
+        wellbeing.set_delay(ctx.conn, ctx.user_id, int(minutes))
+        if minutes == 0:
+            scheduler.cancel(ctx.conn, wellbeing.JOB_KIND, user_id=ctx.user_id)
     new_tone = body.get("tone")
     no_numbers = body.get("no_numbers")
     if new_tone is not None and new_tone not in TONES:
@@ -589,9 +628,137 @@ def _own_meal(ctx: Ctx, body: dict) -> tuple[dict | None, Result | None]:
     return meal, None
 
 
+# ----------------------------------------------------------- meal drafts --
+# lib/meal_drafts.py. The app sees a draft as a meal with a NEGATIVE id and
+# ``draft: true``; meal_get / meal_fix / meal_edit / meal_answer /
+# meal_delete / meal_photo take that id, meal_confirm saves it.
+
+def _draft_target(body: dict) -> int | None:
+    """The draft id for a negative ``id``, else None."""
+    try:
+        v = int(body.get("id"))
+    except (TypeError, ValueError):
+        return None
+    return -v if v < 0 else None
+
+
+def _own_draft(ctx: Ctx, body: dict) -> tuple[dict | None, Result | None]:
+    from lib import meal_drafts
+    did = _draft_target(body)
+    draft = meal_drafts.get(ctx.conn, ctx.user_id, did) if did else None
+    if draft is None:
+        return None, err(404, "not_found")
+    return draft, None
+
+
+def _draft_meal(ctx: Ctx, draft: dict) -> dict:
+    from lib import meal_drafts
+    m = meal_drafts.meal_like(draft, ctx.profile)
+    m["id"] = -int(draft["id"])
+    return m
+
+
+def _draft_full(ctx: Ctx, draft: dict) -> dict:
+    from lib import meal_drafts
+    out = _meal_full(ctx, _draft_meal(ctx, draft))
+    out["draft"] = True
+    out["has_photo"] = bool(draft.get("file_id")) or meal_drafts.photo_of(
+        ctx.conn, ctx.user_id, int(draft["id"])) is not None
+    return out
+
+
+def _drafts_json(ctx: Ctx) -> list[dict]:
+    from lib import meal_drafts
+    try:
+        drafts = meal_drafts.open_drafts(ctx.conn, ctx.user_id)
+    except Exception:
+        ctx.conn.rollback()
+        return []
+    out = []
+    for d in drafts:
+        m = _draft_meal(ctx, d)
+        j = _meal_json(ctx, m, set())
+        j["_date"] = m["date"]
+        out.append(j)
+    return out
+
+
+def _draft_result(ctx: Ctx, draft: dict) -> Result:
+    from lib import meal_drafts
+    return 200, {"meal": _draft_full(ctx, draft), "asks": meal_drafts.asks_json(draft.get("analysis") or {})}
+
+
+def act_meal_confirm(ctx: Ctx, body: dict) -> Result:
+    """"Save": the draft goes into the diary. A draft saved already (its
+    10 minutes passed) or a meal id answers its meal, 200."""
+    from lib import diary, meal_drafts
+    from lib.handlers import diary as dh
+    did = _draft_target(body)
+    if did is None:
+        meal, refused = _own_meal(ctx, body)
+        return refused or (200, {"meal": _meal_full(ctx, meal), "asks": [], "trial_until": None})
+    res = meal_drafts.confirm(ctx.conn, ctx.user_id, did, ctx.profile)
+    if res is None:
+        return err(404, "not_found")
+    trial_until = None
+    if not res["already"]:
+        if res["draft"].get("source") == "chat":
+            dh.after_draft_saved(ctx.conn, ctx.user_id, res, auto=False)
+        elif res.get("prev") is None:
+            try:
+                from lib import billing
+                end = billing.start_trial_if_eligible(ctx.conn, ctx.user_id)
+                trial_until = end.date().isoformat() if end else None
+            except Exception as exc:
+                ctx.conn.rollback()
+                from lib.log import error
+                error("app_trial_start_failed", exc=exc, user_id=ctx.user_id)
+    meal = diary.get_meal(ctx.conn, int(res["meal_id"]), ctx.user_id)
+    if not meal:
+        return err(404, "not_found")
+    late = bool(res["draft"].get("late")) and not res["already"]
+    return 200, {"meal": _meal_full(ctx, meal), "asks": ["when"] if late else [],
+                 "trial_until": trial_until}
+
+
+def _draft_answer(ctx: Ctx, body: dict) -> Result:
+    from lib import meal_drafts, personalization
+    from lib.handlers.diary import _alternatives
+    from lib.openai_vision import candidate_to_analysis
+    draft, refused = _own_draft(ctx, body)
+    if refused:
+        return refused
+    if draft["status"] != "open":
+        return err(409, "conflict")
+    ask, value = body.get("ask"), str(body.get("value") or "")
+    previous = draft.get("analysis") or {}
+    if ask == "alt":
+        alts = _alternatives(_draft_meal(ctx, draft))
+        if not value.isdigit() or not 1 <= int(value) <= len(alts):
+            return err(400, "bad_request")
+        new = candidate_to_analysis(alts[int(value) - 1], base=previous)
+        for key in ("asks", "asks_done", "asks_answers"):
+            if key in previous:
+                new[key] = previous[key]
+        try:
+            personalization.record_correction(ctx.conn, ctx.user_id, source="pick_alt",
+                                              original=previous, corrected=new)
+        except Exception as exc:
+            from lib.log import error
+            error("record_correction_failed", exc=exc, user_id=ctx.user_id)
+    else:
+        new = meal_drafts.apply_option(previous, str(ask or ""), value) if isinstance(ask, str) else None
+        if new is None:
+            return err(400, "bad_request")
+    meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new)
+    return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
+
+
 def act_meal_add(ctx: Ctx, body: dict) -> Result:
-    """Text, photo or voice -> analysis -> saved at once (like the chat)."""
-    from lib import diary
+    """Text, photo or voice -> analysis -> saved at once (like the chat), or,
+    with ``draft: true`` and quick logging off, a draft (lib/meal_drafts.py)
+    that meal_confirm saves."""
+    from lib import diary, meal_drafts
     from lib.handlers import diary as dh
     text = str(body.get("text") or "").strip()
     note = str(body.get("note") or "").strip()[:300]
@@ -637,9 +804,22 @@ def act_meal_add(ctx: Ctx, body: dict) -> Result:
         if refused:
             return refused
         note = text
-    analysis, raw, key = dh.analyse_meal(ctx.conn, ctx.user_id, ctx.profile, image=image, note=note)
+    drafting = body.get("draft") is True and meal_drafts.active(ctx.conn, ctx.user_id)
+    asks_on = drafting and not diary.get_prefs(ctx.conn, ctx.user_id).get("hidden_cal_off")
+    analysis, raw, key = dh.analyse_meal(ctx.conn, ctx.user_id, ctx.profile, image=image, note=note,
+                                         asks=asks_on)
     if key:
         return _failed(ctx, key)
+    if drafting:
+        from lib import meal_photos
+        thumb = meal_photos.thumb(image) if image is not None else None
+        did, _ = dh.create_draft(ctx.conn, ctx.user_id, ctx.profile, analysis, raw, note=note,
+                                 photo=thumb, meal_type=mtype, source="app")
+        draft = meal_drafts.get(ctx.conn, ctx.user_id, did) or {}
+        code, out = _draft_result(ctx, draft)
+        out.update({"tip": _say(ctx, draft["tip_key"]) if draft.get("tip_key") else None,
+                    "transcript": transcript, "trial_until": None})
+        return code, out
     saved = dh.save_analysed(ctx.conn, ctx.user_id, ctx.profile, analysis, raw, note=note,
                              meal_type=mtype)
     if image is not None:
@@ -663,6 +843,14 @@ def act_meal_add(ctx: Ctx, body: dict) -> Result:
 
 
 def act_meal_get(ctx: Ctx, body: dict) -> Result:
+    if _draft_target(body):
+        draft, refused = _own_draft(ctx, body)
+        if refused:
+            return refused
+        if draft["status"] == "saved" and draft.get("saved_meal_id"):
+            body = {"id": draft["saved_meal_id"]}
+        else:
+            return _draft_result(ctx, draft)
     meal, refused = _own_meal(ctx, body)
     if refused:
         return refused
@@ -675,6 +863,22 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
     text = str(body.get("text") or "").strip()
     if not TEXT_MIN <= len(text) <= FIX_MAX:
         return err(400, "bad_request")
+    if _draft_target(body):
+        from lib import meal_drafts
+        draft, refused = _own_draft(ctx, body)
+        if refused:
+            return refused
+        if draft["status"] != "open":
+            return err(409, "conflict")
+        refused = _spend(ctx, "meal_analysis")
+        if refused:
+            return refused
+        new, raw, key = dh.corrected_analysis(ctx.conn, ctx.user_id, ctx.profile, draft["analysis"], text)
+        if key:
+            return _failed(ctx, key)
+        new["asks"], new["asks_done"] = [], []
+        meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, raw)
+        return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
     meal, refused = _own_meal(ctx, body)
     if refused:
         return refused
@@ -730,6 +934,22 @@ def act_meal_edit(ctx: Ctx, body: dict) -> Result:
                 for g in grams):
             return err(400, "bad_request")
         grams = [int(round(g)) for g in grams]
+    if _draft_target(body):
+        from lib import meal_drafts
+        from lib.security import validate_analysis
+        draft, refused = _own_draft(ctx, body)
+        if refused:
+            return refused
+        if draft["status"] != "open":
+            return err(409, "conflict")
+        new = draft["analysis"]
+        if grams is not None:
+            new = _scaled(new, grams)
+            new = validate_analysis(new) if new is not None else None
+            if new is None:
+                return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
+        meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, meal_type=mtype)
+        return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
     meal, refused = _own_meal(ctx, body)
     if refused:
         return refused
@@ -766,6 +986,8 @@ def act_meal_answer(ctx: Ctx, body: dict) -> Result:
     from lib.database import recalc_daily_log
     from lib.handlers.diary import _alternatives
     from lib.openai_vision import candidate_to_analysis
+    if _draft_target(body):
+        return _draft_answer(ctx, body)
     ask, value = body.get("ask"), str(body.get("value") or "")
     if ask not in ("alt", "hc", "when"):
         return err(400, "bad_request")
@@ -851,6 +1073,22 @@ def act_meal_relog(ctx: Ctx, body: dict) -> Result:
 def act_meal_photo(ctx: Ctx, body: dict) -> Result:
     """The meal's picture as a small base64 JPEG; 404 when it has none."""
     from lib import meal_photos
+    if _draft_target(body):
+        from lib import meal_drafts
+        draft, refused = _own_draft(ctx, body)
+        if refused:
+            return refused
+        jpeg = meal_drafts.photo_of(ctx.conn, ctx.user_id, int(draft["id"]))
+        if not jpeg and draft.get("file_id"):
+            try:
+                from lib.telegram_helpers import get_file_bytes
+                jpeg = meal_photos.thumb(get_file_bytes(draft["file_id"]))
+            except Exception:
+                jpeg = None
+        if not jpeg:
+            return err(404, "not_found")
+        return 200, {"meal_id": -int(draft["id"]), "mime": "image/jpeg",
+                     "jpeg": base64.b64encode(jpeg).decode("ascii")}
     meal, refused = _own_meal(ctx, body)
     if refused:
         return refused
@@ -1506,6 +1744,7 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "wellbeing_add": act_wellbeing_add,
     "profile_get": act_profile_get,
     "profile_set": act_profile_set,
+    "meal_confirm": act_meal_confirm,
     "auth_apple_link": act_auth_apple_link,
     "auth_apple_unlink": act_auth_apple_unlink,
     "auth_telegram_link": act_auth_telegram_link,

@@ -26,6 +26,10 @@ Callback data (prefixes ``meal:`` / ``onb:`` owned by stream E, ≤ 64 B):
 ``meal:hc:<id>:<k>``          hidden calories: oil / sauce / sugar / no / off
 ``meal:when:<id>:<k>``        when eaten: now / 30m / 1h / earlier / 2h / 3h / 5h
 ``meal:alt:<id>:<i>``         "maybe it's …" alternative i of the model's guesses
+``md:ok:<d>`` / ``md:fix:<d>`` / ``md:del:<d>``   draft: save / fix by words / don't save
+``md:a:<d>:<q>:<o>``          draft: answer o of the model's question q
+``md:alt:<d>:<i>``            draft: alternative i
+``md:quick:<0|1>``            quick logging off / on (from /profile)
 ``onb:v2:p:<purpose>``        purpose (N1)
 ``onb:v2:sex:<m|f>``, ``onb:v2:gym:<freq>``, ``onb:v2:skip``, ``onb:v2:repurpose``
 """
@@ -83,6 +87,7 @@ from lib.telegram_helpers import (
 )
 
 MEAL_PREFIX = "meal:"
+DRAFT_PREFIX = "md:"     # meal drafts (lib/meal_drafts.py)
 ONB_PREFIX = "onb:v2:"
 MEAL_TYPES = ("breakfast", "lunch", "dinner", "snack")
 GYM_CHOICES = ("0", "1-2", "3-4", "5-6", "7")
@@ -240,9 +245,11 @@ def purpose_keyboard(locale: str) -> dict:
     ]}
 
 
-def send_purpose_question(conn, chat_id: int, user_id: int, locale: str) -> None:
+def send_purpose_question(conn, chat_id: int, user_id: int, locale: str, after_draft: bool = False) -> None:
     diary.set_prefs(conn, user_id, stage="asked")
-    send_message(chat_id, _t("diary_e.purpose_question", locale), reply_markup=purpose_keyboard(locale))
+    # Under a draft nothing is saved yet: no "saved!" opener.
+    key = "drafts.purpose_question" if after_draft else "diary_e.purpose_question"
+    send_message(chat_id, _t(key, locale), reply_markup=purpose_keyboard(locale))
 
 
 def _ask(conn, chat_id: int, user_id: int, question: str, purpose: str, locale: str) -> None:
@@ -487,8 +494,35 @@ def _alternatives(meal: dict) -> list[dict]:
     return cands[1:] if is_ambiguous(cands) else []
 
 
-def card_markup(meal: dict, profile: dict, asks: set[str], locale: str) -> dict:
+def _short(conn, user_id: int) -> bool:
+    """A saved meal's card for a drafts user: only ✏️ and 🕐 (the draft
+    already had the questions)."""
+    try:
+        from lib import meal_drafts
+        return meal_drafts.active(conn, user_id)
+    except Exception:
+        safe_rollback(conn)
+        return False
+
+
+def card_markup(meal: dict, profile: dict, asks: set[str], locale: str, short: bool = False) -> dict:
     mid = meal["id"]
+    if short:
+        top = [_btn(_t("diary_e.btn_fix", locale), f"{MEAL_PREFIX}fix:{mid}")]
+        if not asks & {"when", "whenx"}:
+            top.append(_btn(_t("drafts.btn_earlier", locale), f"{MEAL_PREFIX}when:{mid}:open"))
+        rows = [top]
+        if "when" in asks:
+            rows.append([_btn(_t(f"diary_e.btn_when_{k}", locale), f"{MEAL_PREFIX}when:{mid}:{k}")
+                         for k in ("now", "30m", "1h", "earlier")])
+        elif "whenx" in asks:
+            rows.append([_btn(_t(f"diary_e.btn_when_{k}", locale), f"{MEAL_PREFIX}when:{mid}:{k}")
+                         for k in ("2h", "3h", "5h", "yday")])
+        for extra in hooks.collect("meal_card.extra_rows", meal, profile):
+            for row in extra or []:
+                if isinstance(row, list) and row:
+                    rows.append(row)
+        return {"inline_keyboard": rows}
     rows: list[list[dict]] = [[
         _btn(_t("diary_e.btn_fix", locale), f"{MEAL_PREFIX}fix:{mid}"),
         _btn(_t("diary_e.btn_other_meal", locale), f"{MEAL_PREFIX}mt:{mid}"),
@@ -660,7 +694,7 @@ def route_photo(conn, message: dict, profile: dict | None, file_id: str) -> bool
 
 
 def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
-                 note: str) -> tuple[dict | None, str, str | None]:
+                 note: str, asks: bool = False) -> tuple[dict | None, str, str | None]:
     """Photo bytes or a typed / spoken description -> a checked analysis.
 
     Shared by the chat (``log_meal``) and the app API (lib/app_api.py).
@@ -673,10 +707,11 @@ def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
         if image is not None:
             analysis, raw = analyze_photo(image, health_addendum=health,
                                           personalization_addendum=personal,
-                                          language=language, user_note=note)
+                                          language=language, user_note=note, asks=asks)
         else:
             analysis, raw = analyze_text(note, health_addendum=health,
-                                         personalization_addendum=personal, language=language)
+                                         personalization_addendum=personal, language=language,
+                                         asks=asks)
     except Exception as exc:
         error("diary_analysis_failed", exc=exc, user_id=user_id,
               kind="photo" if image is not None else "text")
@@ -691,6 +726,9 @@ def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
     analysis = checked
     if not diary.is_food(analysis):
         return None, "", "diary_e.not_food"
+    # A draft's questions (lib/meal_drafts.py), checked; none otherwise.
+    from lib import meal_drafts
+    questions = meal_drafts.clean_asks(analysis.pop("asks", None)) if asks else []
     # Stream K (N16): a known Ukrainian dish gets the recipe-calculated
     # numbers of its variant (flag `image_router`; None = keep the model's).
     try:
@@ -701,6 +739,8 @@ def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
     except Exception as exc:
         safe_rollback(conn)
         error("dish_reference_failed", exc=exc, user_id=user_id)
+    if questions:
+        analysis["asks"] = questions
     return analysis, raw, None
 
 
@@ -747,6 +787,10 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
     profile = profile or get_profile(conn, user_id) or {}
     locale = i18n_mod.locale_of(profile)
     note = (text if text is not None else message.get("caption") or "").strip()
+
+    from lib import meal_drafts
+    if meal_drafts.active(conn, user_id):
+        return log_draft(conn, message, profile, file_id=file_id, note=note, typed=text is not None)
 
     # Stream C: photos have their own bucket once billing is on (lib/quotas.py).
     if not _enforce_quota(conn, chat_id, user_id, "meal_photo" if file_id else "meal_analysis"):
@@ -805,7 +849,7 @@ def _rerender(conn, chat_id: int, message_id: int | None, meal_id: int, user_id:
         return
     _load_providers(CARD_PROVIDERS, user_id)
     edit_message_text(chat_id, message_id, card_text(conn, meal, profile, asks, tip_key, locale),
-                      reply_markup=card_markup(meal, profile, asks, locale))
+                      reply_markup=card_markup(meal, profile, asks, locale, short=_short(conn, user_id)))
 
 
 # ====================================================================
@@ -817,8 +861,22 @@ def refix_meal(conn, user_id: int, profile: dict, meal: dict,
     """Patch a saved meal from a free-text correction (quota already spent).
     Shared by the chat and the app API. Returns ``(fresh_meal, None)`` or
     ``(None, i18n_error_key)``."""
-    locale = i18n_mod.locale_of(profile)
     previous = diary.analysis_of_meal(meal)
+    analysis, raw, err_key = corrected_analysis(conn, user_id, profile, previous, correction)
+    if err_key:
+        return None, err_key
+    meal_id = int(meal["id"])
+    diary.update_meal_analysis(conn, meal_id, user_id, analysis, raw)
+    recalc_daily_log(conn, user_id, meal["date"])
+    return diary.get_meal(conn, meal_id, user_id) or meal, None
+
+
+def corrected_analysis(conn, user_id: int, profile: dict, previous: dict,
+                       correction: str) -> tuple[dict | None, str, str | None]:
+    """``previous`` patched by a free-text correction (quota already spent):
+    ``(analysis, raw, None)`` or ``(None, "", i18n_error_key)``. The
+    correction is remembered (lib/personalization.py)."""
+    locale = i18n_mod.locale_of(profile)
     health, personal = _addenda(conn, user_id)
     try:
         analysis, raw = analyze_text(
@@ -828,23 +886,21 @@ def refix_meal(conn, user_id: int, profile: dict, meal: dict,
         )
     except Exception as exc:
         error("diary_fix_failed", exc=exc, user_id=user_id)
-        return None, "errors.text_analysis_failed"
+        return None, "", "errors.text_analysis_failed"
     checked = validate_analysis(analysis)
     if checked is None:
         error("analysis_rejected", user_id=user_id)
-        return None, "security_c.analysis_invalid"
+        return None, "", "security_c.analysis_invalid"
     analysis = checked
+    analysis.pop("asks", None)
     if not diary.is_food(analysis):
-        return None, "diary_e.fix_not_understood"
+        return None, "", "diary_e.fix_not_understood"
     try:
         personalization_mod.record_correction(conn, user_id, source="manual",
                                               original=previous, corrected=analysis)
     except Exception as exc:
         error("record_correction_failed", exc=exc, user_id=user_id)
-    meal_id = int(meal["id"])
-    diary.update_meal_analysis(conn, meal_id, user_id, analysis, raw)
-    recalc_daily_log(conn, user_id, meal["date"])
-    return diary.get_meal(conn, meal_id, user_id) or meal, None
+    return analysis, raw, None
 
 
 def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
@@ -854,6 +910,8 @@ def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
     locale = i18n_mod.locale_of(profile)
     set_awaiting_input(conn, user_id, None)
     diary.set_prefs(conn, user_id, fix_meal_id=None, fix_set_at=None)
+    if meal_id < 0:
+        return fix_draft(conn, chat_id, user_id, -meal_id, correction, profile)
     meal = diary.get_meal(conn, meal_id, user_id)
     if not meal:
         send_message(chat_id, _t("errors.meal_not_found", locale))
@@ -871,7 +929,7 @@ def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
     _load_providers(CARD_PROVIDERS, user_id)
     resp = draft.finish(
         _t("diary_e.fixed_header", locale) + "\n" + card_text(conn, fresh, profile, set(), None, locale),
-        reply_markup=card_markup(fresh, profile, set(), locale),
+        reply_markup=card_markup(fresh, profile, set(), locale, short=_short(conn, user_id)),
     )
     _remember_card(conn, meal_id, user_id, resp)
     return True
@@ -938,12 +996,22 @@ def on_text(conn, message: dict, text: str, profile: dict | None) -> bool:
     if _is_wellbeing_text(user_id, text):
         return False
 
+    from lib import meal_drafts
     reply_to = message.get("reply_to_message") or {}
     if (reply_to.get("from") or {}).get("is_bot") and reply_to.get("message_id"):
+        d = meal_drafts.by_card(conn, user_id, reply_to["message_id"])
+        if d and d["status"] == "open":
+            return fix_draft(conn, chat_id, user_id, int(d["id"]), text, profile)
+        if d and d.get("saved_meal_id"):
+            return fix_meal(conn, chat_id, user_id, int(d["saved_meal_id"]), text, profile)
         meal_id = diary.meal_id_by_card(conn, user_id, reply_to["message_id"])
         if meal_id:
             return fix_meal(conn, chat_id, user_id, meal_id, text, profile)
 
+    if diary.looks_like_correction(text) or meal_drafts.looks_like_addition(text):
+        d = meal_drafts.newest_open(conn, user_id)
+        if d:
+            return fix_draft(conn, chat_id, user_id, int(d["id"]), text, profile)
     if diary.looks_like_correction(text):
         last = diary.last_meal(conn, user_id)
         created = diary.parse_iso(last["created_at"]) if last else None
@@ -1002,7 +1070,7 @@ def handle_meal_callback(conn, cb: dict, profile: dict) -> None:
                      for m in MEAL_TYPES[:2]],
                     [_btn(_t(f"meal_type.{m}_btn", locale), f"{MEAL_PREFIX}mt:{meal_id}:{m}")
                      for m in MEAL_TYPES[2:]]]
-            current = card_markup(meal, profile, asks, locale)["inline_keyboard"]
+            current = card_markup(meal, profile, asks, locale, short=_short(conn, user_id))["inline_keyboard"]
             edit_message_reply_markup(chat_id, message_id, {"inline_keyboard": rows + current[1:]})
         return
 
@@ -1034,6 +1102,11 @@ def handle_meal_callback(conn, cb: dict, profile: dict) -> None:
         return
 
     if action == "when":
+        if arg == "open":
+            answer_callback_query(cb_id)
+            asks.add("when")
+            _rerender(conn, chat_id, message_id, meal_id, user_id, profile, asks, tip_key, locale)
+            return
         if arg == "earlier":
             answer_callback_query(cb_id)
             asks.discard("when")
@@ -1085,3 +1158,312 @@ def stub_command(chat_id: int, cmd: str, profile: dict | None) -> None:
     locale = i18n_mod.locale_of(profile)
     send_message(chat_id, _t(f"diary_e.stub_{cmd.lstrip('/')}", locale),
                  reply_markup=main_menu_keyboard(locale=locale))
+
+
+# ====================================================================
+# meal drafts (lib/meal_drafts.py): shown first, saved on "Save"
+# ====================================================================
+
+def _draft_meal(draft: dict, profile: dict) -> dict:
+    from lib import meal_drafts
+    return meal_drafts.meal_like(draft, profile)
+
+
+def draft_card_text(conn, draft: dict, profile: dict, locale: str) -> str:
+    from lib import meal_drafts
+    meal = _draft_meal(draft, profile)
+    analysis = draft.get("analysis") or {}
+    health_profile = None
+    try:
+        health_profile = get_health_profile(conn, draft["user_id"])
+    except Exception as exc:
+        safe_rollback(conn)
+        error("diary_health_profile_failed", exc=exc, user_id=draft["user_id"])
+    text = format_meal_card(
+        meal.get("meal_type") or "", analysis, locale=locale,
+        eaten_local=diary.local_dt(profile, meal["created_at"]),
+        day_calories=None, day_target=None, health_profile=health_profile,
+        tip_key=draft.get("tip_key"), extra_lines=[], hide_numbers=_hide_numbers(conn, profile),
+    )
+    questions = []
+    if _alternatives(meal):
+        questions.append(_t("diary_e.ask_alt", locale))
+    for ask in meal_drafts.open_asks(analysis):
+        questions.append("❓ " + _html.escape(ask["question"], quote=False))
+    out = _t("drafts.header", locale) + "\n" + text
+    if questions:
+        out += "\n\n" + "\n".join(questions)
+    return out + "\n\n" + _t("drafts.autosave_note", locale, min=meal_drafts.AUTOSAVE_MIN)
+
+
+def draft_card_markup(draft: dict, profile: dict, locale: str) -> dict:
+    did = int(draft["id"])
+    analysis = draft.get("analysis") or {}
+    done = set(analysis.get("asks_done") or [])
+    rows: list[list[dict]] = []
+    alts = _alternatives(_draft_meal(draft, profile))
+    if alts:
+        rows.append([_btn(_t("diary_e.btn_alt", locale, name=a["name"][:28]), f"{DRAFT_PREFIX}alt:{did}:{i + 1}")
+                     for i, a in enumerate(alts[:2])])
+    for qi, ask in enumerate(analysis.get("asks") or []):
+        if ask.get("id") in done:
+            continue
+        rows.append([_btn(o["label"], f"{DRAFT_PREFIX}a:{did}:{qi}:{oi}")
+                     for oi, o in enumerate(ask.get("options") or [])])
+    rows.append([_btn(_t("drafts.btn_save", locale), f"{DRAFT_PREFIX}ok:{did}"),
+                 _btn(_t("diary_e.btn_fix", locale), f"{DRAFT_PREFIX}fix:{did}"),
+                 _btn(_t("drafts.btn_discard", locale), f"{DRAFT_PREFIX}del:{did}")])
+    return {"inline_keyboard": rows}
+
+
+def _redraw_draft(conn, draft: dict, profile: dict, locale: str) -> None:
+    if draft.get("chat_id") and draft.get("card_message_id"):
+        edit_message_text(draft["chat_id"], draft["card_message_id"], draft_card_text(conn, draft, profile, locale),
+                          reply_markup=draft_card_markup(draft, profile, locale))
+
+
+def log_draft(conn, message: dict, profile: dict, *, file_id: str | None, note: str,
+              typed: bool) -> int | None:
+    """Photo / text / voice → analysis → a draft card. Text that adds to
+    or corrects an open draft ("one more slice of bread", "no mayo") patches
+    it instead. Returns minus the draft id."""
+    from lib import meal_drafts
+    from lib.handlers.common import _enforce_quota
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    locale = i18n_mod.locale_of(profile)
+    if typed and not file_id:
+        open_draft = meal_drafts.newest_open(conn, user_id)
+        if open_draft and (meal_drafts.looks_like_addition(note) or diary.looks_like_correction(note)):
+            fix_draft(conn, chat_id, user_id, int(open_draft["id"]), note, profile)
+            return -int(open_draft["id"])
+    if not _enforce_quota(conn, chat_id, user_id, "meal_photo" if file_id else "meal_analysis"):
+        return None
+    stream = DraftStream(chat_id)
+    stream.show(_t("diary_e.analyzing_photo" if file_id else "diary_e.analyzing_text", locale))
+    if not stream.active:
+        send_chat_action(chat_id, "typing")
+    image = None
+    if file_id:
+        try:
+            image = get_file_bytes(file_id)
+        except Exception as exc:
+            error("diary_analysis_failed", exc=exc, user_id=user_id, kind="photo")
+            stream.finish(_t("errors.photo_analysis_failed", locale))
+            return None
+    prefs = diary.get_prefs(conn, user_id)
+    analysis, raw, err_key = analyse_meal(conn, user_id, profile, image=image, note=note,
+                                          asks=not prefs.get("hidden_cal_off"))
+    if err_key:
+        stream.finish(_t(err_key, locale))
+        return None
+    draft_id, _ = create_draft(conn, user_id, profile, analysis, raw, note=note,
+                                        file_id=file_id or "", source="chat", chat_id=chat_id)
+    draft = meal_drafts.get(conn, user_id, draft_id) or {}
+    resp = stream.finish(draft_card_text(conn, draft, profile, locale),
+                         reply_markup=draft_card_markup(draft, profile, locale))
+    if isinstance(resp, dict) and resp.get("ok"):
+        mid = (resp.get("result") or {}).get("message_id")
+        if mid:
+            meal_drafts.set_card(conn, user_id, draft_id, mid)
+    if prefs.get("stage") == "new" and not prefs.get("purpose"):
+        send_purpose_question(conn, chat_id, user_id, locale, after_draft=True)
+    elif prefs.get("stage") not in ("new", "asked", "questions"):
+        from lib.handlers import routine as routine_handlers
+        routine_handlers.maybe_offer(conn, chat_id, user_id, locale)
+    return -draft_id
+
+
+def create_draft(conn, user_id: int, profile: dict, analysis: dict, raw: str, *, note: str,
+                 file_id: str = "", photo: bytes | None = None, meal_type: str | None = None,
+                 source: str = "chat", chat_id: int | None = None) -> tuple[int, bool]:
+    """Save the user's open drafts (a new meal arrived), then store this one.
+    Shared by the chat and the app. Returns (draft id, had a saved meal before)."""
+    from lib import meal_drafts
+    now = _now_utc()
+    prev = diary.last_meal(conn, user_id)
+    newest = meal_drafts.newest_open(conn, user_id)
+    times = [t for t in (diary.parse_iso(prev["created_at"]) if prev else None,
+                         newest["created_at"] if newest else None) if t is not None]
+    prev_at = max(times) if times else None
+    meal_drafts.save_all_open(conn, user_id)
+    clock_type = diary.meal_type_for_hour(diary.local_dt(profile, now).hour)
+    late = diary.is_late_entry(note, prev_at, now, clock_meal_type=clock_type)
+    mtype = meal_type or diary.mentioned_meal_type(note)
+    tip_key = _maybe_tip(conn, user_id, profile, analysis, mtype or clock_type)
+    draft_id = meal_drafts.create(conn, user_id, analysis, raw, note=note, file_id=file_id, photo=photo,
+                                  meal_type=mtype, source=source, chat_id=chat_id, tip_key=tip_key, late=late)
+    return draft_id, prev is not None or newest is not None
+
+
+def fix_draft(conn, chat_id: int, user_id: int, draft_id: int, correction: str, profile: dict) -> bool:
+    """A correction in words applied to an open draft; the draft card moves
+    to the bottom of the chat."""
+    from lib import meal_drafts
+    from lib.handlers.common import _enforce_quota
+    locale = i18n_mod.locale_of(profile)
+    set_awaiting_input(conn, user_id, None)
+    draft = meal_drafts.get(conn, user_id, draft_id)
+    if not draft or draft["status"] != "open":
+        if draft and draft.get("saved_meal_id"):
+            return fix_meal(conn, chat_id, user_id, int(draft["saved_meal_id"]), correction, profile)
+        send_message(chat_id, _t("drafts.gone", locale))
+        return True
+    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
+        return True
+    stream = DraftStream(chat_id)
+    stream.show(_t("diary_e.recalculating", locale))
+    new, raw, err_key = corrected_analysis(conn, user_id, profile, draft["analysis"], correction)
+    if err_key:
+        stream.finish(_t(err_key, locale))
+        return True
+    new["asks"], new["asks_done"] = [], []
+    meal_drafts.update(conn, user_id, draft_id, new, raw)
+    if draft.get("card_message_id"):
+        edit_message_reply_markup(chat_id, draft["card_message_id"], {"inline_keyboard": []})
+    draft = meal_drafts.get(conn, user_id, draft_id) or draft
+    resp = stream.finish(draft_card_text(conn, draft, profile, locale),
+                         reply_markup=draft_card_markup(draft, profile, locale))
+    if isinstance(resp, dict) and resp.get("ok") and (resp.get("result") or {}).get("message_id"):
+        meal_drafts.set_card(conn, user_id, draft_id, resp["result"]["message_id"])
+    return True
+
+
+def after_draft_saved(conn, user_id: int, res: dict, *, auto: bool) -> None:
+    """A draft just went into ``meals``: its chat card becomes the short
+    saved card (and the first meal starts the trial)."""
+    draft = res["draft"]
+    profile = get_profile(conn, user_id) or {}
+    locale = i18n_mod.locale_of(profile)
+    chat_id = draft.get("chat_id")
+    if draft.get("source") == "chat" and chat_id:
+        meal = diary.get_meal(conn, int(res["meal_id"]), user_id)
+        if meal and draft.get("card_message_id"):
+            a = draft.get("analysis") or {}
+            for key in ("_dish", "estimated_portion"):
+                if a.get(key) is not None:
+                    meal[key] = a[key]
+            _load_providers(CARD_PROVIDERS, user_id)
+            asks = {"when"} if draft.get("late") else set()
+            head = _t("drafts.autosaved_header" if auto else "drafts.saved_header", locale)
+            resp = edit_message_text(chat_id, draft["card_message_id"],
+                                     head + "\n" + card_text(conn, meal, profile, asks, draft.get("tip_key"), locale),
+                                     reply_markup=card_markup(meal, profile, asks, locale, short=True))
+            if isinstance(resp, dict) and resp.get("ok"):
+                diary.set_meal_meta(conn, int(res["meal_id"]), user_id, card_message_id=draft["card_message_id"])
+        if res.get("prev") is None:
+            _start_trial_if_eligible(conn, chat_id, user_id, profile)
+    elif res.get("prev") is None:
+        try:
+            from lib import billing
+            billing.start_trial_if_eligible(conn, user_id)
+        except Exception as exc:
+            safe_rollback(conn)
+            error("draft_trial_start_failed", exc=exc, user_id=user_id)
+
+
+def quick_log_button(conn, user_id: int, locale: str) -> dict:
+    from lib import meal_drafts
+    on = meal_drafts.quick_log(conn, user_id)
+    return _btn(_t("drafts.quick_on_btn" if on else "drafts.quick_off_btn", locale),
+                f"{DRAFT_PREFIX}quick:{0 if on else 1}")
+
+
+def handle_draft_callback(conn, cb: dict, profile: dict) -> None:
+    from lib import meal_drafts
+    from lib.handlers.common import cb_int
+    cb_id = cb["id"]
+    data = cb.get("data", "")
+    user_id = cb["from"]["id"]
+    message = cb.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id", user_id)
+    message_id = message.get("message_id")
+    locale = i18n_mod.locale_of(profile)
+    parts = data.split(":")
+    action = parts[1] if len(parts) > 1 else ""
+
+    if action == "quick":
+        on = parts[2:3] == ["1"]
+        meal_drafts.set_quick_log(conn, user_id, on)
+        answer_callback_query(cb_id, _t("drafts.quick_on_toast" if on else "drafts.quick_off_toast", locale))
+        markup = message.get("reply_markup") or {}
+        rows = [[quick_log_button(conn, user_id, locale) if str(b.get("callback_data", "")).startswith(
+            f"{DRAFT_PREFIX}quick:") else b for b in row] for row in markup.get("inline_keyboard") or []]
+        if message_id and rows:
+            edit_message_reply_markup(chat_id, message_id, {"inline_keyboard": rows})
+        return
+
+    draft_id = cb_int(data, 2)
+    draft = meal_drafts.get(conn, user_id, draft_id) if draft_id else None
+    if draft is None or draft["status"] == "saving":
+        answer_callback_query(cb_id, _t("drafts.gone", locale))
+        if message_id and draft is None:
+            edit_message_reply_markup(chat_id, message_id, {"inline_keyboard": []})
+        return
+    if draft["status"] == "saved":
+        answer_callback_query(cb_id, _t("drafts.toast_saved", locale))
+        return
+    dish = _html.escape(((draft.get("analysis") or {}).get("dish_name") or "")[:40], quote=False)
+
+    if action == "ok":
+        res = meal_drafts.confirm(conn, user_id, int(draft_id), profile)
+        answer_callback_query(cb_id, _t("drafts.toast_saved", locale))
+        if res and not res["already"]:
+            after_draft_saved(conn, user_id, res, auto=False)
+        return
+
+    if action == "del":
+        meal_drafts.discard(conn, user_id, int(draft_id))
+        answer_callback_query(cb_id, _t("drafts.toast_discarded", locale))
+        if message_id:
+            edit_message_text(chat_id, message_id, _t("drafts.discarded", locale, dish=dish))
+        return
+
+    if action == "fix":
+        answer_callback_query(cb_id, _t("toast.waiting_text", locale))
+        diary.set_prefs(conn, user_id, fix_meal_id=-int(draft_id), fix_set_at=_now_utc().isoformat())
+        set_awaiting_input(conn, user_id, diary.FIX_STATE)
+        send_message(chat_id, _t("diary_e.fix_prompt", locale, dish=dish))
+        return
+
+    if action == "a":
+        qi, oi = cb_int(data, 3), cb_int(data, 4)
+        asks = (draft.get("analysis") or {}).get("asks") or []
+        if qi is None or oi is None or not 0 <= qi < len(asks) or not 0 <= oi < len(asks[qi].get("options") or []):
+            answer_callback_query(cb_id, _t("toast.option_unavailable", locale))
+            return
+        before = float(((draft.get("analysis") or {}).get("nutrition") or {}).get("calories") or 0)
+        new = meal_drafts.apply_option(draft["analysis"], asks[qi]["id"], asks[qi]["options"][oi]["id"])
+        if new is None:
+            answer_callback_query(cb_id, _t("toast.option_unavailable", locale))
+            return
+        meal_drafts.update(conn, user_id, int(draft_id), new)
+        delta = round(float((new.get("nutrition") or {}).get("calories") or 0) - before)
+        answer_callback_query(cb_id, _t("drafts.toast_answer", locale, kcal=f"{delta:+d}") if delta
+                              else _t("toast.saved_check", locale))
+        _redraw_draft(conn, meal_drafts.get(conn, user_id, int(draft_id)) or draft, profile, locale)
+        return
+
+    if action == "alt":
+        idx = cb_int(data, 3)
+        alts = _alternatives(_draft_meal(draft, profile))
+        if idx is None or not 1 <= idx <= len(alts):
+            answer_callback_query(cb_id, _t("toast.option_unavailable", locale))
+            return
+        chosen = alts[idx - 1]
+        previous = draft["analysis"]
+        new = candidate_to_analysis(chosen, base=previous)
+        for key in ("asks", "asks_done", "asks_answers"):
+            if key in previous:
+                new[key] = previous[key]
+        try:
+            personalization_mod.record_correction(conn, user_id, source="pick_alt",
+                                                  original=previous, corrected=new)
+        except Exception as exc:
+            error("record_correction_failed", exc=exc, user_id=user_id)
+        meal_drafts.update(conn, user_id, int(draft_id), new)
+        answer_callback_query(cb_id, "✓ " + chosen["name"][:40])
+        _redraw_draft(conn, meal_drafts.get(conn, user_id, int(draft_id)) or draft, profile, locale)
+        return
+
+    answer_callback_query(cb_id, _t("toast.unknown_action", locale))

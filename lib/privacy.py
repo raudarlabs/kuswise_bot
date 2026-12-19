@@ -131,6 +131,7 @@ USER_TABLES: dict[str, str] = {
     "app_tokens": "user_id",          # iPhone app login: sessions (token hashes, device name)
     "push_devices": "user_id",        # iPhone app push tokens (lib/push.py)
     "apple_identities": "user_id",    # Sign in with Apple: the Apple ID of the account (lib/apple_login.py)
+    "meal_drafts": "user_id",         # meals shown but not saved yet (lib/meal_drafts.py)
     "push_tickets": "user_id",        # Expo push tickets awaiting a receipt (lib/push.py)
     "notify_log": "user_id",          # proactive messages decided (lib/notify.py)
     "notify_state": "user_id",        # last activity, unanswered count (lib/notify.py)

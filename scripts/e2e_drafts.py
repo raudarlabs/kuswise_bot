@@ -1,0 +1,249 @@
+"""Meal drafts (lib/meal_drafts.py) end to end on a throwaway local Postgres
+(see scripts/e2e_smoke.py: Telegram and OpenAI are faked). Never Neon.
+
+Chat: a meal becomes a draft card (not counted), a question's answer
+changes the numbers, «ще …» patches the draft, «Записати» saves it and the
+card becomes the short saved card, the next meal saves an open draft,
+«Не записувати» discards, the 10-minute auto-save, quick logging.
+App: meal_add {draft: true}, the day list, meal_answer / meal_edit /
+meal_fix on a draft, meal_confirm (twice), meal_delete, settings.
+Usage: .venv/bin/python scripts/e2e_drafts.py "<local DATABASE_URL>"
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+import e2e_app_api as a  # noqa: E402
+import e2e_miniapp as m  # noqa: E402
+import e2e_smoke as e  # noqa: E402
+
+call, check, FAIL = a.call, a.check, a.FAIL
+
+ASKS = [
+    {"id": "fat", "question": "На чому смажили?", "options": [  # noqa: i18n
+        {"id": "oil", "label": "Олія", "ingredient": "олія", "grams": 10, "calories": 90,  # noqa: i18n
+         "protein_g": 0, "carbs_g": 0, "fat_g": 10, "fiber_g": 0, "sugar_g": 0},
+        {"id": "none", "label": "Без олії", "calories": 0}]},  # noqa: i18n
+    {"id": "portion", "question": "Порція?", "options": [  # noqa: i18n
+        {"id": "less", "label": "Менша", "scale": 0.75},  # noqa: i18n
+        {"id": "same", "label": "Як на фото", "scale": 1},  # noqa: i18n
+        {"id": "more", "label": "Більша", "scale": 1.3}]},  # noqa: i18n
+    {"id": "third", "question": "Too many", "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
+]
+_orig_create = e._Completions.create
+
+
+def _create(self, **kw):
+    every = json.dumps(kw.get("messages"), ensure_ascii=False, default=str)
+    if "QUESTIONS THAT CHANGE THE NUMBERS" in every:
+        e.OPENAI_CALLS.append("asks")
+        return e._Completion(json.dumps({**e.ANALYSIS, "asks": ASKS}))
+    return _orig_create(self, **kw)
+
+
+e._Completions.create = _create
+
+
+def last_markup():
+    for s in reversed(e.SENT):
+        rm = (s["payload"] or {}).get("reply_markup")
+        if isinstance(rm, str):
+            rm = json.loads(rm)
+        if isinstance(rm, dict) and rm.get("inline_keyboard"):
+            return s, [b["callback_data"] for row in rm["inline_keyboard"] for b in row if b.get("callback_data")]
+    return None, []
+
+
+def last_text():
+    for s in reversed(e.SENT):
+        t = (s["payload"] or {}).get("text")
+        if t:
+            return t
+    return ""
+
+
+def q(conn, sql, *p):
+    with conn.cursor() as cur:
+        cur.execute(sql, p)
+        r = cur.fetchone()
+    conn.commit()
+    return r
+
+
+def ok(name, cond, detail=""):
+    check(name, (200, {"detail": str(detail)[:160]}), pred=lambda _: bool(cond))
+
+
+def main():
+    from api import app as app_http
+    from lib import meal_drafts
+    from lib.database import get_conn, init_db
+    conn = get_conn()
+    init_db(conn)
+    uid = e.UID
+    e.text("/start")
+    meals = lambda: q(conn, "SELECT COUNT(*) FROM meals WHERE user_id = %s", uid)[0]  # noqa: E731
+    day_kcal = lambda: float(q(conn, "SELECT COALESCE(SUM(total_calories),0) FROM daily_logs WHERE user_id = %s",  # noqa: E731
+                               uid)[0])
+
+    # ---- chat: draft, answer, addition, save
+    e.text("борщ з хлібом")  # noqa: i18n
+    for data, mid in e.buttons_since(0)[:8]:
+        if "purp" in data or ":p:" in data:
+            e.press(data, mid)
+            break
+    d1 = meal_drafts.newest_open(conn, uid)
+    ok("a draft, not a meal", d1 and meals() == 0 and day_kcal() == 0, (d1 or {}).get("id"))
+    did = int(d1["id"]) if d1 else 0
+    card = int(d1.get("card_message_id") or 0) if d1 else 0
+    ok("draft card text", any("Чернетка" in (s["payload"].get("text") or "") for s in e.SENT), last_text()[:80])  # noqa: i18n
+    ok("at most two questions kept", len(d1["analysis"].get("asks") or []) == 2 if d1 else False)
+    datas = [b for s in e.SENT[-6:] for b in re.findall(r'"callback_data": "([^"]+)"', json.dumps(s["payload"]))]
+    ok("draft buttons", f"md:ok:{did}" in datas and f"md:a:{did}:0:0" in datas and f"md:del:{did}" in datas, datas)
+    e.press(f"md:a:{did}:0:0", card)
+    a1 = meal_drafts.get(conn, uid, did)["analysis"]
+    ok("oil answer adds 90 kcal", round(a1["nutrition"]["calories"]) == 510, a1["nutrition"]["calories"])
+    e.press(f"md:a:{did}:0:1", card)
+    ok("a question answers once", round(meal_drafts.get(conn, uid, did)["analysis"]["nutrition"]["calories"]) == 510)
+    e.press(f"md:a:{did}:1:2", card)
+    ok("portion scale x1.3", round(meal_drafts.get(conn, uid, did)["analysis"]["nutrition"]["calories"]) == 663)
+    n = len(e.SENT)
+    e.text("ще скибка хліба")  # noqa: i18n
+    d1b = meal_drafts.get(conn, uid, did)
+    ok("«ще …» patches the draft, no new one", d1b and d1b["status"] == "open" and len(meal_drafts.open_drafts(conn, uid)) == 1
+       and meals() == 0, len(meal_drafts.open_drafts(conn, uid)))
+    ok("fix clears the questions", not meal_drafts.open_asks(d1b["analysis"]))
+    ok("new draft card sent", any("Чернетка" in (s["payload"].get("text") or "") for s in e.SENT[n:]))  # noqa: i18n
+    card = int(d1b["card_message_id"])
+    n = len(e.SENT)
+    e.press(f"md:ok:{did}", card)
+    ok("saved: one meal, counted", meals() == 1 and day_kcal() == 420, (meals(), day_kcal()))
+    edits = [s for s in e.SENT[n:] if s["method"] == "editMessageText"]
+    ok("card became the saved card", edits and "Записано" in edits[-1]["payload"].get("text", ""),  # noqa: i18n
+       [s["method"] for s in e.SENT[n:]])
+    saved_btns = re.findall(r'"callback_data": "([^"]+)"', json.dumps(edits[-1]["payload"])) if edits else []
+    mid1 = q(conn, "SELECT MAX(id) FROM meals WHERE user_id = %s", uid)[0]
+    ok("saved card: fix + earlier only", f"meal:fix:{mid1}" in saved_btns and f"meal:when:{mid1}:open" in saved_btns
+       and not any(b.startswith("wb:d:") or b.startswith(f"meal:del:{mid1}") for b in saved_btns), saved_btns)
+    ok("draft remembers its meal", meal_drafts.get(conn, uid, did)["saved_meal_id"] == mid1)
+    e.press(f"md:ok:{did}", card)
+    ok("tap again: still one meal", meals() == 1)
+    n = len(e.SENT)
+    e.press(f"meal:when:{mid1}:open", card)
+    ok("🕐 opens the when row", any("meal:when:%s:30m" % mid1 in json.dumps(s["payload"]) for s in e.SENT[n:]))
+
+    # ---- the next meal saves an open draft; discard
+    e.text("омлет з двох яєць")  # noqa: i18n
+    d2 = meal_drafts.newest_open(conn, uid)
+    n = len(e.SENT)
+    e.text("гречка з котлетою")  # noqa: i18n
+    ok("next meal saved the open draft", meal_drafts.get(conn, uid, int(d2["id"]))["status"] == "saved" and meals() == 2)
+    ok("…and its card says so", any("автоматично" in (s["payload"].get("text") or "") for s in e.SENT[n:]))  # noqa: i18n
+    d3 = meal_drafts.newest_open(conn, uid)
+    e.press(f"md:del:{int(d3['id'])}", int(d3["card_message_id"] or 0))
+    ok("discarded: gone, not counted", meal_drafts.get(conn, uid, int(d3["id"])) is None and meals() == 2)
+    e.press(f"md:ok:{int(d3['id'])}", int(d3["card_message_id"] or 0))
+    ok("save after discard does nothing", meals() == 2)
+
+    # ---- the 10-minute auto-save
+    e.text("салат цезар")  # noqa: i18n
+    d4 = meal_drafts.newest_open(conn, uid)
+    ok("not due yet", meal_drafts.save_due_everywhere(conn) == 0 and meals() == 2)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE meal_drafts SET updated_at = now() - INTERVAL '11 minutes' WHERE id = %s", (d4["id"],))
+    conn.commit()
+    from lib import scheduler
+    job = scheduler.Job(id=0, kind=meal_drafts.AUTOSAVE_KIND, user_id=uid, due_at=None,
+                        payload={"draft_id": int(d4["id"])})
+    meal_drafts._autosave_job(conn, job)
+    ok("auto-saved after 10 minutes", meal_drafts.get(conn, uid, int(d4["id"]))["status"] == "saved" and meals() == 3)
+    ok("scheduler knows the job kind", scheduler.get_handler(meal_drafts.AUTOSAVE_KIND) is not None)
+
+    # ---- "fix" button on a draft, then words
+    e.text("каша вівсяна")  # noqa: i18n
+    d5 = meal_drafts.newest_open(conn, uid)
+    e.press(f"md:fix:{int(d5['id'])}", int(d5["card_message_id"] or 0))
+    e.text("там було 200 г")  # noqa: i18n
+    ok("✏️ then words fixes the draft", meal_drafts.get(conn, uid, int(d5["id"]))["status"] == "open"
+       and len(meal_drafts.open_drafts(conn, uid)) == 1 and meals() == 3)
+    e.press(f"md:ok:{int(d5['id'])}", int(meal_drafts.get(conn, uid, int(d5["id"]))["card_message_id"] or 0))
+
+    # ---- quick logging
+    n = len(e.SENT)
+    e.text("/profile")
+    ok("/profile has the quick-log button", any("md:quick:1" in json.dumps(s["payload"]) for s in e.SENT[n:]))
+    e.press("md:quick:1", 1)
+    ok("quick logging on", meal_drafts.quick_log(conn, uid))
+    before = meals()
+    e.text("яблуко")  # noqa: i18n
+    ok("quick logging saves at once", meals() == before + 1 and not meal_drafts.open_drafts(conn, uid))
+    e.press("md:quick:0", 1)
+    ok("quick logging off", not meal_drafts.quick_log(conn, uid))
+
+    # ---- app
+    base = m.serve(app_http)
+    tma = "tma " + m.init_data(uid)
+    day0 = call(base, tma, {"action": "day"})[1]
+    add = check("meal_add draft", call(base, tma, {"action": "meal_add", "text": "борщ з хлібом", "draft": True}),  # noqa: i18n
+                pred=lambda b: b["meal"]["draft"] is True and b["meal"]["id"] < 0
+                and [x["id"] for x in b["asks"]] == ["fat", "portion"] and b["asks"][0]["options"][0] == {
+                    "id": "oil", "label": "Олія"})  # noqa: i18n
+    dmid = (add.get("meal") or {}).get("id", 0)
+    check("day lists the draft, totals unchanged", call(base, tma, {"action": "day"}),
+          pred=lambda b: any(x["id"] == dmid and x["draft"] for x in b["meals"])
+          and b["totals"]["kcal"] == day0["totals"]["kcal"])
+    check("meal_get draft", call(base, tma, {"action": "meal_get", "id": dmid}), pred=lambda b: b["meal"]["draft"])
+    check("meal_answer oil", call(base, tma, {"action": "meal_answer", "id": dmid, "ask": "fat", "value": "oil"}),
+          pred=lambda b: b["meal"]["kcal"] == 510 and [x["id"] for x in b["asks"]] == ["portion"])
+    check("meal_answer unknown -> 400", call(base, tma, {"action": "meal_answer", "id": dmid, "ask": "fat",
+                                                         "value": "oil"}), 400)
+    check("meal_answer old code on a draft -> 400", call(base, tma, {"action": "meal_answer", "id": dmid,
+                                                                     "ask": "hc", "value": "oil"}), 400)
+    check("meal_edit grams on a draft", call(base, tma, {"action": "meal_edit", "id": dmid, "grams": [350, 60, 20, 10]}),
+          pred=lambda b: b["meal"]["draft"] and b["meal"]["kcal"] > 0)
+    check("meal_fix on a draft", call(base, tma, {"action": "meal_fix", "id": dmid, "text": "без хліба"}),  # noqa: i18n
+          pred=lambda b: b["meal"]["draft"] and b["asks"] == [])
+    conf = check("meal_confirm", call(base, tma, {"action": "meal_confirm", "id": dmid}),
+                 pred=lambda b: b["meal"]["id"] > 0 and b["meal"]["draft"] is False)
+    check("meal_confirm again: the same meal", call(base, tma, {"action": "meal_confirm", "id": dmid}),
+          pred=lambda b: b["meal"]["id"] == (conf.get("meal") or {}).get("id"))
+    check("day counts it now", call(base, tma, {"action": "day"}),
+          pred=lambda b: b["totals"]["kcal"] == day0["totals"]["kcal"] + 420 and not any(x["draft"] for x in b["meals"]))
+    add2 = call(base, tma, {"action": "meal_add", "text": "омлет", "draft": True})[1]  # noqa: i18n
+    check("meal_delete a draft", call(base, tma, {"action": "meal_delete", "id": add2["meal"]["id"]}))
+    check("…gone", call(base, tma, {"action": "meal_get", "id": add2["meal"]["id"]}), 404)
+    check("meal_add without draft flag saves at once (older app)",
+          call(base, tma, {"action": "meal_add", "text": "омлет"}),  # noqa: i18n
+          pred=lambda b: b["meal"]["id"] > 0 and b["meal"]["draft"] is False)
+    check("settings: quick_log + wellbeing_delay in me", call(base, tma, {"action": "me"}),
+          pred=lambda b: b["settings"]["quick_log"] is False and b["settings"]["wellbeing_delay"] in (15, 60, 120, 0))
+    check("settings_set quick_log", call(base, tma, {"action": "settings_set", "quick_log": True}),
+          pred=lambda b: b["quick_log"] is True)
+    check("quick_log: draft flag ignored, saved", call(base, tma, {"action": "meal_add", "text": "омлет",  # noqa: i18n
+                                                                   "draft": True}),
+          pred=lambda b: b["meal"]["draft"] is False and b["meal"]["id"] > 0)
+    call(base, tma, {"action": "settings_set", "quick_log": False})
+    check("settings_set wellbeing_delay 15", call(base, tma, {"action": "settings_set", "wellbeing_delay": 15}),
+          pred=lambda b: b["wellbeing_delay"] == 15)
+    check("settings_set wellbeing_delay 0 = off", call(base, tma, {"action": "settings_set", "wellbeing_delay": 0}),
+          pred=lambda b: b["wellbeing_delay"] == 0)
+    check("settings_set wellbeing_delay 7 -> 400", call(base, tma, {"action": "settings_set", "wellbeing_delay": 7}), 400)
+    call(base, tma, {"action": "meal_add", "text": "омлет", "draft": True})  # noqa: i18n
+    check("account_delete removes drafts", call(base, tma, {"action": "account_delete", "confirm": "DELETE"}))
+    ok("no drafts left", q(conn, "SELECT COUNT(*) FROM meal_drafts WHERE user_id = %s", uid)[0] == 0)
+
+    conn.close()
+    print(f"\nbackend errors: {len(e.ERRORS)}")
+    for err in e.ERRORS[:10]:
+        print("  ", err)
+    print("FAILED:", FAIL or "none")
+
+
+if __name__ == "__main__":
+    main()

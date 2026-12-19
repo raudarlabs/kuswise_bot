@@ -141,6 +141,7 @@ def analyze_photo(
     personalization_addendum: str = "",
     language: str = "English",
     user_note: str = "",
+    asks: bool = False,
 ) -> tuple[dict, str]:
     """Analyze a food photo. Returns (parsed_dict, raw_response_text).
 
@@ -168,7 +169,8 @@ def analyze_photo(
     if retry_prompt:
         user_text += f"\n\n{retry_prompt}"
 
-    system_prompt = analysis_system_prompt(language=language)
+    # ``asks``: questions for a meal draft (lib/meal_drafts.py); never for a correction.
+    system_prompt = analysis_system_prompt(language=language, asks=asks)
     if health_addendum:
         system_prompt = f"{system_prompt}\n\n{health_addendum}"
     if personalization_addendum:
@@ -190,7 +192,7 @@ def analyze_photo(
 
     raw = chat_completion(
         model=OPENAI_MODEL_VISION,
-        max_output_tokens=1500,
+        max_output_tokens=2000 if asks else 1500,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
@@ -207,7 +209,7 @@ def analyze_photo(
     })
     raw2 = chat_completion(
         model=OPENAI_MODEL_VISION,
-        max_output_tokens=1500,
+        max_output_tokens=2000 if asks else 1500,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
@@ -264,6 +266,7 @@ def analyze_text(
     personalization_addendum: str = "",
     language: str = "English",
     previous_analysis: dict | None = None,
+    asks: bool = False,
 ) -> tuple[dict, str]:
     """Analyze a user's free-text description of a meal.
 
@@ -295,7 +298,8 @@ def analyze_text(
             f"note it in estimated_portion (e.g. '~300g assumed'). Reply ONLY with valid JSON.{extra}"
         )
 
-    system_prompt = analysis_system_prompt(language=language)
+    # ``asks``: questions for a meal draft (lib/meal_drafts.py); never for a correction.
+    system_prompt = analysis_system_prompt(language=language, asks=asks and not previous_analysis)
     if health_addendum:
         system_prompt = f"{system_prompt}\n\n{health_addendum}"
     if personalization_addendum:
@@ -308,7 +312,7 @@ def analyze_text(
 
     raw = chat_completion(
         model=OPENAI_MODEL_TEXT,
-        max_output_tokens=1500,
+        max_output_tokens=2000 if asks else 1500,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
@@ -324,7 +328,7 @@ def analyze_text(
     })
     raw2 = chat_completion(
         model=OPENAI_MODEL_TEXT,
-        max_output_tokens=1500,
+        max_output_tokens=2000 if asks else 1500,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )

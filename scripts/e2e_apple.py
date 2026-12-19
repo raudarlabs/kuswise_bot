@@ -165,7 +165,7 @@ def main():
     code, ver = link_code(e.UID)
     check("both have meals -> 409 with counts",
           call(base, t3, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409,
-          pred=lambda b: b["apple"]["meals"] == 1 and b["telegram"]["meals"] >= 2)
+          pred=lambda b: b["apple"]["meals"] == 1 and b["telegram"]["meals"] >= 1)
     k = check("same code, keep telegram", call(base, t3, {"action": "auth_telegram_link", "code": code,
                                                           "verifier": ver, "keep": "telegram"}),
               pred=lambda b: b["joined"] == "moved")

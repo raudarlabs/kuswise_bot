@@ -251,7 +251,47 @@ def language_for_locale(locale: str = "en") -> str:
     return "Ukrainian" if locale == "uk" else "English"
 
 
-def analysis_system_prompt(language: str = "English") -> str:
+ASKS_PROMPT = """
+============================================================
+QUESTIONS THAT CHANGE THE NUMBERS — asks
+============================================================
+The user will confirm this meal before it is saved. Add an "asks" array with
+AT MOST 2 short questions, the most useful first, whose answer would change the
+calories by roughly 40 kcal or more and that you cannot see or were not told:
+cooking fat for fried or roasted food, the dressing of a salad, sugar or milk in
+coffee or tea, a sauce, or an unsure portion size. Skip the field (or return [])
+when nothing important is unknown. Never ask about health, allergies or feelings,
+and never ask about something already listed in ingredients or in the user's note.
+
+Each question has 2-4 answers. Every answer is ONE of:
+- an amount added to THIS dish: "grams" plus its "calories", "protein_g",
+  "carbs_g", "fat_g", "fiber_g", "sugar_g" and an "ingredient" name;
+- a portion scale for the whole meal: "scale" between 0.5 and 2;
+- nothing: "calories": 0 (e.g. "No oil", "Nothing").
+The main nutrition and ingredients above must NOT include what a question asks
+about (they are the "nothing added" case); for a portion question the main
+numbers are the size you see ("scale": 1).
+Questions and labels in {language}, gender-neutral (no "you ate" with a gender
+ending), question up to 60 characters, label up to 20 characters. ids: short
+lowercase latin words.
+
+"asks": [
+  {{"id": "fat", "question": "On what was it fried?", "options": [
+    {{"id": "oil", "label": "Oil", "ingredient": "sunflower oil", "grams": 10, "calories": 90, "protein_g": 0, "carbs_g": 0, "fat_g": 10, "fiber_g": 0, "sugar_g": 0}},
+    {{"id": "butter", "label": "Butter", "ingredient": "butter", "grams": 10, "calories": 72, "protein_g": 0, "carbs_g": 0, "fat_g": 8, "fiber_g": 0, "sugar_g": 0}},
+    {{"id": "none", "label": "No oil", "calories": 0}}
+  ]}},
+  {{"id": "portion", "question": "Portion size?", "options": [
+    {{"id": "less", "label": "Smaller", "scale": 0.75}},
+    {{"id": "same", "label": "As in the photo", "scale": 1}},
+    {{"id": "more", "label": "Bigger", "scale": 1.3}}
+  ]}}
+]
+============================================================
+"""
+
+
+def analysis_system_prompt(language: str = "English", asks: bool = False) -> str:
     """Photo / text meal-analysis system prompt. Output language is `language`.
 
     The base schema is deliberately health-agnostic — no ``allergen_flags``
@@ -360,7 +400,7 @@ an OPTIONAL "top_guesses" array with up to 3 candidates ranked by confidence.
 
 Return ONLY valid JSON, no markdown fences, no extra text.
 If you cannot identify the food, set dish_name to "Unrecognized" and estimate conservatively.
-
+{ASKS_PROMPT.format(language=language) if asks else ""}
 Respond in {language}."""
 
 

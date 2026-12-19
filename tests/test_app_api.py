@@ -61,11 +61,19 @@ def test_settings_reject_unknown_values(on, patch, monkeypatch):
     assert code == 400
 
 
-@pytest.mark.parametrize("mid", [None, 0, -3, "x"])
+@pytest.mark.parametrize("mid", [None, 0, "x"])
 def test_meal_id_is_checked(on, mid):
     for action in ("meal_delete", "meal_favourite"):
         code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": action, "id": mid})
         assert code == 400
+
+
+def test_negative_ids_are_drafts_only_where_a_draft_fits(on):
+    # A negative id is a meal draft (lib/meal_drafts.py): never a favourite.
+    code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": "meal_favourite", "id": -3})
+    assert code == 400
+    assert app_api._draft_target({"id": -3}) == 3
+    assert app_api._draft_target({"id": 3}) is None and app_api._draft_target({"id": "x"}) is None
 
 
 def test_errors_never_leak_exceptions(on, monkeypatch):
@@ -335,7 +343,7 @@ def test_thumb_of_garbage_is_none():
 
 
 def test_meal_photo_needs_a_meal_id_before_db(on):
-    for body in ({}, {"id": "x"}, {"id": -1}, {"meal_id": 5}):
+    for body in ({}, {"id": "x"}, {"meal_id": 5}):
         assert _call("meal_photo", **body)[0] == 400
 
 

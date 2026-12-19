@@ -182,11 +182,12 @@ def test_webhook_routes_wb_callback_before_profile_gate(monkeypatch):
 
 def test_hooks_and_job_are_registered():
     assert wb.card_footer in hooks.providers("meal_card.footer")
-    assert wb.card_rows in hooks.providers("meal_card.extra_rows")
     assert wb.summary_section in hooks.providers("summary.sections")
     assert scheduler.get_handler(wb.JOB_KIND) is wb.run_ask
     src = open(os.path.join(ROOT, "lib", "wellbeing.py"), encoding="utf-8").read()
     assert 'hooks.register("meal_card.footer", card_footer)' in src
+    # 19.12.2026: the delay row left the meal card (settings only).
+    assert 'hooks.register("meal_card.extra_rows", card_rows)' not in src
     assert "@scheduler.handler(JOB_KIND)" in src
     from lib.summary import SECTION_PROVIDER_MODULES
     assert ("lib.wellbeing", "wellbeing") in SECTION_PROVIDER_MODULES

@@ -177,6 +177,17 @@ def run_daily_summary() -> dict:
         budget = TimeBudget()
         c: dict = {"sent_summary": 0, "sent_nudge": 0, "skipped_blocked": 0,
                    "skipped_cadence": 0, "deferred": 0, "errors": []}
+        # Meal drafts past their 10 minutes are saved before anything counts
+        # the day (the scheduler job normally did it already).
+        try:
+            from lib import meal_drafts
+            c["drafts_saved"] = meal_drafts.save_due_everywhere(conn)
+        except Exception as exc:
+            error("drafts_autosave_sweep_failed", exc=exc)
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         _send_nudges(conn, budget, c)
         _send_summaries(conn, budget, c)
         # Nightly habits notebook (lib/habits.py): after the messages, with

@@ -303,7 +303,12 @@ ANALYSIS = {
 
 @pytest.fixture
 def env(monkeypatch, v2_on):
-    """Patch every collaborator of lib.handlers.diary; return a state bag."""
+    """Patch every collaborator of lib.handlers.diary; return a state bag.
+    The flow here saves at once: quick logging (drafts: tests/test_meal_drafts.py)."""
+    from lib import meal_drafts
+    monkeypatch.setattr(meal_drafts, "active", lambda conn, uid: False)
+    monkeypatch.setattr(meal_drafts, "newest_open", lambda conn, uid: None)
+    monkeypatch.setattr(meal_drafts, "by_card", lambda conn, uid, mid: None)
     bot = _Bot()
     state = {
         "bot": bot,

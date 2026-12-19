@@ -870,5 +870,8 @@ def summary_section(user_id: int, day: str, profile: dict) -> Optional[str]:
 # ---------- registration ----------
 
 hooks.register("meal_card.footer", card_footer)
-hooks.register("meal_card.extra_rows", card_rows)
+# 19.12.2026 (owner): the delay row left the meal card, people read it as
+# being about the meal. The delay and "don't ask" live in the settings
+# screen (/profile → wellbeing, the app's settings); the card keeps the
+# footer line. ``card_rows`` stays for callers that want the row.
 hooks.register("summary.sections", summary_section)

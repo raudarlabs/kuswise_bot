@@ -1,0 +1,19 @@
+{
+  "drafts.header": "📝 <b>Draft — not saved yet</b>",
+  "drafts.autosave_note": "<i>Check it and tap «✅ Save». If nothing is tapped, it is saved automatically in {min} min.</i>",
+  "drafts.btn_save": "✅ Save",
+  "drafts.btn_discard": "❌ Don't save",
+  "drafts.btn_earlier": "🕐 It was earlier",
+  "drafts.saved_header": "✅ <b>Saved</b>",
+  "drafts.autosaved_header": "✅ <b>Saved automatically</b>",
+  "drafts.discarded": "❌ Not saved: {dish}",
+  "drafts.toast_saved": "Saved ✓",
+  "drafts.toast_discarded": "Not saving it",
+  "drafts.toast_answer": "Counted: {kcal} kcal",
+  "drafts.gone": "This draft is gone — send the meal again.",
+  "drafts.quick_off_btn": "⚡ Quick logging: off",
+  "drafts.quick_on_btn": "⚡ Quick logging: on",
+  "drafts.quick_on_toast": "Quick logging: meals are saved at once, no draft",
+  "drafts.quick_off_toast": "A draft first — saved after «✅ Save»",
+  "drafts.purpose_question": "One question so my hints fit you:\n\n<b>What do you want KusWise for?</b>"
+}

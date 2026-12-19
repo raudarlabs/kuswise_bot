@@ -1033,6 +1033,8 @@ def _dispatch_callback(conn, cb: dict) -> None:
 
     if data.startswith(diary_handlers.MEAL_PREFIX):  # stream E: meal card buttons
         diary_handlers.handle_meal_callback(conn, cb, profile)
+    elif data.startswith(diary_handlers.DRAFT_PREFIX):  # meal drafts (lib/meal_drafts.py)
+        diary_handlers.handle_draft_callback(conn, cb, profile)
     elif data.startswith("meal_type:"):
         handle_meal_type_callback(conn, cb, profile)
     elif data.startswith("mod:"):
