@@ -716,6 +716,18 @@ def _format_streak_line(streak: dict | None, locale: str = "en") -> str | None:
     return t("streak.today_line", locale, n=cur, word=word, freezes=freezes)
 
 
+def _liters(ml: int, locale: str) -> str:
+    """1250 -> "1.25" ("1,25" in Ukrainian); 2000 -> "2"."""
+    s = f"{(ml or 0) / 1000:.2f}".rstrip("0").rstrip(".")
+    return s.replace(".", ",") if locale == "uk" else s
+
+
+def water_line(ml: int, target_ml: int, locale: str) -> str:
+    from lib.i18n import t
+    return t("today.water_line", locale, cur=_liters(ml, locale), target=_liters(target_ml, locale),
+             pct=_pct(ml, target_ml))
+
+
 def format_today_progress(
     log: dict,
     daily_cal_target: int,
@@ -723,9 +735,11 @@ def format_today_progress(
     profile: dict | None = None,
     streak: dict | None = None,
     day_targets: dict | None = None,
+    water: tuple[int, int] | None = None,
 ) -> str:
     """``day_targets`` (``lib.targets.for_day``) overrides the norm and the
-    macro targets for this day — it carries the training-day bonus."""
+    macro targets for this day — it carries the training-day bonus.
+    ``water`` = (ml today, target ml): a line right under the calories."""
     from lib.i18n import t
     from lib.datehelpers import format_date_long
     from lib.config import fiber_target_g, sugar_limit_g
@@ -758,7 +772,6 @@ def format_today_progress(
     sug_target = sugar_limit_g(daily_cal_target)   # WHO 5% of cal_target / 4
     meals = log.get("meal_count", 0)
     remaining = max(0, daily_cal_target - cal)
-    name = _name_or_default(first_name)
 
     if meals == 0:
         quip = t("today.quip_empty", locale)
@@ -788,13 +801,14 @@ def format_today_progress(
     # Fiber/Sugar (the micros) → Meals/Remaining (the totals). Each
     # group separated by a blank line so the eye lands on the
     # boundaries without ASCII rules.
+    water_block = (water_line(water[0], water[1], locale) + "\n") if water else ""
+    # The name line ("👤 Test") was dropped: the card is the user's own.
     return (
         f"{t('today.header', locale, date=date_display)}\n"
         f"\n"
-        f"{t('today.user_line', locale, name=name)}\n"
         f"{streak_block}"
-        f"\n"
         f"{t('today.cal_line', locale, cur=round(cal), target=daily_cal_target, pct=_pct(cal, daily_cal_target))}\n"
+        f"{water_block}"
         f"{training_line}"
         f"\n"
         f"{t('today.protein_line', locale, cur=round(p), target=macros['protein'], pct=_pct(p, macros['protein']), g=g)}\n"

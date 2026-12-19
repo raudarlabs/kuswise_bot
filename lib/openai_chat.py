@@ -70,8 +70,10 @@ def ask_chat(
     language: str = "English",
     health_block: str = "",
     no_numbers: bool = False,
+    extra_section: str = "",
 ) -> str:
-    """Run one chat turn. System prompt is rebuilt each call so today's intake is always fresh."""
+    """Run one chat turn. System prompt is rebuilt each call so today's intake is always fresh.
+    ``extra_section``: our own fixed text (lib/cook.py), never user input."""
     fields = _remaining(profile, today_log)
 
     today_intake = _truncate(_render_today_intake(today_meals), MAX_INTAKE_CHARS)
@@ -85,7 +87,7 @@ def ask_chat(
         today_intake=today_intake,
         **fields,
     ) + (health_block and ("\n\nHEALTH PROFILE (shared with consent):\n" + health_block.strip())) \
-      + (_NO_NUMBERS_CHAT if no_numbers else "") + _PROMPT_INJECTION_GUARD
+      + extra_section + (_NO_NUMBERS_CHAT if no_numbers else "") + _PROMPT_INJECTION_GUARD
 
     messages = [{"role": "system", "content": system}]
     messages.extend(trimmed_history)
@@ -248,6 +250,7 @@ def build_memory_system_prompt(
     tone_block: str | None = None,
     can_i: bool = False,
     no_numbers: bool = False,
+    extra_section: str = "",
 ) -> str:
     """System prompt for the tool-using /ask. ``today`` / ``window_from``
     are ``date`` objects (``window_from`` None = whole history)."""
@@ -278,7 +281,7 @@ def build_memory_system_prompt(
         health_section=health_section,
         can_i_section=(_CAN_I_SECTION_NO_NUMBERS if no_numbers else _CAN_I_SECTION) if can_i else "",
         **_remaining(profile, today_log),
-    ) + (_NO_NUMBERS_CHAT if no_numbers else "") + _PROMPT_INJECTION_GUARD
+    ) + extra_section + (_NO_NUMBERS_CHAT if no_numbers else "") + _PROMPT_INJECTION_GUARD
 
 
 def ask_with_memory(

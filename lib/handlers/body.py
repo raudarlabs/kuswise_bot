@@ -224,6 +224,22 @@ def handle_water_callback(conn, cb: dict) -> None:
     # Forms: water:add:<ml>, water:undo, water:goal, water:goal:set:<ml>, water:back
     sub = parts[1] if len(parts) > 1 else ""
 
+    if sub == "today" and len(parts) == 3:
+        # "+250 ml" under /today: add, then redraw the same /today message.
+        from lib.handlers.today import WATER_CALLBACK, today_view
+        if data != WATER_CALLBACK:
+            answer_callback_query(cb_id, _t("toast.invalid_short", profile))
+            return
+        ml = int(parts[2])
+        add_water(conn, user_id, ml)
+        answer_callback_query(cb_id, _t("toast.water_added_ml", profile, ml=ml))
+        text, markup = today_view(conn, user_id, profile, (cb.get("from") or {}).get("first_name"))
+        if message_id:
+            edit_message_text(chat_id, message_id, text, reply_markup=markup)
+        else:
+            send_message(chat_id, text, reply_markup=markup)
+        return
+
     if sub == "add" and len(parts) == 3:
         try:
             ml = int(parts[2])

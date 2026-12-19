@@ -1210,7 +1210,8 @@ def act_ask(ctx: Ctx, body: dict) -> Result:
         return err(400, "bad_request")
     if memory.enabled(ctx.user_id) and memory.alarm_symptoms(question):
         return 200, {"reply": _say(ctx, "memory_h.alarm"), "notes": [], "alarm": True}
-    refused = _spend(ctx, "ask")
+    from lib import cook
+    refused = _spend(ctx, cook.quota_action(ctx.conn, ctx.user_id))
     if refused:
         return refused
     result = ask_handlers.compute_answer(ctx.conn, ctx.user_id, question, ctx.profile)
@@ -1218,6 +1219,13 @@ def act_ask(ctx: Ctx, body: dict) -> Result:
         return _failed(ctx, "ask.error")
     return 200, {"reply": result.text, "notes": [_say(ctx, k, **kw) for k, kw in result.notes],
                  "alarm": False}
+
+
+def act_cook_start(ctx: Ctx, body: dict) -> Result:
+    """The idea card: Kus asks what food is at home; the next ``ask`` is
+    read as the product list and answered with a recipe (lib/cook.py)."""
+    from lib import cook
+    return 200, {"message": {"role": "assistant", "text": cook.start(ctx.conn, ctx.user_id, ctx.profile)}}
 
 
 def act_chat_history(ctx: Ctx, body: dict) -> Result:
@@ -1817,6 +1825,7 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "settings_set": act_settings_set,
     "memory_delete": act_memory_delete,
     "memory_add": act_memory_add,
+    "cook_start": act_cook_start,
     "memory_dish_hide": act_memory_dish_hide,
     "memory_clear": act_memory_clear,
     "about_get": act_about_get,

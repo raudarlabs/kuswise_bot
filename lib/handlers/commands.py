@@ -299,72 +299,12 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         return
 
     if cmd == "/today" or cmd == "/meals":
-        # Combined view (formerly split between /meals and /today): the
-        # user gets today's meal list (with per-meal edit/delete inline
-        # buttons) followed by the rich progress card (calorie bar,
-        # macros, streak, quip). `/meals` stays as a typed alias for
-        # backwards compat and slash-menu autocomplete.
-        log = get_today_log(conn, user_id)
-        meals = get_meals_for_day(conn, user_id, log["date"])
-        if v2 and not diary_mod.shows_calorie_target(diary_mod.get_prefs(conn, user_id), profile):
-            # diary_v2, purpose not about weight: the day without a
-            # calorie target (calories are the engine, not the headline).
-            locale = i18n_mod.locale_of(profile)
-            body = format_day_plain(log, locale=locale)
-            if meals:
-                body = format_meals_list(meals, locale=locale) + "\n\n" + body
-            send_message(chat_id, body, reply_markup=meals_list_keyboard(meals, locale=locale)
-                         if meals else main_menu_keyboard(locale=locale))
-            return
-        streak_row = None
-        try:
-            streak_row = get_streak(conn, user_id)
-        except Exception as _streak_exc:  # don't block the view on streak issues
-            error("streak_fetch_failed", exc=_streak_exc, user_id=user_id)
-
-        # Training day: a higher norm and a one-tap switch for this date.
-        locale = i18n_mod.locale_of(profile)
-        day_targets, training_row = None, None
-        try:
-            from lib import targets as _targets
-            from lib.handlers import training as _training
-            day_targets = _targets.for_day(conn, user_id, profile, log["date"], cal_target)
-            training_row = _training.today_row(conn, user_id, profile, log["date"], locale)
-        except Exception as exc:
-            error("today_training_failed", exc=exc, user_id=user_id)
-        progress_card = format_today_progress(
-            log, cal_target, first_name, profile=profile, streak=streak_row,
-            day_targets=day_targets,
-        )
-        if meals:
-            # Build meal list WITHOUT the compact daily-totals header —
-            # the progress card below already covers that ground in
-            # richer detail, so omitting the args avoids a duplicate.
-            meal_list = format_meals_list(meals, locale=locale)
-            macros = macro_gram_targets_from_profile(
-                (profile or {}).get("weight_kg"),
-                (profile or {}).get("goal") or "maintain",
-                (profile or {}).get("target_weight_kg"),
-                (profile or {}).get("age"),
-            )
-            # The meals list keyboard powers per-meal edit/delete from
-            # inside this combined message, matching the old /meals UX.
-            send_message(
-                chat_id,
-                meal_list + "\n\n" + progress_card,
-                reply_markup={"inline_keyboard": list(
-                    meals_list_keyboard(meals, locale=locale).get("inline_keyboard") or [])
-                    + ([training_row] if training_row else [])},
-            )
-        else:
-            # No meals yet today — show just the progress card with the
-            # persistent reply keyboard for quick navigation elsewhere.
-            send_message(
-                chat_id,
-                progress_card,
-                reply_markup=({"inline_keyboard": [training_row]} if training_row
-                              else main_menu_keyboard(locale=locale)),
-            )
+        # Combined view (formerly split between /meals and /today): today's
+        # meals with edit/delete buttons, then the progress card with water
+        # (lib/handlers/today.py). `/meals` stays as a typed alias.
+        from lib.handlers.today import today_view
+        text, markup = today_view(conn, user_id, profile, first_name)
+        send_message(chat_id, text, reply_markup=markup)
         return
 
     if cmd == "/streak":
@@ -496,7 +436,9 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         return
 
     if cmd == "/suggest_meal":
-        _run_suggest_meal(conn, chat_id, user_id, profile, pantry="", extra_hint="")
+        # Kus asks what food is at home first (lib/cook.py), the same as the app.
+        from lib.handlers.plan import start_cook_chat
+        start_cook_chat(conn, chat_id, user_id, profile)
         return
 
     if cmd == "/ask":

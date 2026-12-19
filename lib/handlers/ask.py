@@ -218,6 +218,12 @@ class AskAnswer:
         self.tools = tools
 
 
+def _cook_section(conn, user_id: int, profile: dict) -> str:
+    """After Kus asked what food is at home (lib/cook.py)."""
+    from lib import cook
+    return cook.prompt_section(conn, user_id, no_numbers=_no_numbers(conn, profile))
+
+
 def compute_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswer | None:
     """Answer a question (quota already spent) and store both turns in the
     chat history. Shared by the chat and the app API (lib/app_api.py).
@@ -232,7 +238,8 @@ def compute_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
                           targets_mod.profile_for_day(conn, user_id, profile),
                           language=language_for_locale(i18n_mod.locale_of(profile)),
                           health_block=_health_block(conn, user_id),
-                          no_numbers=_no_numbers(conn, profile))
+                          no_numbers=_no_numbers(conn, profile),
+                          extra_section=_cook_section(conn, user_id, profile))
     except Exception:
         print("ask_chat error:", traceback.format_exc(), flush=True)
         return None
@@ -247,7 +254,8 @@ def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -
     if memory_mod.enabled(user_id):
         handle_ask_memory(conn, user_id, chat_id, question, profile)
         return
-    if not _enforce_quota(conn, chat_id, user_id, "ask"):
+    from lib import cook
+    if not _enforce_quota(conn, chat_id, user_id, cook.quota_action(conn, user_id)):
         return
     send_message(chat_id, _t("ask.thinking", profile))
     result = compute_answer(conn, user_id, question, profile)
@@ -418,6 +426,7 @@ def _memory_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
             tone_block=_tone_block(conn, user_id, profile),
             can_i=can_i,
             no_numbers=_no_numbers(conn, profile),
+            extra_section=_cook_section(conn, user_id, profile),
         )
         result = openai_chat.ask_with_memory(
             question=question, history=history, system_prompt=system, tools=tools,
@@ -463,7 +472,8 @@ def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: 
         send_message(chat_id, _t("memory_h.alarm", profile), reply_markup=menu)
         return
 
-    if not _enforce_quota(conn, chat_id, user_id, "ask"):
+    from lib import cook
+    if not _enforce_quota(conn, chat_id, user_id, cook.quota_action(conn, user_id)):
         return
     send_message(chat_id, _t("ask.thinking", profile))
 

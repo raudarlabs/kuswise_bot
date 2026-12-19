@@ -1,0 +1,4 @@
+{
+  "today.water_line": "💧 Water:    {cur} / {target} L ({pct}%)",
+  "today.water_btn": "💧 +{ml} ml"
+}

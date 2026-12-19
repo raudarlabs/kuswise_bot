@@ -237,7 +237,7 @@ def handle_ai_menu_callback(conn, cb: dict, profile: dict) -> None:
 
     if data == "ai:suggest":
         answer_callback_query(cb_id)
-        _run_suggest_meal(conn, chat_id, user_id, profile, pantry="", extra_hint="")
+        start_cook_chat(conn, chat_id, user_id, profile)
         return
 
     if data == "ai:fridge":
@@ -514,6 +514,16 @@ def suggest_text(conn, user_id: int, profile: dict, pantry: str = "",
     except Exception as e:
         print("suggest error:", e, flush=True)
         return None
+
+
+def start_cook_chat(conn, chat_id: int, user_id: int, profile: dict) -> None:
+    """The meal idea starts as a chat: Kus asks what food is at home and
+    the reply (text or voice) gets a recipe from it (lib/cook.py)."""
+    from lib import cook
+    text = cook.start(conn, user_id, profile)
+    set_awaiting_input(conn, user_id, "ask_thread")
+    send_message(chat_id, _html.escape(text, quote=False),
+                 reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
 
 
 def _run_suggest_meal(
