@@ -667,12 +667,45 @@ def _is_image(data: bytes) -> bool:
             or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
 
 
-def _flag_text(x: Any) -> str:
+def _flags(raw: Any) -> list:
+    """A meal's allergen or crohn flags: a list, or the TEXT column's JSON."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return [raw] if raw.strip() else []
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _flag_text(x: Any, kind: str, lang: str) -> str:
+    """One plain warning line for the app, the same facts the chat shows
+    (lib/formatters.py ``_format_warnings``): an allergen with what
+    contains it, or a health concern."""
+    from lib.formatters import _ALLERGEN_LABEL_TO_ID
+    from lib.i18n import t
     if isinstance(x, str):
-        return x
-    if isinstance(x, dict):
-        return str(x.get("message") or x.get("text") or x.get("name") or "")
-    return ""
+        return x.strip()
+    if not isinstance(x, dict):
+        return ""
+    ing = str(x.get("ingredient") or "").strip()
+    if kind == "allergen":
+        raw = str(x.get("allergen") or "").strip().lower()
+        if not raw:
+            return str(x.get("message") or x.get("text") or x.get("name") or "")
+        aid = _ALLERGEN_LABEL_TO_ID.get(raw, raw)
+        key = f"health.allergens.{aid}"
+        name = t(key, lang)
+        if name == key:
+            name = raw
+        text = t("app_warn.allergen", lang, name=name[:1].upper() + name[1:],
+                 ing=ing or t("meal.warnings_default_ingredient", lang))
+        if str(x.get("confidence") or "").lower() == "low":
+            text += t("app_warn.maybe", lang)
+        return text
+    concern = str(x.get("concern") or x.get("message") or x.get("text") or "").strip()
+    if not concern:
+        return ""
+    return f"{concern} ({ing})" if ing else concern
 
 
 def _meal_full(ctx: Ctx, meal: dict) -> dict:
@@ -689,8 +722,8 @@ def _meal_full(ctx: Ctx, meal: dict) -> dict:
                           "grams": _int(ing.get("estimated_grams")),
                           "kcal": _int(ing.get("estimated_calories"))})
     gi = analysis.get("glycemic_index") if isinstance(analysis.get("glycemic_index"), dict) else {}
-    warnings = [w for w in (_flag_text(x) for x in list(meal.get("allergen_warnings") or [])
-                            + list(meal.get("crohn_warnings") or [])) if w]
+    warnings = [w for w in ([_flag_text(x, "allergen", ctx.lang) for x in _flags(meal.get("allergen_warnings"))]
+                            + [_flag_text(x, "crohn", ctx.lang) for x in _flags(meal.get("crohn_warnings"))]) if w]
     out.update({
         "date": str(meal.get("date") or ""),
         "items": items,

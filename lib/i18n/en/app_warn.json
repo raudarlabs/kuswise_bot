@@ -1,0 +1,4 @@
+{
+  "app_warn.allergen": "⚠️ {name}: in {ing}",
+  "app_warn.maybe": " (possibly)"
+}
