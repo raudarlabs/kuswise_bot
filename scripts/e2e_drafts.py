@@ -177,6 +177,7 @@ def main():
     # ---- quick logging
     n = len(e.SENT)
     e.text("/profile")
+    e.press("prof:sec:talk", e._mid[0])  # quick logging lives in "reminders and chat"
     ok("/profile has the quick-log button", any("md:quick:1" in json.dumps(s["payload"]) for s in e.SENT[n:]))
     e.press("md:quick:1", 1)
     ok("quick logging on", meal_drafts.quick_log(conn, uid))

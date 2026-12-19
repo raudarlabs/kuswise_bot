@@ -1,0 +1,18 @@
+{
+  "profile_menu.sec_body": "⚖️ Body, goal and health",
+  "profile_menu.sec_talk": "💬 Reminders and chat",
+  "profile_menu.sec_plus": "⭐ Premium and friends",
+  "profile_menu.sec_acct": "🔐 Account and data",
+  "profile_menu.back": "← Back",
+  "profile_menu.pick": "Choose what to change:",
+  "profile_menu.health": "❤️ Health and allergens",
+  "profile_menu.premium": "⭐ KusWise Premium",
+  "profile_menu.invite": "🤝 Invite a friend",
+  "profile_menu.privacy": "🔐 Privacy and consent",
+  "profile_menu.export": "📦 Download my data",
+  "profile_menu.delete": "🗑 Delete my data",
+  "profile_menu.restart_ask": "Start over? Kus will ask your sex, age, height, weight and goal again. Your meals stay.",
+  "profile_menu.restart_yes": "✏️ Yes, start over",
+  "profile_menu.restart_no": "No, keep it",
+  "profile_menu.restart_kept": "OK, nothing changed."
+}

@@ -1,0 +1,18 @@
+{
+  "profile_menu.sec_body": "⚖️ Тіло, мета і здоровʼя",
+  "profile_menu.sec_talk": "💬 Нагадування і спілкування",
+  "profile_menu.sec_plus": "⭐ Premium і друзі",
+  "profile_menu.sec_acct": "🔐 Акаунт і дані",
+  "profile_menu.back": "← Назад",
+  "profile_menu.pick": "Обери, що змінити:",
+  "profile_menu.health": "❤️ Здоровʼя і алергени",
+  "profile_menu.premium": "⭐ KusWise Premium",
+  "profile_menu.invite": "🤝 Запросити друга",
+  "profile_menu.privacy": "🔐 Приватність і згода",
+  "profile_menu.export": "📦 Вивантажити мої дані",
+  "profile_menu.delete": "🗑 Видалити мої дані",
+  "profile_menu.restart_ask": "Почати знайомство спочатку? Кусь заново спитає стать, вік, зріст, вагу і мету. Записи їжі залишаться.",
+  "profile_menu.restart_yes": "✏️ Так, спочатку",
+  "profile_menu.restart_no": "Ні, залишити як є",
+  "profile_menu.restart_kept": "Добре, все залишилось як було."
+}

@@ -168,8 +168,8 @@ def test_no_numbers_mode_reaches_legacy_summary(monkeypatch):
 def test_profile_has_wellbeing_button_and_midnight_runs_growth_jobs():
     import inspect
     import api.cron_midnight_reset as mr
-    from lib.handlers import commands
-    assert "profile_button" in inspect.getsource(commands)
+    from lib.handlers import profile_menu
+    assert "profile_button" in inspect.getsource(profile_menu.section_keyboard)
     src = inspect.getsource(mr.run_midnight_reset)
     assert "_referrals_sweep" in src and "_refresh_emoji_statuses" in src
 

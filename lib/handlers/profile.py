@@ -574,6 +574,11 @@ def handle_profile_edit_callback(conn, cb: dict, profile: dict) -> None:
     message = cb.get("message", {})
     chat_id = message.get("chat", {}).get("id", user_id)
 
+    # The four sections of /profile (prof:sec:*, prof:go:*, prof:restart).
+    from lib.handlers import profile_menu
+    if profile_menu.handle(conn, cb, profile):
+        return
+
     # prof:weight → prompt for new weight, FSM picks it up via awaiting_input_type.
     if data == "prof:weight":
         answer_callback_query(cb_id, _t("toast.waiting_weight", profile))

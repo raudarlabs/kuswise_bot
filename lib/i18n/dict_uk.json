@@ -284,7 +284,7 @@
   "profile.daily_norm":       "🔥 Денна норма: <b>{cal} {kcal_unit}</b>",
   "profile.daily_norm_with_rec": "🔥 Денна норма: <b>{cal} {kcal_unit}</b> (рекомендовано: {rec})",
   "profile.macro_targets":    "🥩 Білки: <b>{p}{g}</b> | 🍚 Вуглеводи: <b>{c}{g}</b> | 🧈 Жири: <b>{f}{g}</b>",
-  "profile.edit_hint":        "Щоб оновити — натисни ✏️ нижче.",
+  "profile.edit_hint":        "Щоб змінити — обери розділ нижче.",
   "profile.docs":             "📖 Офіційна документація: <a href=\"https://raudar.gitbook.io/djinni\">raudar.gitbook.io/djinni</a>",
 
   "menu.dish_row":            "<b>{name}</b> — {kcal} {kcal_unit} · {p_short}{p} {f_short}{f} {c_short}{c}{portion_part}",

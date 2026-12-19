@@ -284,46 +284,16 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         return
 
     if cmd == "/profile":
-        kb = profile_edit_keyboard(locale=i18n_mod.locale_of(profile))
-        if v2:
-            # diary_v2: "why I use KusWise" can be changed later (N1).
-            kb = {"inline_keyboard": [
-                [{"text": _t("diary_e.btn_change_purpose", profile),
-                  "callback_data": f"{diary_handlers.ONB_PREFIX}repurpose"}],
-            ] + list(kb.get("inline_keyboard") or [])}
-        # Meal drafts: quick logging on / off (lib/meal_drafts.py).
-        if v2:
-            try:
-                kb = {"inline_keyboard": list(kb.get("inline_keyboard") or [])
-                      + [[diary_handlers.quick_log_button(conn, user_id, i18n_mod.locale_of(profile))]]}
-            except Exception as exc:
-                error("profile_quick_log_button_failed", exc=exc, user_id=user_id)
-        # stream F: wellbeing question and assistant tone settings.
-        try:
-            from lib import wellbeing as _wb
-            if _wb.is_enabled(user_id):
-                from lib.handlers.wellbeing import profile_button
-                kb = {"inline_keyboard": list(kb.get("inline_keyboard") or []) + [[profile_button(profile)]]}
-        except Exception as exc:
-            error("profile_wellbeing_button_failed", exc=exc, user_id=user_id)
-        # Training days: shown in the card, changed with one button.
+        # Four sections, the same as the app's Profile screen
+        # (lib/handlers/profile_menu.py); each opens in place.
+        from lib.handlers import profile_menu
+        kb = profile_menu.home_keyboard(user_id, i18n_mod.locale_of(profile))
         training_days = None
         try:
             from lib import targets as _targets
-            from lib.handlers import training as _training
             training_days = _targets.get_days(conn, user_id)
-            kb = {"inline_keyboard": list(kb.get("inline_keyboard") or [])
-                  + [[_training.profile_button(i18n_mod.locale_of(profile))]]}
         except Exception as exc:
             error("profile_training_failed", exc=exc, user_id=user_id)
-        try:
-            from lib import routine as _rt
-            if _rt.enabled(user_id):
-                from lib.handlers import routine as _routine
-                kb = {"inline_keyboard": list(kb.get("inline_keyboard") or [])
-                      + [[_routine.profile_button(i18n_mod.locale_of(profile))]]}
-        except Exception as exc:
-            error("profile_routine_button_failed", exc=exc, user_id=user_id)
         send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile),
                                              training_days=training_days), reply_markup=kb)
         return

@@ -1766,7 +1766,7 @@ def test_format_profile_drops_separator_rules_and_docs_link():
     assert "36" in out
     assert "male" in out.lower()
     assert "2400" in out
-    assert "tap" in out.lower()  # edit_hint mentions "tap ✏️ below"
+    assert "pick a section below" in out.lower()  # edit_hint points at the section buttons
 
 
 def test_format_meals_list_without_header_args_suppresses_daily_totals():
