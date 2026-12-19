@@ -35,19 +35,38 @@ def ensure_menu(uid, lang):
     """Check the Telegram result, including the actual URL after updating."""
     params = {} if uid is None else {"chat_id": uid}
     url = tg._dashboard_url(lang, uid)
+    def failure(step, response):
+        if uid is not None:
+            return "failed"
+        return {"step": step, "code": response.get("error_code"), "error": response.get("description", "")[:100]}
+
     def current():
-        result = tg._call("getChatMenuButton", json=params, timeout=2)
-        if not result.get("ok"):
-            return None
+        return tg._call("getChatMenuButton", json=params, timeout=5 if uid is None else 2)
+
+    def address(result):
         return result.get("result", {}).get("web_app", {}).get("url", "")
-    previous = current()
-    if previous is None:
-        return "failed"
-    if previous == url:
+
+    before = current()
+    if not before.get("ok"):
+        return failure("get", before)
+    if address(before) == url:
         return "current"
-    if not tg.set_chat_menu_button(uid, lang, timeout=2).get("ok"):
-        return "failed"
-    return "updated" if current() == url else "failed"
+    result = tg.set_chat_menu_button(uid, lang, timeout=5 if uid is None else 2)
+    if not result.get("ok"):
+        return failure("set", result)
+    after = current()
+    if uid is None and address(after) != url:
+        time.sleep(1)
+        after = current()
+    if not after.get("ok"):
+        return failure("verify", after)
+    if address(after) == url:
+        return "updated"
+    if uid is None:
+        actual = urlsplit(address(after))
+        return {"step": "verify", "type": after.get("result", {}).get("type"),
+                "host": actual.hostname, "path": actual.path}
+    return "failed"
 
 
 def refresh(bot, offset):

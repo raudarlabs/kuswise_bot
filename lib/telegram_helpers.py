@@ -76,6 +76,10 @@ def _dashboard_url(locale: str = "en", user_id: int | None = None) -> str:
     the same app as on iPhone; otherwise the old dashboard page."""
     from lib import flags
     if flags.is_enabled("app_ui", user_id):
+        # The default button is shared across languages and releases. The
+        # shell always revalidates, and its chunks are content-addressed.
+        if user_id is None:
+            return "https://" + (_resolve_host() or "invalid.invalid") + "/app/"
         return _build_miniapp_url("/app/", locale=locale)
     return _build_miniapp_url("/api/dashboard", locale=locale)
 

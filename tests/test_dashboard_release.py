@@ -25,8 +25,8 @@ def test_global_and_personal_menu_use_same_app(monkeypatch):
     monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "kuswise-bot.vercel.app")
     monkeypatch.setenv("FEATURES", "growth=on")
     assert flags.mode("ui_sync") == "on"
-    assert tg._dashboard_url("uk").startswith("https://kuswise-bot.vercel.app/app/?")
-    assert tg._dashboard_url("uk") == tg._dashboard_url("uk", 123)
+    assert tg._dashboard_url("uk") == "https://kuswise-bot.vercel.app/app/"
+    assert tg._dashboard_url("uk", 123).split("?")[0] == tg._dashboard_url("uk")
     monkeypatch.setenv("FEATURES", "app_ui=off")
     assert "/api/dashboard?" in tg._dashboard_url("uk")
 
