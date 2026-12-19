@@ -722,8 +722,10 @@ def suggest_hint(conn, user_id: int, profile: dict | None, now: datetime | None 
     """Directive for "what to eat?" under a reminder: which meal it is and
     what the user said they usually eat (short: the prompt keeps 200 chars)."""
     from lib import memory
-    hhmm = (now or _now()).astimezone(_tz(profile)).strftime("%H:%M")
-    kind = type_for_time(hhmm)
+    local = (now or _now()).astimezone(_tz(profile))
+    hhmm = local.strftime("%H:%M")
+    # At night it is a light snack, not "breakfast" (owner report 2026-12-19).
+    kind = "snack" if is_night(local) else type_for_time(hhmm)
     facts: list[str] = []
     try:
         prefs = get(conn, user_id)

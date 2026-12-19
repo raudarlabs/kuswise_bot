@@ -1054,3 +1054,40 @@ def test_meal_analysis_asks_for_json_mode(monkeypatch):
     openai_vision.analyze_photo(b"jpeg")
     assert seen == [openai_vision.MEAL_RESPONSE_FORMAT] * 2
     assert openai_vision.MEAL_RESPONSE_FORMAT == {"type": "json_object"}
+
+
+def test_recipe_idea_is_one_meal_not_the_whole_day(monkeypatch):
+    # Owner report 2026-12-19: at 02:00 with nothing logged the idea packed the
+    # whole day's protein into one dish (150 g ham, 120 g bread).
+    from datetime import datetime, timezone
+    from lib import openai_nutrition as on
+
+    b = on.meal_budget(2950, 2950, 210, "snack")
+    assert b["kcal"] <= 450 and b["protein"] <= on.SNACK_PROTEIN_MAX
+    b = on.meal_budget(2950, 2950, 210, "breakfast")
+    assert b["kcal"] <= 2950 * 0.30 and b["protein"] <= on.MEAL_PROTEIN_MAX
+    b = on.meal_budget(2950, 400, 30, "dinner")
+    assert b["kcal"] == 400 and b["protein"] == 30
+    b = on.meal_budget(2000, -300, -10, "lunch")
+    assert b["kcal"] >= on.MEAL_KCAL_MIN and b["protein"] >= 5
+
+    seen = {}
+    monkeypatch.setattr(on, "chat_completion", lambda **kw: seen.setdefault("p", kw["messages"][0]["content"]) or "ok")
+    night = datetime(2026, 12, 19, 0, 5, tzinfo=timezone.utc)  # 02:05 in Kyiv
+    on.suggest_meal({"calories": 0}, [], {"daily_calorie_target": 2950, "tz": "Europe/Kyiv"},
+                    language="Ukrainian", now=night)
+    p = seen["p"]
+    assert "LOCAL TIME: 02:05" in p and "light snack" in p
+    assert "do NOT try to close the whole day" in p and "household measure" in p
+    assert "{" not in p.split("--- ")[0].replace("{language}", "")
+
+
+def test_routine_slot_wins_over_the_clock(monkeypatch):
+    from datetime import datetime, timezone
+    from lib import openai_nutrition as on
+    seen = {}
+    monkeypatch.setattr(on, "chat_completion", lambda **kw: seen.setdefault("p", kw["messages"][0]["content"]) or "ok")
+    noon = datetime(2026, 12, 19, 10, 30, tzinfo=timezone.utc)  # 12:30 Kyiv
+    on.suggest_meal({"calories": 0}, [], {"daily_calorie_target": 2000, "tz": "Europe/Kyiv"},
+                    extra_hint="Suggest a snack. About the user: x", now=noon)
+    assert "This meal is: snack" in seen["p"]

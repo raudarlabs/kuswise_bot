@@ -498,10 +498,20 @@ REMAINING for the day:
 - Carbs: {remaining_carbs}g
 - Fat: {remaining_fat}g
 
-Suggest ONE meal that fills the gap. Priorities in order:
-1. Close the PROTEIN gap
-2. Stay within remaining calories
+LOCAL TIME: {local_time}. This meal is: {meal_slot}.
+BUDGET FOR THIS ONE MEAL (the rest of the day belongs to the other meals):
+about {meal_kcal} kcal (never above {meal_kcal_max} kcal), about {meal_protein}g protein.
+
+Suggest ONE {meal_slot} for ONE person. Priorities in order:
+1. Stay within this meal's budget - do NOT try to close the whole day in one dish
+2. Protein close to this meal's protein figure
 3. Simple, quick-to-cook ingredients
+
+PORTIONS: realistic single servings, never a whole pack or half a loaf.
+Typical: bread 1-2 slices (30-80 g), ham / cured meat 30-60 g, cheese 30-50 g,
+meat or fish 120-180 g, eggs 2-3, cooked grains or pasta 150-200 g,
+oil 1 tbsp (10 g), vegetables 150-250 g. Give every ingredient in grams
+AND a household measure (slices, pieces, tablespoons, a handful).
 
 Format your response **entirely in {language}** — INCLUDING every section
 header. Do NOT keep the English label words below; translate them all.
@@ -513,7 +523,7 @@ the labels in front of each `:` MUST be rendered in {language}:
 📝 <"Why it fits" in {language}>: <1-2 sentences in {language}>
 
 🥘 <"Ingredients" in {language}>:
-- <ingredient in {language}> (<grams>)
+- <ingredient in {language}> — <grams> <gram unit in {language}> (<household measure in {language}, e.g. 2 slices>)
 - ...
 
 👨‍🍳 <"Steps" in {language}>:

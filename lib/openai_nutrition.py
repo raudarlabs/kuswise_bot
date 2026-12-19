@@ -1,5 +1,6 @@
 """OpenAI calls for end-of-day summaries and meal suggestions."""
 import json
+import re
 
 from lib.config import (
     OPENAI_MODEL_TEXT,
@@ -73,6 +74,48 @@ def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, langu
     ).strip()
 
 
+# One recipe idea is one meal, not the rest of the day (owner report 2026-12-19:
+# at 02:00 with nothing logged, the idea packed the whole day's protein into
+# 150 g ham + 120 g bread). The budget is computed here, not left to the model.
+_MEAL_SLOTS = {
+    # slot: (main meals still ahead today including this one, cap as a share of the day)
+    "breakfast": (3, 0.30),
+    "lunch": (2, 0.35),
+    "dinner": (1, 0.35),
+    "snack": (1, 0.15),
+}
+MEAL_PROTEIN_MAX = 40
+SNACK_PROTEIN_MAX = 15
+MEAL_KCAL_MIN = 150
+
+
+def meal_slot_for_hour(hour: int) -> str:
+    """breakfast 05-11, lunch 11-16, dinner 16-22, a light snack at night."""
+    if 5 <= hour < 11:
+        return "breakfast"
+    if 11 <= hour < 16:
+        return "lunch"
+    if 16 <= hour < 22:
+        return "dinner"
+    return "snack"
+
+
+def meal_budget(cal_target: float, remaining_cal: float, remaining_protein: float,
+                slot: str) -> dict:
+    """Calories and protein for ONE meal: what is left of the day shared over
+    the meals still ahead, capped at a fair share of the daily norm."""
+    meals_left, share = _MEAL_SLOTS.get(slot, _MEAL_SLOTS["snack"])
+    cap = max(MEAL_KCAL_MIN, cal_target * share)
+    kcal = min(max(0.0, remaining_cal) / meals_left, cap)
+    kcal = max(MEAL_KCAL_MIN, kcal)
+    p_cap = SNACK_PROTEIN_MAX if slot == "snack" else MEAL_PROTEIN_MAX
+    protein = min(max(0.0, remaining_protein) / meals_left, p_cap)
+    protein = max(5.0, protein)
+    kcal_max = max(kcal, min(cap, kcal * 1.15))
+    return {"kcal": round(kcal / 10) * 10, "kcal_max": round(kcal_max / 10) * 10,
+            "protein": round(protein)}
+
+
 def suggest_meal(
     today_log: dict,
     today_meals: list[dict],
@@ -82,6 +125,7 @@ def suggest_meal(
     extra_hint: str = "",
     health_addendum: str = "",
     language: str = "English",
+    now=None,
 ) -> str:
     """Generate a single recipe recommendation.
 
@@ -114,7 +158,28 @@ def suggest_meal(
         )
     today_intake = "\n".join(intake_lines) if intake_lines else "(nothing logged yet)"
 
+    from datetime import datetime, timezone
+    from lib.datehelpers import user_tz
+    try:
+        local = (now or datetime.now(timezone.utc)).astimezone(user_tz(profile))
+    except Exception:
+        local = now or datetime.now(timezone.utc)
+    slot = meal_slot_for_hour(local.hour)
+    # The routine knows the user's own meal times better than the clock
+    # (lib.routine.suggest_hint starts with "Suggest a <slot>.").
+    m = re.match(r"Suggest an? (breakfast|lunch|dinner|snack)\.", extra_hint.strip())
+    if m:
+        slot = m.group(1)
+    budget = meal_budget(cal_target, remaining_cal, remaining_p, slot)
+    night = local.hour >= 22 or local.hour < 5
+    slot_text = "light snack (it is night)" if slot == "snack" and night else slot
+
     prompt = RECIPE_PROMPT_TEMPLATE.format(
+        local_time=local.strftime("%H:%M"),
+        meal_slot=slot_text,
+        meal_kcal=budget["kcal"],
+        meal_kcal_max=budget["kcal_max"],
+        meal_protein=budget["protein"],
         language=language,
         profile_line=profile_summary_line(profile),
         cal_target=cal_target,
