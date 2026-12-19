@@ -1118,3 +1118,14 @@ def test_recipe_respects_no_numbers_and_wraps_the_users_words(monkeypatch):
     p = seen["p"]
     assert "never grams" in p and "macros line" in p
     assert "USER REQUEST" in p and "<user_request" in p
+
+
+def test_menu_dishes_keep_the_users_allergen_flags():
+    from lib import health, openai_vision
+    out = openai_vision.normalize_menu_dishes([
+        {"name": "Pad Thai", "calories": 900, "allergen_flags": [
+            {"allergen": "peanut", "confidence": "HIGH"}, "junk", {"allergen": 5}]},
+        {"name": "Salad", "calories": 400}])
+    assert out[0]["allergen_flags"] == [{"allergen": "peanut", "confidence": "high"}]
+    assert "allergen_flags" not in out[1]
+    assert "id=peanut" in health.menu_allergen_rule(["peanut"]) and health.menu_allergen_rule([]) == ""

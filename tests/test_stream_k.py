@@ -930,7 +930,7 @@ def test_menu_photo_through_router_reaches_real_menu_handler(monkeypatch, flag_o
     monkeypatch.setattr(menu_mod, "_enforce_quota", lambda c, ch, u, a: quota.append(a) or True)
     monkeypatch.setattr(menu_mod, "get_file_bytes", lambda fid: b"full")
     monkeypatch.setattr(menu_mod, "set_awaiting_input", lambda c, u, s: None)
-    monkeypatch.setattr(menu_mod, "analyze_menu", lambda imgs, language: (
+    monkeypatch.setattr(menu_mod, "analyze_menu", lambda imgs, language, allergens=None: (
         [{"name": "Борщ", "calories": 320, "protein_g": 12, "carbs_g": 30, "fat_g": 15,
           "confidence": 0.8}], "{}"))
     monkeypatch.setattr(menu_mod, "save_menu_ocr_result", lambda c, u, d: None)

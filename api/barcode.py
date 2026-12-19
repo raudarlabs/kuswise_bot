@@ -81,13 +81,8 @@ def _meal_type_by_local_hour(profile: dict | None) -> str:
         hr = now_user(profile).hour
     except Exception:
         hr = datetime.now(LOCAL_TZ).hour
-    if 5 <= hr < 11:
-        return "breakfast"
-    if 11 <= hr < 16:
-        return "lunch"
-    if 16 <= hr < 21:
-        return "dinner"
-    return "snack"
+    from lib.diary import meal_type_for_hour  # the one clock for meal types
+    return meal_type_for_hour(hr)
 
 
 def _portion_keyboard(serving_size_g: int | None, locale: str = "en") -> dict:

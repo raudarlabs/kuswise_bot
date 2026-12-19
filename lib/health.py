@@ -294,3 +294,32 @@ def prompt_addendum(conn, user_id: int) -> str:
         except Exception:
             pass
         return ""
+
+
+def prompt_allergens(conn, user_id: int) -> list[str]:
+    """The user's canonical allergen ids, under the same consent policy as
+    ``prompt_addendum`` (for prompts that flag allergens per dish)."""
+    try:
+        from lib import privacy
+        from lib.database import get_health_profile
+        if privacy.is_enabled(user_id) and not privacy.has_health_consent(conn, user_id):
+            return []
+        h = get_health_profile(conn, user_id) or {}
+        return [a for a in (h.get("allergens") or []) if a in ALLERGENS]
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return []
+
+
+def menu_allergen_rule(allergens: list[str]) -> str:
+    """Extra menu-OCR rule: flag the user's allergens per dish."""
+    if not allergens:
+        return ""
+    labeled = ", ".join(f"{_canon_allergen_to_english(a)} (id={a})" for a in allergens)
+    return ("\n\nUSER ALLERGIES: " + labeled + ". For EVERY dish add "
+            '"allergen_flags": [{"allergen": "<id>", "confidence": "high|medium|low"}] '
+            "listing those of these allergens the dish likely contains (typical recipe, "
+            "sauces and garnish included); [] when none.")

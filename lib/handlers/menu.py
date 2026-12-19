@@ -205,6 +205,12 @@ from lib.handlers.common import (  # noqa: F401
 from lib.quotas import photo_too_large  # noqa: E402  stream C
 
 
+def _dish_allergen_flags(dish: dict) -> list[dict]:
+    """The menu dish's allergen flags (only the user's allergens are asked
+    for, see lib.health.menu_allergen_rule). Before 2026-12-19 always []."""
+    return [f for f in (dish.get("allergen_flags") or []) if isinstance(f, dict) and f.get("allergen")]
+
+
 def handle_menu_photo(conn, message: dict, profile: dict) -> None:
     """F-9: user is in /menu mode and sent a photo — run menu OCR.
 
@@ -251,7 +257,9 @@ def handle_menu_photo(conn, message: dict, profile: dict) -> None:
         return
 
     try:
-        dishes, _raw = analyze_menu([image_bytes], language=language_for_locale(i18n_mod.locale_of(profile)))
+        from lib.health import prompt_allergens
+        dishes, _raw = analyze_menu([image_bytes], language=language_for_locale(i18n_mod.locale_of(profile)),
+                                    allergens=prompt_allergens(conn, user_id))
     except Exception as e:
         error("menu_analyze_failed", exc=e, user_id=user_id)
         send_message(chat_id, _t("menu.ocr_failed", profile))
@@ -333,7 +341,7 @@ def handle_menu_callback(conn, cb: dict, profile: dict) -> None:
         "estimated_portion": portion_note or i18n_mod.t("menu.restaurant_portion", locale=locale_for_menu),
         "portion_reasoning": i18n_mod.t("menu.ocr_source", locale=locale_for_menu, pct=int(round(chosen.get('confidence', 0) * 100))),
         "ingredients":       [],
-        "allergen_flags":    [],
+        "allergen_flags":    _dish_allergen_flags(chosen),
         "crohn_flags":       [],
         "nutrition": {
             "calories":  float(chosen.get("calories")  or 0),

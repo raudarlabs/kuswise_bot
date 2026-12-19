@@ -138,14 +138,14 @@ def run_weekly_checkin() -> dict:
                 # F-12: piggyback the weekly recap PNG. Best-effort —
                 # the weight prompt already went out.
                 try:
-                    if _send_weekly_recap_for(conn, user_id, end_date=u.get("local_date")):
+                    if _send_weekly_recap_for(conn, user_id, end_date=_week_end(u.get("local_date"))):
                         c["recaps_sent"] += 1
                 except Exception as recap_exc:
                     error("weekly_recap_failed", exc=recap_exc, user_id=user_id)
                 # stream I: weekly review text + next week's goal (N10);
                 # no-op while the `insights` flag is off for the user.
                 try:
-                    if recap_mod.send_weekly_review(conn, user_id, end_date=u.get("local_date")):
+                    if recap_mod.send_weekly_review(conn, user_id, end_date=_week_end(u.get("local_date"))):
                         c["reviews_sent"] = c.get("reviews_sent", 0) + 1
                 except Exception as review_exc:
                     error("weekly_review_failed", exc=review_exc, user_id=user_id)
@@ -178,14 +178,29 @@ def run_weekly_checkin() -> dict:
     return result
 
 
+def _week_end(local_today) -> _date | None:
+    """The last FULL day: yesterday. Today has only just started when the
+    Monday cron fires, and an unfinished day dragged the week's average and
+    score down (audit 2026-12-19)."""
+    if not local_today:
+        return None
+    if isinstance(local_today, str):
+        local_today = _date.fromisoformat(local_today[:10])
+    return local_today - timedelta(days=1)
+
+
 def _send_weekly_recap_for(conn, user_id: int, end_date: _date | None = None) -> bool:
     """Build + send a recap PNG to ``user_id``. Returns True on success.
 
-    ``end_date`` is the user's local today (from the cohort row); the card
-    covers that day and the 6 before it. Skips users with no logged meals
+    ``end_date`` is the user's last full day (yesterday, see _week_end); the
+    card covers that day and the 6 before it. Skips users with no logged meals
     in that range. Same helpers as the on-demand /recap path.
     """
     profile = get_profile(conn, user_id) or {}
+    # The card is all numbers (kcal, kg, macro %): not for the no-numbers mode.
+    from lib.summary import hide_numbers
+    if hide_numbers(conn, profile):
+        return False
     end_date_obj = end_date or now_user(profile).date()
     start_date_obj = end_date_obj - timedelta(days=6)
 

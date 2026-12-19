@@ -333,7 +333,13 @@ def analyze_text(
 
 # ---------- F-9: menu OCR ----------
 
-def analyze_menu(image_bytes_list: list[bytes], language: str = "English") -> tuple[list[dict], str]:
+def _menu_allergen_rule(allergens: list[str]) -> str:
+    from lib.health import menu_allergen_rule
+    return menu_allergen_rule(allergens)
+
+
+def analyze_menu(image_bytes_list: list[bytes], language: str = "English",
+                 allergens: list[str] | None = None) -> tuple[list[dict], str]:
     """Extract dishes + nutrition estimates from one or more menu photos.
 
     ``image_bytes_list`` is 1-3 JPEG buffers (multi-page menus).
@@ -357,7 +363,8 @@ def analyze_menu(image_bytes_list: list[bytes], language: str = "English") -> tu
         })
 
     messages = [
-        {"role": "system", "content": analyze_menu_prompt(language=language)},
+        {"role": "system", "content": analyze_menu_prompt(language=language)
+         + _menu_allergen_rule(allergens or [])},
         {"role": "user",   "content": user_content},
     ]
 
@@ -427,6 +434,14 @@ def normalize_menu_dishes(raw: list) -> list[dict]:
             }
         except (TypeError, ValueError):
             continue
+        flags = []
+        for f in (item.get("allergen_flags") or [])[:10] if isinstance(item.get("allergen_flags"), list) else []:
+            if isinstance(f, dict) and isinstance(f.get("allergen"), str):
+                conf = str(f.get("confidence") or "medium").lower()
+                flags.append({"allergen": f["allergen"].strip().lower()[:30],
+                              "confidence": conf if conf in ("high", "medium", "low") else "medium"})
+        if flags:
+            entry["allergen_flags"] = flags
         out.append(entry)
     out.sort(key=lambda d: d["confidence"], reverse=True)
     return out

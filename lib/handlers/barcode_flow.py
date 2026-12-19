@@ -205,6 +205,11 @@ from lib.handlers.common import (  # noqa: F401
 
 
 
+# One packaged product at a time: 2 kg covers a 1.5 l bottle; 5 kg of chocolate
+# was accepted before (up to ~47 000 kcal, audit 2026-12-19).
+BARCODE_GRAMS_MAX = 2000
+
+
 def _save_barcode_meal(
     conn,
     chat_id: int,
@@ -328,7 +333,7 @@ def handle_barcode_callback(conn, cb: dict, profile: dict) -> None:
         except (ValueError, IndexError):
             answer_callback_query(cb_id, _t("toast.invalid_amount", profile))
             return
-        if not (1 <= grams <= 5000):
+        if not (1 <= grams <= BARCODE_GRAMS_MAX):
             answer_callback_query(cb_id, _t("toast.invalid_amount", profile))
             return
         pending = get_pending_analysis(conn, user_id)
@@ -458,7 +463,7 @@ def handle_barcode_grams_input(
         return
 
     grams = _parse_float(cleaned)
-    if grams is None or not (1 <= grams <= 5000):
+    if grams is None or not (1 <= grams <= BARCODE_GRAMS_MAX):
         send_message(chat_id, _t("barcode.grams_invalid", profile))
         return
 

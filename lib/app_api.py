@@ -721,6 +721,11 @@ def act_meal_edit(ctx: Ctx, body: dict) -> Result:
         new = _scaled(previous, grams)
         if new is None:
             return err(400, "bad_request")
+        # Same bounds as a model answer (5000 kcal, 500 g of a macro per meal).
+        from lib.security import validate_analysis
+        new = validate_analysis(new)
+        if new is None:
+            return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
         try:
             from lib import personalization
             personalization.record_correction(ctx.conn, ctx.user_id, source="manual",

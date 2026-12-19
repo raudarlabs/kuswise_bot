@@ -44,8 +44,10 @@ _NO_NUMBERS_RULE = (
 
 def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, language: str = "English",
                            no_numbers: bool = False) -> str:
-    cal_target = profile.get("daily_calorie_target") or 2000
-    macros = macro_gram_targets(cal_target)
+    from lib import targets
+    tg = targets.macros_for(profile)
+    cal_target = tg["calories"]
+    macros = tg
     safe_meals = [_shrink_meal(m) for m in (meals or [])]
     prompt = SUMMARY_PROMPT_TEMPLATE.format(
         language=language,
@@ -55,7 +57,8 @@ def generate_daily_summary(meals: list[dict], totals: dict, profile: dict, langu
         c_target=macros["carbs"],
         f_target=macros["fat"],
         goal_context=goal_context(profile.get("goal", "maintain")),
-        meals_json=json.dumps(safe_meals, indent=2, default=str),
+        meals_json=untrusted_block(json.dumps(safe_meals, indent=2, default=str, ensure_ascii=False),
+                                   "meals", max_chars=6000),
         total_cal=round(totals.get("calories", 0)),
         protein=round(totals.get("protein", 0)),
         carbs=round(totals.get("carbs", 0)),

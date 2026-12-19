@@ -245,8 +245,11 @@ def eating_occasions(meals: list[dict]) -> int:
 
 def protein_target(profile: dict | None, weight_goal: bool) -> int:
     p = profile or {}
-    if weight_goal and p.get("daily_calorie_target"):
-        return int(macro_gram_targets(p["daily_calorie_target"])["protein"])
+    # The same protein the card and the app show (audit 2026-12-19: the
+    # score used a 30/40/30 split and told users to add protein they had).
+    if p.get("daily_calorie_target") or (p.get("weight_kg") and p.get("goal")):
+        from lib import targets
+        return int(targets.macros_for(p)["protein"])
     try:
         kg = float(p.get("weight_kg") or 0)
     except (TypeError, ValueError):

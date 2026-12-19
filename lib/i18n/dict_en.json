@@ -110,7 +110,8 @@
   "barcode.not_found": "🤷 Didn't find barcode <code>{ean}</code> in the database.\n\nTry typing the product (e.g. «plain yogurt 150g»), or just photograph it — I'll analyze visually.",
   "barcode.lookup_failed": "❌ Couldn't reach the product database. Try again or type the product manually.",
   "barcode.grams_prompt": "✏️ <b>How many grams?</b>\nWrite a number (e.g. <code>180</code>):",
-  "barcode.grams_invalid": "Amount should be a number between 1 and 5000 g. Try again 🙂",
+  "barcode.grams_invalid": "Amount should be a number between 1 and 2000 g. Try again 🙂",
+  "meal_edit.too_much": "That's too much for one meal. Check the grams — maybe an extra zero?",
   "barcode.pending_expired": "Scanned item is no longer active. Scan again via 🔢 Scanner.",
   "barcode.manual_prompt": "✏️ <b>Type the barcode digits</b>\nDigits below the barcode, no spaces — e.g. <code>5449000000996</code>. 8-13 digits. /cancel to abort.",
   "barcode.manual_invalid": "Barcode should be 8-13 digits, no letters. Try again 🙂",
@@ -492,6 +493,7 @@
   "recap.weight_kg":            "{sign}{val} kg",
   "recap.share_caption":        "🔥 <b>My week with KusWise</b>\nStreak: {streak} · Avg: {avg} kcal/day · Logged days: {days}/7\n\n<i>Share it — tap the image → 📤 Share.</i>",
   "recap.weekly_caption":       "🔥 <b>Your week with KusWise</b>\nStreak: {streak} · Avg: {avg} kcal/day · Logged days: {days}/7",
+  "recap.no_numbers":           "The weekly recap is a card full of numbers, and you chose the no-numbers mode, so I'm not sending it 🙂 You can ask how your week went in /ask.",
 
   "scan.title":                "KusWise — Scanner",
   "scan.header":               "📷 Barcode scanner",

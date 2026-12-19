@@ -426,6 +426,11 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
 
     # F-12: shareable PNG recap card on demand.
     if cmd == "/recap":
+        from lib.summary import hide_numbers
+        if hide_numbers(conn, profile):
+            send_message(chat_id, _t("recap.no_numbers", profile),
+                         reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+            return
         try:
             png, caption = recap_mod.build_user_recap(conn, user_id, profile, first_name)
         except Exception as e:
