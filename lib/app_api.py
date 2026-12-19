@@ -1404,3 +1404,10 @@ def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
         except Exception:
             pass
         return err(500, "internal")
+
+
+# Barcode, restaurant menu, report links, patterns and invites live in
+# lib/app_api_more.py (it imports this module only inside its functions).
+from lib import app_api_more as _more  # noqa: E402
+
+ACTIONS.update(_more.ACTIONS)

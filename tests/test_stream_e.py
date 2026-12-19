@@ -769,10 +769,11 @@ def test_tip_at_most_once_a_day(env):
     env["analysis"] = {"dish_name": "pasta", "ingredients": [{"name": "pasta"}, {"name": "olive oil"}],
                        "nutrition": {"calories": 600, "protein_g": 8, "fiber_g": 6}}
     dh.log_meal(None, _msg(text="паста"), env["profile"], text="паста")  # noqa: i18n
-    tip = i18n.t("diary_e.tip_protein", locale="uk")
-    assert tip in _card(env)["text"]
+    # The breakfast wording differs, so the test holds at any real hour.
+    tips = [i18n.t(k, locale="uk") for k in ("diary_e.tip_protein", "diary_e.tip_protein_breakfast")]
+    assert any(tip in _card(env)["text"] for tip in tips)
     dh.log_meal(None, _msg(text="паста"), env["profile"], text="паста")  # noqa: i18n
-    assert tip not in _card(env)["text"]
+    assert not any(tip in _card(env)["text"] for tip in tips)
 
 
 def test_callback_data_fits_64_bytes(env):
