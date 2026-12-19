@@ -377,9 +377,34 @@ def act_memory_list(ctx: Ctx, body: dict) -> Result:
     # The nightly digest's notes (lib/habits.py) are shown and removed the
     # same way; ``kind`` lets the app put them under their own heading.
     facts += [dict(f, kind="habit") for f in memory.list_facts(ctx.conn, ctx.user_id, kind="habit", limit=8)]
-    return 200, {"facts": [{"id": f["id"], "text": f["text"], "kind": f["kind"],
-                            "created_at": f["created_at"].isoformat() if hasattr(f["created_at"], "isoformat")
-                            else str(f["created_at"] or "")} for f in facts]}
+    return 200, {"facts": [_fact_json(f) for f in facts], "dishes": _dishes_json(ctx)}
+
+
+DISHES_DAYS = 30
+DISHES_MAX = 10
+
+
+def _fact_json(f: dict) -> dict:
+    at = f.get("created_at")
+    return {"id": f["id"], "text": f["text"], "kind": f.get("kind") or "fact",
+            "created_at": at.isoformat() if hasattr(at, "isoformat") else str(at or "")}
+
+
+def _dishes_json(ctx: Ctx) -> list[dict]:
+    """What the user eats often (the chat's /memory list): logged at least
+    twice in ``DISHES_DAYS`` days, minus the hidden ones, with the learned
+    usual portion when there is one."""
+    from lib import memory, personalization
+    try:
+        since = date.fromisoformat(ctx.today()) - timedelta(days=DISHES_DAYS)
+        dishes = memory.frequent_dishes(ctx.conn, ctx.user_id, since, limit=DISHES_MAX)
+        grams = personalization.usual_portions(ctx.conn, ctx.user_id, [d["name"] for d in dishes])
+    except Exception as exc:
+        from lib.log import error
+        error("app_memory_dishes_failed", exc=exc, user_id=ctx.user_id)
+        ctx.conn.rollback()
+        return []
+    return [{"name": d["name"], "times": d["count"], "portion_g": grams.get(d["name"])} for d in dishes]
 
 
 # ----------------------------------------------------------------- writes --
@@ -509,6 +534,75 @@ def act_memory_delete(ctx: Ctx, body: dict) -> Result:
     if not memory.delete_fact(ctx.conn, ctx.user_id, fid):
         return err(404, "not_found")
     return 200, {"ok": True}
+
+
+def act_memory_add(ctx: Ctx, body: dict) -> Result:
+    """A fact the user typed («+ Add»). Health facts are refused: they live
+    in the health profile, behind its consent."""
+    if not flags.is_enabled("memory", ctx.user_id):
+        return err(403, "unavailable")
+    from lib import memory
+    raw = body.get("text")
+    text = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if not memory.FACT_MIN_CHARS <= len(text) <= memory.FACT_MAX_CHARS:
+        return err(400, "bad_request")
+    status, fid = memory.add_fact(ctx.conn, ctx.user_id, text, source="user")
+    if status == "health":
+        return err(422, "health", _say(ctx, "memory_h.app_health_fact"))
+    if status == "full":
+        return err(409, "full", _say(ctx, "memory_h.app_full", n=memory.MAX_FACTS))
+    if fid is None:
+        return err(400, "bad_request")
+    fact = next((f for f in memory.list_facts(ctx.conn, ctx.user_id) if f["id"] == fid), None)
+    if fact is None:
+        return err(404, "not_found")
+    return 200, {"fact": _fact_json(fact), "duplicate": status == "duplicate"}
+
+
+def act_memory_dish_hide(ctx: Ctx, body: dict) -> Result:
+    """Takes a frequent dish off the list for good (the chat's ✕)."""
+    if not flags.is_enabled("memory", ctx.user_id):
+        return err(403, "unavailable")
+    from lib import memory
+    name = body.get("name")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= memory.FACT_MAX_CHARS:
+        return err(400, "bad_request")
+    memory.hide_dish(ctx.conn, ctx.user_id, name)
+    return 200, {"ok": True}
+
+
+def act_memory_clear(ctx: Ctx, body: dict) -> Result:
+    """«Forget everything»: all facts and habit notes (see memory.clear)."""
+    if not flags.is_enabled("memory", ctx.user_id):
+        return err(403, "unavailable")
+    from lib import memory
+    return 200, {"deleted": memory.clear(ctx.conn, ctx.user_id)}
+
+
+def act_about_get(ctx: Ctx, body: dict) -> Result:
+    """The three «about you» answers; null where not answered."""
+    if not flags.is_enabled("memory", ctx.user_id):
+        return err(403, "unavailable")
+    from lib import about
+    return 200, about.get(ctx.conn, ctx.user_id)
+
+
+def act_about_set(ctx: Ctx, body: dict) -> Result:
+    """``{cooking?, obstacle?, budget?}``: 1..3, or null to clear one."""
+    if not flags.is_enabled("memory", ctx.user_id):
+        return err(403, "unavailable")
+    from lib import about
+    patch: dict[str, int | None] = {}
+    for field in about.FIELDS:
+        if field not in body:
+            continue
+        value = body[field]
+        if value is not None and about.clean(value) is None:
+            return err(400, "bad_request")
+        patch[field] = value
+    if not patch:
+        return err(400, "bad_request")
+    return 200, about.set_answers(ctx.conn, ctx.user_id, patch)
 
 
 # ===================================================================== v2 --
@@ -1722,6 +1816,11 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "weight_add": act_weight_add,
     "settings_set": act_settings_set,
     "memory_delete": act_memory_delete,
+    "memory_add": act_memory_add,
+    "memory_dish_hide": act_memory_dish_hide,
+    "memory_clear": act_memory_clear,
+    "about_get": act_about_get,
+    "about_set": act_about_set,
     # v2
     "meal_add": act_meal_add,
     "meal_get": act_meal_get,

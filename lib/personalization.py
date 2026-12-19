@@ -368,6 +368,24 @@ def frequent_aliases(conn, user_id: int, limit: int = _PROMPT_MAX_ALIASES) -> li
              "sample_count": int(r[3] or 0), "corrections": int(r[4] or 0)} for r in rows]
 
 
+def usual_portions(conn, user_id: int, names: list[str]) -> dict[str, int]:
+    """dish name (as given) -> learned usual grams, for the dishes we have
+    seen at least twice or the user corrected. Others are left out."""
+    wanted = {n: _normalize_alias(n) for n in names}
+    aliases = sorted({a for a in wanted.values() if a})
+    if not aliases:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT alias, default_grams FROM user_food_aliases
+               WHERE user_id = %s AND alias = ANY(%s) AND default_grams > 0
+                 AND (sample_count >= %s OR corrections > 0)""",
+            (user_id, aliases, _MIN_SAMPLES_FOR_PROMPT),
+        )
+        grams = {r[0]: int(round(float(r[1]))) for r in cur.fetchall() or []}
+    return {n: grams[a] for n, a in wanted.items() if a in grams}
+
+
 def recent_aliases(conn, user_id: int, limit: int = _PROMPT_MAX_ALIASES) -> list[dict]:
     """Top-N most-recently-touched aliases for the user."""
     with conn.cursor() as cur:

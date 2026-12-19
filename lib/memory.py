@@ -275,6 +275,29 @@ def delete_fact(conn, user_id: int, fact_id: int) -> bool:
     return n > 0
 
 
+def clear(conn, user_id: int) -> int:
+    """«Forget everything»: deletes every fact (confirmed or proposed) and
+    takes the habit notes off the card. The notes are kept as
+    ``habit_removed`` (newest ``habits.MAX_REMOVED``), so the nightly digest
+    does not write the same ones back. Hidden dishes stay hidden. Returns
+    how many facts and notes went."""
+    from lib import habits
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM user_memory_facts WHERE user_id = %s AND kind = %s",
+                    (user_id, KIND_FACT))
+        n = cur.rowcount or 0
+        cur.execute("UPDATE user_memory_facts SET kind = %s WHERE user_id = %s AND kind = %s",
+                    (habits.KIND_REMOVED, user_id, habits.KIND))
+        n += cur.rowcount or 0
+        cur.execute(
+            """DELETE FROM user_memory_facts WHERE user_id = %s AND kind = %s AND id NOT IN (
+                   SELECT id FROM user_memory_facts WHERE user_id = %s AND kind = %s
+                   ORDER BY id DESC LIMIT %s)""",
+            (user_id, habits.KIND_REMOVED, user_id, habits.KIND_REMOVED, habits.MAX_REMOVED))
+    conn.commit()
+    return n
+
+
 def hidden_dishes(conn, user_id: int) -> set[str]:
     return {f["text"].lower() for f in list_facts(conn, user_id, kind=KIND_HIDDEN_DISH, limit=200)}
 
@@ -328,6 +351,8 @@ def context_block(conn, user_id: int, today: date) -> str:
             lines.append("- often eats: " + "; ".join(d["name"] for d in dishes))
     except Exception as exc:
         error("memory_dishes_read_failed", exc=exc, user_id=user_id)
+    from lib import about
+    lines.extend(f"- {x}" for x in about.context_lines(conn, user_id))
     return "\n".join(lines)
 
 

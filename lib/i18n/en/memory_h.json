@@ -30,5 +30,7 @@
   "memory_h.toast_forgot": "Forgotten ✓",
   "memory_h.toast_gone": "That item is already gone",
   "memory_h.toast_full": "Memory is full — delete something in /memory",
-  "memory_h.ask_prompt": "💬 What's your question? Reply here — I'll take your whole food history into account."
+  "memory_h.ask_prompt": "💬 What's your question? Reply here — I'll take your whole food history into account.",
+  "memory_h.app_health_fact": "This is health data. It is kept separately, in the Health profile, and only with your consent. Please add it there.",
+  "memory_h.app_full": "Kus remembers at most {n} facts. Remove one you no longer need and try again."
 }

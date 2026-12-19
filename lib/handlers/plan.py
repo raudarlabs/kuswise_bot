@@ -497,6 +497,10 @@ def suggest_text(conn, user_id: int, profile: dict, pantry: str = "",
         except Exception as exc:
             error("suggest_routine_hint_failed", exc=exc, user_id=user_id)
             conn.rollback()
+    from lib import about, flags
+    if flags.is_enabled("memory", user_id):
+        # After the routine's "Suggest a <slot>." (suggest_meal reads it first).
+        extra_hint = (extra_hint + " " + about.hint(conn, user_id)).strip()
     try:
         return suggest_meal(
             log, meals, targets_mod.profile_for_day(conn, user_id, profile),
