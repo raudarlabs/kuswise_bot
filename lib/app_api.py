@@ -1019,6 +1019,75 @@ def act_notify_opened(ctx: Ctx, body: dict) -> Result:
     return 200, {"ok": True}
 
 
+# ------------------------------------------------- parity: training, account --
+
+def _training_json(ctx: Ctx) -> dict:
+    from lib import targets
+    today = ctx.today()
+    days = targets.get_days(ctx.conn, ctx.user_id)
+    mark = targets.get_mark(ctx.conn, ctx.user_id, today)
+    scheduled = targets.is_training_day(days, today)
+    return {
+        "days": sorted(days),
+        "today": {"date": today, "scheduled": scheduled, "mark": mark,
+                  "trained": mark if mark is not None else scheduled},
+        "bonus_kcal": targets.bonus(ctx.profile)["kcal"],
+    }
+
+
+def act_training_get(ctx: Ctx, body: dict) -> Result:
+    return 200, _training_json(ctx)
+
+
+def act_training_set(ctx: Ctx, body: dict) -> Result:
+    """Same as the chat's training buttons (lib/handlers/training.py):
+    ``days`` = usual weekdays, Monday = 0; ``today`` = a one-off mark."""
+    from lib import targets
+    from lib.database import update_profile
+    from lib.handlers.training import gym_bucket
+    days, today = body.get("days"), body.get("today")
+    if days is None and not isinstance(today, bool):
+        return err(400, "bad_request")
+    if days is not None:
+        if not isinstance(days, list) or len(days) > 7 or not all(
+                isinstance(d, int) and not isinstance(d, bool) and d in targets.WEEKDAYS for d in days):
+            return err(400, "bad_request")
+        targets.set_days(ctx.conn, ctx.user_id, set(days))
+        update_profile(ctx.conn, ctx.user_id, gym_per_week=gym_bucket(len(set(days))))
+    if isinstance(today, bool):
+        targets.set_mark(ctx.conn, ctx.user_id, ctx.today(), today)
+    return 200, _training_json(ctx)
+
+
+def act_account_export(ctx: Ctx, body: dict) -> Result:
+    """The chat's /export as a file the app hands to the share sheet."""
+    from lib import privacy
+    from lib.database import consume_quota
+    from lib.handlers.privacy import EXPORT_DAILY_LIMIT
+    if consume_quota(ctx.conn, ctx.user_id, "privacy_export") > EXPORT_DAILY_LIMIT:
+        return err(429, "daily_limit", _say(ctx, "privacy.export_quota", limit=EXPORT_DAILY_LIMIT))
+    payload = privacy.export_json_bytes(privacy.export_user_data(ctx.conn, ctx.user_id))
+    return 200, {"filename": f"kuswise_export_{ctx.today()}.json",
+                 "json_base64": base64.b64encode(payload).decode("ascii")}
+
+
+def act_account_delete(ctx: Ctx, body: dict) -> Result:
+    """The chat's /delete (Apple 5.1.1(v): deletion inside the app). Needs
+    ``confirm: "DELETE"``. Deletes the app logins too, so every later call
+    of this phone gets 401 and the app goes back to its welcome screen."""
+    from lib import privacy
+    if body.get("confirm") != "DELETE":
+        return err(400, "bad_request")
+    text = _say(ctx, "privacy.delete_done")
+    privacy.delete_user_data(ctx.conn, ctx.user_id)
+    try:
+        from lib.telegram_helpers import send_message
+        send_message(ctx.user_id, text, reply_markup={"remove_keyboard": True})
+    except Exception:
+        pass
+    return 200, {"ok": True}
+
+
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "me": act_me,
     "day": act_day,
@@ -1050,6 +1119,11 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "push_register": act_push_register,
     "push_unregister": act_push_unregister,
     "notify_opened": act_notify_opened,
+    # parity with the chat
+    "training_get": act_training_get,
+    "training_set": act_training_set,
+    "account_export": act_account_export,
+    "account_delete": act_account_delete,
 }
 
 

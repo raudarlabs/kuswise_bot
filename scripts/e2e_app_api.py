@@ -188,9 +188,30 @@ def main():
     check("routine_set water times", call(base, auth, {"action": "routine_set",
                                                        "water_times": ["10:00", "16:00"]}),
           pred=lambda b: b["water_times"] == ["10:00", "16:00"])
+    # ---- parity with the chat: training days, export
+    check("training_get empty", call(base, auth, {"action": "training_get"}),
+          pred=lambda b: b["days"] == [] and b["today"]["mark"] is None and b["bonus_kcal"] > 0)
+    import datetime as _dt
+    wd = _dt.date.fromisoformat(today).weekday()
+    check("training_set days", call(base, auth, {"action": "training_set", "days": [wd, 0, wd]}),
+          pred=lambda b: b["days"] == sorted({wd, 0}) and b["today"]["scheduled"] and b["today"]["trained"])
+    check("me knows today is a training day", call(base, auth, {"action": "me"}),
+          pred=lambda b: b["training_today"] is True)
+    check("training_set today off", call(base, auth, {"action": "training_set", "today": False}),
+          pred=lambda b: b["today"]["mark"] is False and b["today"]["trained"] is False)
+    check("training_set bad day -> 400", call(base, auth, {"action": "training_set", "days": [9]}), 400)
+    import json as _json
+    check("account_export", call(base, auth, {"action": "account_export"}),
+          pred=lambda b: b["filename"].endswith(".json") and "training_prefs" in _json.loads(
+              base64.b64decode(b["json_base64"]))["tables"])
     chat = [x["method"] for x in e.SENT[sent_before:] if x["method"].startswith("send")]
     check("app actions send nothing to the chat", (200 if not chat else 500, {"sent": chat}))
     login_flow(base)
+    check("account_delete without the word -> 400",
+          call(base, auth, {"action": "account_delete", "confirm": "yes"}), 400)
+    check("account_delete", call(base, auth, {"action": "account_delete", "confirm": "DELETE"}))
+    check("after delete there is no diary", call(base, auth, {"action": "day", "date": today}),
+          pred=lambda b: b["meals"] == [])
     print(f"\nbackend errors: {len(e.ERRORS)}")
     for err in e.ERRORS[:10]:
         print("  ", err["event"], (err.get("error") or "")[:200])

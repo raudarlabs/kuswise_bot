@@ -379,3 +379,21 @@ def test_chat_photo_is_fetched_from_telegram_once(monkeypatch):
     second = meal_photos.photo_for(None, 5, meal)
     assert first and first == second and fetched == ["AgAC-file"]
     assert meal_photos.photo_for(None, 5, {"id": 8, "photo_file_id": None}) is None
+
+
+@pytest.mark.parametrize("body", [{}, {"days": "0,1"}, {"days": [7]}, {"days": [-1]},
+                                  {"days": [True]}, {"days": list(range(8))}, {"today": "yes"}])
+def test_training_set_is_checked_before_db(on, body):
+    code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": "training_set", **body})
+    assert code == 400
+
+
+@pytest.mark.parametrize("confirm", [None, "", "delete", "yes", True])
+def test_account_delete_needs_the_word(on, confirm):
+    code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": "account_delete", "confirm": confirm})
+    assert code == 400
+
+
+def test_parity_actions_are_registered():
+    for a in ("training_get", "training_set", "account_export", "account_delete"):
+        assert a in app_api.ACTIONS
