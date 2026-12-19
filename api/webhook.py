@@ -596,7 +596,7 @@ def process_update(update: dict) -> None:
                 error("expire_input_state_failed", exc=exc, user_id=user_id)
         text = (message.get("text") or "").strip()
         is_start = text.lower().startswith("/start")
-        if not is_start:
+        if not is_start or login_challenge:
             ui_sync.begin(user_id, message.get("chat", {}).get("id"), profile)
         if is_start and user_id and login_challenge:
             app_login_handlers.handle_login_start(conn, chat_id, user_id, profile,

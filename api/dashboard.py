@@ -436,13 +436,11 @@ class handler(BaseHTTPRequestHandler):
         if params.get("img"):
             self._send_share_image((params.get("img") or [""])[0])
             return
-        # The default menu and older pinned buttons can still launch this
-        # path. On staging, serve the very same web build as /app/ in place.
-        # Guest links to a specific legacy tab and share images remain valid.
-        if (os.getenv("VERCEL_ENV") == "preview"
-                and os.getenv("VERCEL_GIT_COMMIT_REF") == "staging"
-                and flags.mode("app_ui") == "on"
-                and not params.get("tab")):
+        # Render in place so Telegram authentication survives old inline and
+        # BotFather links. Only public tab names are forwarded to the router.
+        env = os.getenv("VERCEL_ENV")
+        mobile = env == "production" or (env == "preview" and os.getenv("VERCEL_GIT_COMMIT_REF") == "staging")
+        if mobile and flags.mode("app_ui") == "on":
             self._send_mobile_app()
             return
         nonce = _new_nonce()
@@ -463,9 +461,11 @@ class handler(BaseHTTPRequestHandler):
         with open(os.path.join(_ROOT, "public", "app", "index.html"), encoding="utf-8") as f:
             shell = f.read()
         nonce = _new_nonce()
+        tab = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("tab", [""])[0]
+        target = "/app/?tab=" + tab if tab in _START_TABS else "/app/"
         bootstrap = (
             f'<script nonce="{nonce}">'
-            'history.replaceState(history.state, "", "/app/" + window.location.hash);'
+            f'history.replaceState(history.state, "", {json.dumps(target)} + window.location.hash);'
             '</script>'
         )
         html_bytes = shell.replace("<head>", "<head>" + bootstrap, 1).encode("utf-8")
@@ -478,7 +478,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
         self.send_header("Content-Security-Policy", (
             "default-src 'none'; base-uri 'none'; form-action 'self'; "
-            f"script-src 'self' 'nonce-{nonce}' {TELEGRAM_SDK_URL}; "
+            f"script-src 'self' 'wasm-unsafe-eval' 'nonce-{nonce}' {TELEGRAM_SDK_URL}; "
             "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
             "img-src 'self' data: blob:; media-src 'self' blob:; "
             f"connect-src 'self' blob: data:; {_FRAME_ANCESTORS}"
