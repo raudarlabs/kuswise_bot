@@ -3,5 +3,6 @@
   "apple_login.link_button": "🔗 Connect to KusWise",
   "apple_login.link_conflict": "This Apple ID already has its own KusWise diary. Sign in with Apple and tap «Connect Telegram» in its profile.",
   "apple_login.unlink_only_login": "Your Apple ID is your only way to sign in. Connect Telegram first, then the Apple ID can be removed.",
-  "apple_login.telegram_has_apple": "This Telegram account is already tied to another Apple ID. Sign in with Telegram, or remove that Apple ID in its profile."
+  "apple_login.telegram_has_apple": "This Telegram account is already tied to another Apple ID. Sign in with Telegram, or remove that Apple ID in its profile.",
+  "apple_login.code_invalid": "The connection code didn't work or its 5 minutes are up. Tap «Connect Telegram» again."
 }

@@ -112,9 +112,24 @@ def redeem(conn, code: str, verifier: str, purpose: str = "login") -> int | None
     conn.commit()
     if not row or not hmac.compare_digest(str(row[1]), challenge_of(verifier)):
         return None
-    if (row[2] if len(row) > 2 else "login") != purpose:
+    row_purpose = row[2] if len(row) > 2 else "login"
+    if row_purpose != purpose and not (purpose == "link" and row_purpose == LINK_RETRY):
         return None
     return int(row[0])
+
+
+# A join code answered with "both diaries have meals" works once more, for
+# the same request with the person's choice of diary (reopen_link).
+LINK_RETRY = "link_retry"
+
+
+def reopen_link(conn, code: str) -> None:
+    if not valid_code(code):
+        return
+    with conn.cursor() as cur:
+        cur.execute("UPDATE app_login_codes SET used_at = NULL, purpose = %s "
+                    "WHERE code_hash = %s AND purpose = 'link'", (LINK_RETRY, _hash(code)))
+    conn.commit()
 
 
 def exchange(conn, code: str, verifier: str, device: str = "") -> tuple[int, str, datetime] | None:

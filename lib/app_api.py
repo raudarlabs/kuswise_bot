@@ -1295,6 +1295,11 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
     p = ctx.profile or {}
     goal = p.get("goal") or "maintain"
     current = p.get("weight_kg")
+    onboarding = (p.get("onboarding_step") or "") != "done"
+    if onboarding and "goal" not in body and _num_in(body.get("target_weight_kg"), 30, 300) and current:
+        # The app's onboarding sends no goal: it follows from the target
+        # against the latest weigh-in.
+        fields["goal"] = goal = goal_from_target(float(current), float(body["target_weight_kg"]))
     if "goal" in body:
         new_goal = BODY_GOALS.get(body["goal"]) if isinstance(body["goal"], str) else None
         if new_goal is None:
@@ -1367,6 +1372,16 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
 # app goal -> profile goal (profile_set)
 BODY_GOALS = {"lose": "lose", "keep": "maintain", "maintain": "maintain", "gain": "gain"}
 ONBOARDING_FIELDS = ("sex", "age", "height_cm", "weight_kg", "goal")
+KEEP_BAND_KG = 1.0
+
+
+def goal_from_target(current_kg: float, target_kg: float) -> str:
+    """lose / maintain / gain: a target within 1 kg of the weight is keep."""
+    if target_kg < current_kg - KEEP_BAND_KG:
+        return "lose"
+    if target_kg > current_kg + KEEP_BAND_KG:
+        return "gain"
+    return "maintain"
 
 
 def _finish_onboarding(ctx: Ctx) -> None:
@@ -1376,6 +1391,12 @@ def _finish_onboarding(ctx: Ctx) -> None:
     from lib.config import calorie_target_from_profile
     from lib.database import get_profile, update_profile
     p = get_profile(ctx.conn, ctx.user_id) or {}
+    if (p.get("onboarding_step") != "done" and not p.get("goal")
+            and p.get("weight_kg") and p.get("target_weight_kg")):
+        # The weigh-in came after the target: the goal follows now.
+        update_profile(ctx.conn, ctx.user_id,
+                       goal=goal_from_target(float(p["weight_kg"]), float(p["target_weight_kg"])))
+        p = get_profile(ctx.conn, ctx.user_id) or p
     if p.get("onboarding_step") == "done" or not all(p.get(f) for f in ONBOARDING_FIELDS):
         ctx.profile = p or ctx.profile
         return
@@ -1425,15 +1446,18 @@ def act_auth_telegram_link(ctx: Ctx, body: dict) -> Result:
     keep = body.get("keep")
     if keep is not None and keep not in ("apple", "telegram"):
         return err(400, "bad_request")
-    tg_user = app_auth.redeem(ctx.conn, str(body.get("code") or ""), str(body.get("verifier") or ""), "link")
+    code = str(body.get("code") or "")
+    tg_user = app_auth.redeem(ctx.conn, code, str(body.get("verifier") or ""), "link")
+    # Not 401: on a Bearer call that would sign the person out of the app.
     if tg_user is None or not app_auth.enabled(tg_user):
-        return err(401, "unauthorized")
+        return err(400, "bad_request", _say(ctx, "apple_login.code_invalid"))
     outcome, info = apple_login.join_telegram(ctx.conn, ctx.user_id, tg_user, keep)
     if outcome == "refused":
         return err(409, "conflict", _say(ctx, "apple_login.telegram_has_apple"))
     if outcome == "conflict":
-        # The code is used up: the app asks which diary to keep and starts
-        # the link again with ``keep``.
+        # The app asks which diary to keep and sends the same code once
+        # more, with ``keep``.
+        app_auth.reopen_link(ctx.conn, code)
         return 409, {"ok": False, "error": "conflict", **info}
     token, expires = app_auth.issue_token(ctx.conn, tg_user, str(body.get("device") or ""))
     return 200, {"token": token, "expires_at": expires.isoformat(), "joined": "moved"}

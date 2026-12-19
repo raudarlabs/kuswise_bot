@@ -86,12 +86,27 @@ def main():
     app_uid = (me.get("user") or {}).get("id", 0)
     check("app-only id is synthetic", (200, {"id": app_uid}), pred=lambda _: is_app_only(app_uid))
     check("profile_set goal bad -> 400", call(base, t1, {"action": "profile_set", "goal": "fly"}), 400)
-    check("profile_set onboarding fields", call(base, t1, {"action": "profile_set", "sex": "f", "age": 31,
-                                                           "height_cm": 168, "goal": "lose"}))
-    check("still onboarding without weight", call(base, t1, {"action": "me"}), pred=lambda b: b["onboarding"])
-    check("weight_add", call(base, t1, {"action": "weight_add", "kg": 72.5}))
+    check("weight_add first (as the app does)", call(base, t1, {"action": "weight_add", "kg": 72.5}))
+    check("still onboarding", call(base, t1, {"action": "me"}), pred=lambda b: b["onboarding"])
+    check("profile_set without goal: lose from the target",
+          call(base, t1, {"action": "profile_set", "sex": "f", "age": 31, "height_cm": 168,
+                          "target_weight_kg": 65, "weekly_delta_kg": -0.5}),
+          pred=lambda b: b["target_weight_kg"] == 65 and b["weekly_delta_kg"] == -0.5)
     check("onboarding done, norm computed", call(base, t1, {"action": "me"}),
-          pred=lambda b: b["onboarding"] is False and 1100 < b["targets"]["kcal"] < 2400)
+          pred=lambda b: b["onboarding"] is False and 1100 < b["targets"]["kcal"] < 2000)
+    kp = check("keep account", apple(base, "sub.keep"), pred=lambda b: b["created"])
+    tk = bearer(kp.get("token", ""))
+    call(base, tk, {"action": "weight_add", "kg": 80})
+    check("target within 1 kg -> keep, done",
+          call(base, tk, {"action": "profile_set", "sex": "m", "age": 40, "height_cm": 180, "target_weight_kg": 80.5}))
+    check("keep: onboarding done", call(base, tk, {"action": "me"}), pred=lambda b: b["onboarding"] is False)
+    gn = check("gain account", apple(base, "sub.gain"), pred=lambda b: b["created"])
+    tg_ = bearer(gn.get("token", ""))
+    call(base, tg_, {"action": "profile_set", "sex": "f", "age": 22, "height_cm": 160, "target_weight_kg": 55})
+    check("target before weight: still onboarding", call(base, tg_, {"action": "me"}), pred=lambda b: b["onboarding"])
+    call(base, tg_, {"action": "weight_add", "kg": 50})
+    check("weight after target: gain, done", call(base, tg_, {"action": "me"}),
+          pred=lambda b: b["onboarding"] is False)
     check("meal_add", call(base, t1, {"action": "meal_add", "text": "омлет з двох яєць"}),  # noqa: i18n
           pred=lambda b: b["meal"]["kcal"] > 0)
     check("nothing sent to Telegram for it", (200, {}),
@@ -127,6 +142,10 @@ def main():
     check("bot gives a join button to a new user", (200, {"code": code}), pred=lambda _: bool(code))
     check("a join code is not a login code", call(base, None, {"action": "auth_exchange", "code": code,
                                                                "verifier": ver}), 401)
+    check("bad join code -> 400 with message, not 401",
+          call(base, t1, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 400,
+          pred=lambda b: b.get("message"))
+    check("token still alive after a bad code", call(base, t1, {"action": "me"}))
     code, ver = link_code(NEW_TG)
     j = check("auth_telegram_link moves the diary", call(base, t1, {"action": "auth_telegram_link",
                                                                     "code": code, "verifier": ver}),
@@ -147,9 +166,9 @@ def main():
     check("both have meals -> 409 with counts",
           call(base, t3, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409,
           pred=lambda b: b["apple"]["meals"] == 1 and b["telegram"]["meals"] >= 2)
-    code, ver = link_code(e.UID)
-    k = check("keep telegram", call(base, t3, {"action": "auth_telegram_link", "code": code, "verifier": ver,
-                                               "keep": "telegram"}), pred=lambda b: b["joined"] == "moved")
+    k = check("same code, keep telegram", call(base, t3, {"action": "auth_telegram_link", "code": code,
+                                                          "verifier": ver, "keep": "telegram"}),
+              pred=lambda b: b["joined"] == "moved")
     check("telegram diary kept", call(base, bearer(k.get("token", "")), {"action": "me"}),
           pred=lambda b: b["user"]["id"] == e.UID and b["user"]["apple"] is True)
 
@@ -171,6 +190,10 @@ def main():
     check("apple diary kept: one meal now", day5, pred=lambda b: b["days_logged"] == 1)
 
     # ---- deletion
+    check("per-IP sign-in limit holds", apple(base, "sub.limit"), 429)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM app_auth_attempts")
+    conn.commit()
     four = check("Apple-only to delete", apple(base, "sub.four"), pred=lambda b: b["created"])
     check("account_delete", call(base, bearer(four.get("token", "")), {"action": "account_delete",
                                                                         "confirm": "DELETE"}))

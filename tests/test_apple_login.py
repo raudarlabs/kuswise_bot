@@ -97,3 +97,18 @@ def test_join_code_prefix():
     ch = "A" * 43
     assert app_auth.parse_link_start("ak_" + ch) == ch and app_auth.parse_start("ak_" + ch) is None
     assert app_auth.parse_start("al_" + ch) == ch and app_auth.parse_link_start("al_" + ch) is None
+
+
+def test_goal_from_target_with_a_one_kg_keep_band():
+    from lib.app_api import goal_from_target
+    assert goal_from_target(72.5, 65) == "lose"
+    assert goal_from_target(80, 80.5) == goal_from_target(80, 79.0) == "maintain"
+    assert goal_from_target(80, 81.01) == "gain" and goal_from_target(80, 78.99) == "lose"
+
+
+def test_bad_join_code_is_not_a_401():
+    # A 401 on a Bearer call signs the person out of the app.
+    import inspect
+    from lib import app_api
+    src = inspect.getsource(app_api.act_auth_telegram_link)
+    assert "err(401" not in src and "apple_login.code_invalid" in src and "reopen_link" in src
