@@ -36,7 +36,7 @@ os.environ.update({
     "CRON_SECRET": "x",
     "FEATURES": ",".join(f"{f}=on" for f in (
         "diary_v2", "wellbeing", "memory", "billing", "privacy_cmds", "growth",
-        "image_router", "insights", "routine", "app_ui", "app_login") + tuple(
+        "image_router", "insights", "routine", "app_ui", "app_login", "apple_login") + tuple(
         f for f in ("notify_hub",) if os.environ.get("E2E_NOTIFY_HUB"))),
     "VERCEL_URL": "kuswise-test.vercel.app",
     "TELEGRAM_BOT_USERNAME": "kuswise_test_bot",

@@ -34,11 +34,13 @@ Result = tuple[int, dict]
 class Ctx:
     """One request: the open connection, the user and their profile."""
 
-    def __init__(self, conn, user: dict, profile: dict | None):
+    def __init__(self, conn, user: dict, profile: dict | None, via: str = "tma"):
         self.conn = conn
         self.user = user
         self.user_id = int(user["id"])
         self.profile = profile or {}
+        self.via = via
+        self.token_hash = user.get("login_hash")
 
     @property
     def lang(self) -> str:
@@ -217,13 +219,25 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         prem = {}
     until = prem.get("until")
     max_days, lock_days = _history_policy(ctx)
+    from lib.identity import has_telegram
+    try:
+        from lib import apple_login
+        apple = apple_login.sub_of(ctx.conn, ctx.user_id) is not None
+    except Exception:
+        ctx.conn.rollback()
+        apple = False
     return 200, {
         "user": {
             "id": ctx.user_id,
             "first_name": ctx.profile.get("first_name") or ctx.user.get("first_name") or "",
             "lang": ctx.lang,
             "timezone": ctx.profile.get("tz") or "Europe/Kyiv",
+            "telegram": has_telegram(ctx.user_id),
+            "apple": apple,
         },
+        # The app's own onboarding (Apple-only accounts): until sex, age,
+        # height, weight and goal are set (lib/apple_login.py).
+        "onboarding": (ctx.profile.get("onboarding_step") or "") != "done",
         "settings": _settings(ctx),
         "today": today,
         "targets": {
@@ -408,6 +422,7 @@ def act_weight_add(ctx: Ctx, body: dict) -> Result:
     _apply_new_weight(ctx.conn, ctx.user_id, kg, p.get("goal") or "maintain", "app",
                       p.get("target_weight_kg"), p.get("age"))
     ctx.conn.commit()
+    _finish_onboarding(ctx)
     return 200, {"ok": True}
 
 
@@ -1273,13 +1288,25 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
     from lib import targets
     from lib.database import get_profile, set_water_target, update_profile
     from lib.datehelpers import is_valid_tz
-    keys = ("timezone", "sex", "age", "height_cm", "target_weight_kg", "weekly_delta_kg", "water_ml")
+    keys = ("timezone", "sex", "age", "height_cm", "target_weight_kg", "weekly_delta_kg", "water_ml", "goal")
     if not any(k in body for k in keys):
         return err(400, "bad_request")
     fields: dict[str, Any] = {}
     p = ctx.profile or {}
     goal = p.get("goal") or "maintain"
     current = p.get("weight_kg")
+    if "goal" in body:
+        new_goal = BODY_GOALS.get(body["goal"]) if isinstance(body["goal"], str) else None
+        if new_goal is None:
+            return err(400, "bad_request")
+        fields["goal"] = goal = new_goal
+        # A target or pace on the wrong side of the new goal is dropped.
+        tw, d = p.get("target_weight_kg"), p.get("weekly_delta_kg")
+        if tw is not None and current is not None and (
+                goal == "maintain" or (goal == "lose") != (float(tw) < float(current))):
+            fields["target_weight_kg"] = None
+        if d is not None and (goal == "maintain" or (goal == "lose") != (float(d) < 0)):
+            fields["weekly_delta_kg"] = None
     if "timezone" in body:
         if not isinstance(body["timezone"], str) or not is_valid_tz(body["timezone"]):
             return err(400, "bad_request")
@@ -1325,7 +1352,7 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
         update_profile(ctx.conn, ctx.user_id, **fields)
     if "water_ml" in body:
         set_water_target(ctx.conn, ctx.user_id, int(water), overridden=True)
-    if "age" in fields or "target_weight_kg" in fields:
+    if "age" in fields or "target_weight_kg" in fields or "goal" in fields:
         fresh = get_profile(ctx.conn, ctx.user_id) or {}
         try:
             targets.recompute_norm(ctx.conn, ctx.user_id, fresh)
@@ -1333,7 +1360,83 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
             from lib.log import error
             error("app_profile_recompute_failed", exc=exc, user_id=ctx.user_id)
             ctx.conn.rollback()
+    _finish_onboarding(ctx)
     return 200, _body_json(ctx)
+
+
+# app goal -> profile goal (profile_set)
+BODY_GOALS = {"lose": "lose", "keep": "maintain", "maintain": "maintain", "gain": "gain"}
+ONBOARDING_FIELDS = ("sex", "age", "height_cm", "weight_kg", "goal")
+
+
+def _finish_onboarding(ctx: Ctx) -> None:
+    """The app's own onboarding (an Apple-only account): once sex, age,
+    height, weight and goal are all set, compute the norm as the bot's
+    onboarding does and mark the profile done."""
+    from lib.config import calorie_target_from_profile
+    from lib.database import get_profile, update_profile
+    p = get_profile(ctx.conn, ctx.user_id) or {}
+    if p.get("onboarding_step") == "done" or not all(p.get(f) for f in ONBOARDING_FIELDS):
+        ctx.profile = p or ctx.profile
+        return
+    rec = calorie_target_from_profile(float(p["weight_kg"]), p["goal"], p.get("target_weight_kg"), p.get("age"))
+    update_profile(ctx.conn, ctx.user_id, recommended_calorie_target=rec, daily_calorie_target=rec,
+                   onboarding_step="done")
+    ctx.profile = get_profile(ctx.conn, ctx.user_id) or p
+
+
+# ------------------------------------------------- Sign in with Apple links --
+
+def act_auth_apple_link(ctx: Ctx, body: dict) -> Result:
+    """Tie an Apple ID to this Telegram account (the app's Profile screen)."""
+    from lib import apple_login
+    from lib.identity import is_app_only
+    if not apple_login.enabled_for(ctx.user_id):
+        return err(403, "unavailable")
+    if is_app_only(ctx.user_id):
+        return err(400, "bad_request")
+    claims = apple_login.verify_identity_token(body.get("identity_token"), body.get("nonce"))
+    if claims is None:
+        return err(401, "unauthorized")
+    if apple_login.link(ctx.conn, ctx.user_id, claims) == "conflict":
+        return err(409, "conflict", _say(ctx, "apple_login.link_conflict"))
+    return 200, {"ok": True}
+
+
+def act_auth_apple_unlink(ctx: Ctx, body: dict) -> Result:
+    from lib import apple_login
+    from lib.identity import is_app_only
+    if not apple_login.enabled_for(ctx.user_id):
+        return err(403, "unavailable")
+    if is_app_only(ctx.user_id):
+        return err(400, "bad_request", _say(ctx, "apple_login.unlink_only_login"))
+    apple_login.unlink(ctx.conn, ctx.user_id)
+    return 200, {"ok": True}
+
+
+def act_auth_telegram_link(ctx: Ctx, body: dict) -> Result:
+    """An Apple-only account joins a Telegram account: the code comes from
+    the bot's /start ak_<challenge> button, as the Telegram login does.
+    Answers a new token for the Telegram account (the old one is dead)."""
+    from lib import apple_login, app_auth
+    from lib.identity import is_app_only
+    if ctx.via != "bearer" or not is_app_only(ctx.user_id):
+        return err(400, "bad_request")
+    keep = body.get("keep")
+    if keep is not None and keep not in ("apple", "telegram"):
+        return err(400, "bad_request")
+    tg_user = app_auth.redeem(ctx.conn, str(body.get("code") or ""), str(body.get("verifier") or ""), "link")
+    if tg_user is None or not app_auth.enabled(tg_user):
+        return err(401, "unauthorized")
+    outcome, info = apple_login.join_telegram(ctx.conn, ctx.user_id, tg_user, keep)
+    if outcome == "refused":
+        return err(409, "conflict", _say(ctx, "apple_login.telegram_has_apple"))
+    if outcome == "conflict":
+        # The code is used up: the app asks which diary to keep and starts
+        # the link again with ``keep``.
+        return 409, {"ok": False, "error": "conflict", **info}
+    token, expires = app_auth.issue_token(ctx.conn, tg_user, str(body.get("device") or ""))
+    return 200, {"token": token, "expires_at": expires.isoformat(), "joined": "moved"}
 
 
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
@@ -1379,6 +1482,9 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "wellbeing_add": act_wellbeing_add,
     "profile_get": act_profile_get,
     "profile_set": act_profile_set,
+    "auth_apple_link": act_auth_apple_link,
+    "auth_apple_unlink": act_auth_apple_unlink,
+    "auth_telegram_link": act_auth_telegram_link,
 }
 
 
@@ -1392,12 +1498,15 @@ def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
     fn = ACTIONS.get(action)
     if fn is None:
         return err(400, "bad_request")
+    from lib.identity import is_app_only
     gate = "app_login" if via == "bearer" else FLAG
+    if is_app_only(user["id"]):
+        gate = "apple_login"        # an Apple-only account (lib/apple_login.py)
     if not flags.is_enabled(gate, int(user["id"])):
         return err(403, "unavailable")
     from lib.database import get_profile
     try:
-        ctx = Ctx(conn, user, get_profile(conn, int(user["id"])))
+        ctx = Ctx(conn, user, get_profile(conn, int(user["id"])), via)
         return fn(ctx, body)
     except Exception as exc:
         from lib.log import error

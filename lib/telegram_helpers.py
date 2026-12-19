@@ -117,7 +117,15 @@ def _http() -> httpx.Client:
 
 def _call(method: str, *, json: dict | None = None, data: dict | None = None,
           files: dict | None = None, timeout: float = 10) -> dict:
-    """POST one Bot API method; never raises."""
+    """POST one Bot API method; never raises.
+
+    An app-only account (Sign in with Apple, lib/identity.py) has no
+    Telegram chat: anything addressed to it is dropped here, for every
+    sender at once, and answered as delivered so no caller retries."""
+    from lib.identity import is_app_only
+    payload = json if json is not None else (data or {})
+    if is_app_only(payload.get("chat_id")) or is_app_only(payload.get("user_id")):
+        return {"ok": True, "result": {"message_id": 0}, "app_only": True}
     url = f"{BASE_URL}/{method}"
     for attempt in (0, 1):
         try:

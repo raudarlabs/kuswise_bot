@@ -1,0 +1,187 @@
+"""Sign in with Apple on a throwaway local Postgres (see scripts/e2e_smoke.py).
+Never run against Neon. Apple's keys are faked with tests/apple_fake.py.
+
+Covers: a new Apple-only account and its app onboarding, logging a meal,
+nothing sent to Telegram for it, signing in again, an Apple ID on a
+Telegram account (link, sign in with it, conflict, unlink), joining an
+Apple-only account to a new Telegram user (/start ak_…) and to one with
+meals (conflict, then keep), and deletion.
+Usage: .venv/bin/python scripts/e2e_apple.py "<local DATABASE_URL>"
+"""
+from __future__ import annotations
+
+import hashlib
+import base64
+import os
+import re
+import secrets
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+import e2e_app_api as a  # noqa: E402
+import e2e_miniapp as m  # noqa: E402
+import e2e_smoke as e  # noqa: E402
+
+call, check, FAIL = a.call, a.check, a.FAIL
+NEW_TG = 777555
+
+
+def apple(base: str, sub: str, **extra) -> tuple[int, dict]:
+    from tests import apple_fake
+    nonce = secrets.token_hex(32)
+    body = {"action": "auth_apple", "identity_token": apple_fake.token(sub, nonce), "nonce": nonce,
+            "device": "iPhone test", **extra}
+    return call(base, None, body)
+
+
+def bearer(tok: str) -> str:
+    return "Bearer " + tok
+
+
+def link_code(uid: int) -> tuple[str, str]:
+    """(code, verifier) from the bot's /start ak_ button for Telegram ``uid``."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    n = len(e.SENT)
+    e.text(f"/start ak_{challenge}", uid=uid)
+    for x in e.SENT[n:]:
+        for row in ((x.get("payload") or {}).get("reply_markup") or {}).get("inline_keyboard") or []:
+            for b in row:
+                mm = re.search(r"/app-login\?c=([A-Za-z0-9_-]+)", b.get("url") or "")
+                if mm:
+                    return mm.group(1), verifier
+    return "", verifier
+
+
+def main():
+    from api import app as app_http
+    from lib import apple_login, cohorts
+    from lib.database import get_conn, init_db
+    from lib.identity import is_app_only
+    from tests import apple_fake
+    apple_login.apple_key = apple_fake.lookup          # Apple's JWKS, faked
+    conn = get_conn()
+    init_db(conn)
+    e.text("/start")
+    for meal in ("омлет з двох яєць", "борщ з хлібом"):  # noqa: i18n
+        e.text(meal)
+        for data, mid in e.buttons_since(0)[:8]:
+            if "purp" in data or "skip" in data:
+                e.press(data, mid)
+    base = m.serve(app_http)
+    tma = "tma " + m.init_data(e.UID)
+    sent0 = len(e.SENT)
+
+    # ---- a new Apple-only account
+    check("bad token -> 401", call(base, None, {"action": "auth_apple", "identity_token": "x.y.z",
+                                                "nonce": "n" * 32}), 401)
+    one = check("auth_apple creates", apple(base, "sub.one", first_name="Оля"),  # noqa: i18n
+                pred=lambda b: b["created"] is True and b["token"])
+    t1 = bearer(one.get("token", ""))
+    me = check("me: app-only, onboarding", call(base, t1, {"action": "me"}),
+               pred=lambda b: b["user"]["telegram"] is False and b["user"]["apple"] is True
+               and b["onboarding"] is True and b["user"]["first_name"] == "Оля")  # noqa: i18n
+    app_uid = (me.get("user") or {}).get("id", 0)
+    check("app-only id is synthetic", (200, {"id": app_uid}), pred=lambda _: is_app_only(app_uid))
+    check("profile_set goal bad -> 400", call(base, t1, {"action": "profile_set", "goal": "fly"}), 400)
+    check("profile_set onboarding fields", call(base, t1, {"action": "profile_set", "sex": "f", "age": 31,
+                                                           "height_cm": 168, "goal": "lose"}))
+    check("still onboarding without weight", call(base, t1, {"action": "me"}), pred=lambda b: b["onboarding"])
+    check("weight_add", call(base, t1, {"action": "weight_add", "kg": 72.5}))
+    check("onboarding done, norm computed", call(base, t1, {"action": "me"}),
+          pred=lambda b: b["onboarding"] is False and 1100 < b["targets"]["kcal"] < 2400)
+    check("meal_add", call(base, t1, {"action": "meal_add", "text": "омлет з двох яєць"}),  # noqa: i18n
+          pred=lambda b: b["meal"]["kcal"] > 0)
+    check("nothing sent to Telegram for it", (200, {}),
+          pred=lambda _: not any(is_app_only((x.get("payload") or {}).get("chat_id")) for x in e.SENT[sent0:]))
+    again = check("auth_apple again: same account", apple(base, "sub.one"), pred=lambda b: b["created"] is False)
+    check("same user", call(base, bearer(again.get("token", "")), {"action": "me"}),
+          pred=lambda b: b["user"]["id"] == app_uid)
+    who = [u for u in cohorts.nudge_cohort(conn, window=(0, 24))]
+    check("no cron cohort without a push device", (200, {}),
+          pred=lambda _: all(u["user_id"] != app_uid for u in who))
+
+    # ---- an Apple ID on a Telegram account
+    from tests import apple_fake as af
+    nonce = secrets.token_hex(32)
+    check("link Apple to Telegram", call(base, tma, {"action": "auth_apple_link", "nonce": nonce,
+                                                     "identity_token": af.token("sub.tg", nonce)}))
+    check("me: telegram + apple", call(base, tma, {"action": "me"}),
+          pred=lambda b: b["user"]["telegram"] is True and b["user"]["apple"] is True and b["onboarding"] is False)
+    n_before = len(e.SENT)
+    viaapple = check("sign in with that Apple ID", apple(base, "sub.tg"), pred=lambda b: b["created"] is False)
+    check("…is the Telegram account", call(base, bearer(viaapple.get("token", "")), {"action": "me"}),
+          pred=lambda b: b["user"]["id"] == e.UID)
+    check("…and the chat got the sign-in notice", (200, {}),
+          pred=lambda _: any((x.get("payload") or {}).get("chat_id") == e.UID for x in e.SENT[n_before:]))
+    nonce = secrets.token_hex(32)
+    check("link an Apple ID that has its own diary -> 409",
+          call(base, tma, {"action": "auth_apple_link", "nonce": nonce, "identity_token": af.token("sub.one", nonce)}),
+          409, pred=lambda b: b.get("message"))
+    check("unlink refused for app-only", call(base, t1, {"action": "auth_apple_unlink"}), 400)
+
+    # ---- an Apple-only account joins a brand-new Telegram user
+    code, ver = link_code(NEW_TG)
+    check("bot gives a join button to a new user", (200, {"code": code}), pred=lambda _: bool(code))
+    check("a join code is not a login code", call(base, None, {"action": "auth_exchange", "code": code,
+                                                               "verifier": ver}), 401)
+    code, ver = link_code(NEW_TG)
+    j = check("auth_telegram_link moves the diary", call(base, t1, {"action": "auth_telegram_link",
+                                                                    "code": code, "verifier": ver}),
+              pred=lambda b: b["joined"] == "moved" and b["token"])
+    check("old token dead", call(base, t1, {"action": "me"}), 401)
+    t_new = bearer(j.get("token", ""))
+    check("now the Telegram account, with the meal and profile", call(base, t_new, {"action": "me"}),
+          pred=lambda b: b["user"]["id"] == NEW_TG and b["user"]["telegram"] and b["user"]["apple"]
+          and b["onboarding"] is False)
+    check("sign in with Apple lands there too", apple(base, "sub.one"), pred=lambda b: b["created"] is False)
+
+    # ---- an Apple-only account with meals joins a Telegram account with meals
+    check("unlink Apple from the first Telegram account", call(base, tma, {"action": "auth_apple_unlink"}))
+    three = check("another Apple-only account", apple(base, "sub.three"), pred=lambda b: b["created"])
+    t3 = bearer(three.get("token", ""))
+    call(base, t3, {"action": "meal_add", "text": "борщ з хлібом"})  # noqa: i18n
+    code, ver = link_code(e.UID)
+    check("both have meals -> 409 with counts",
+          call(base, t3, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409,
+          pred=lambda b: b["apple"]["meals"] == 1 and b["telegram"]["meals"] >= 2)
+    code, ver = link_code(e.UID)
+    k = check("keep telegram", call(base, t3, {"action": "auth_telegram_link", "code": code, "verifier": ver,
+                                               "keep": "telegram"}), pred=lambda b: b["joined"] == "moved")
+    check("telegram diary kept", call(base, bearer(k.get("token", "")), {"action": "me"}),
+          pred=lambda b: b["user"]["id"] == e.UID and b["user"]["apple"] is True)
+
+    five = check("one more Apple-only account", apple(base, "sub.five"), pred=lambda b: b["created"])
+    t5 = bearer(five.get("token", ""))
+    call(base, t5, {"action": "meal_add", "text": "омлет з двох яєць"})  # noqa: i18n
+    code, ver = link_code(NEW_TG)
+    check("Telegram side has another Apple ID -> 409",
+          call(base, t5, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409,
+          pred=lambda b: b.get("message"))
+    check("unlink on the Telegram side", call(base, t_new, {"action": "auth_apple_unlink"}))
+    code, ver = link_code(NEW_TG)
+    check("both have meals again -> 409",
+          call(base, t5, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409)
+    code, ver = link_code(NEW_TG)
+    k5 = check("keep apple", call(base, t5, {"action": "auth_telegram_link", "code": code, "verifier": ver,
+                                             "keep": "apple"}), pred=lambda b: b["joined"] == "moved")
+    day5 = call(base, bearer(k5.get("token", "")), {"action": "progress", "period": "week"})
+    check("apple diary kept: one meal now", day5, pred=lambda b: b["days_logged"] == 1)
+
+    # ---- deletion
+    four = check("Apple-only to delete", apple(base, "sub.four"), pred=lambda b: b["created"])
+    check("account_delete", call(base, bearer(four.get("token", "")), {"action": "account_delete",
+                                                                        "confirm": "DELETE"}))
+    check("a new account next time", apple(base, "sub.four"), pred=lambda b: b["created"] is True)
+
+    conn.close()
+    print(f"\nbackend errors: {len(e.ERRORS)}")
+    for err in e.ERRORS[:10]:
+        print("  ", err)
+    print("FAILED:", FAIL or "none")
+
+
+if __name__ == "__main__":
+    main()

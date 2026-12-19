@@ -36,6 +36,7 @@ KNOWN_FLAGS: frozenset[str] = frozenset({
     "app_ui",         # Mini App = the web build of the iPhone app (/app/, api/app.py)
     "app_login",      # iPhone app login through Telegram + Bearer tokens (lib/app_auth.py)
     "notify_hub",     # one gate for proactive messages, daily cap, app push (lib/notify.py)
+    "apple_login",    # Sign in with Apple, app-only accounts without Telegram (lib/apple_login.py)
 })
 
 _VALID_MODES = ("on", "testers", "off")

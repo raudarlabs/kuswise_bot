@@ -3,8 +3,9 @@
 Authentication: ``Authorization: tma <initData>`` (Telegram Mini App, checked
 like the dashboard via lib/initdata.py) or ``Authorization: Bearer <token>``
 (the iPhone app, after logging in through the bot: lib/app_auth.py). The one
-unauthenticated action is ``auth_exchange`` (login code + PKCE verifier ->
-token), rate-limited per IP; ``auth_logout`` ends a Bearer session.
+unauthenticated actions are ``auth_exchange`` (login code + PKCE verifier ->
+token) and ``auth_apple`` (Sign in with Apple, lib/apple_login.py), both
+rate-limited per IP; ``auth_logout`` ends a Bearer session.
 Body: JSON ``{"action": "...", ...}``. All logic is in lib/app_api.py and
 lib/app_auth.py; this file only does HTTP.
 """
@@ -27,8 +28,10 @@ setup_sentry("app")
 # A meal photo travels as base64 inside the JSON (app_api.PHOTO_MAX_BYTES =
 # 3 MiB -> ~4 MiB of text); Vercel refuses request bodies over 4.5 MB.
 MAX_BODY = 4_400_000
-# Without an Authorization header only auth_exchange is possible: tiny body.
+# Without an Authorization header only the sign-in actions are possible:
+# a small body (an Apple identity token is ~1 KB).
 MAX_ANON_BODY = 4096
+ANON_ACTIONS = ("auth_exchange", "auth_apple")
 
 _HEADERS = (
     ("Content-Type", "application/json; charset=utf-8"),
@@ -72,6 +75,38 @@ def _exchange(conn, headers, body: dict) -> tuple[int, dict]:
     from lib.handlers import app_login
     app_login.notify_login(conn, user_id, str(body.get("device") or ""))
     return 200, {"token": token, "expires_at": expires.isoformat()}
+
+
+def _apple(conn, headers, body: dict) -> tuple[int, dict]:
+    """Sign in with Apple (lib/apple_login.py): log in to the account of
+    this Apple ID, or create an app-only one."""
+    from lib import apple_login
+    from lib.identity import is_app_only
+    if apple_login.mode() == "off":
+        return 403, {"ok": False, "error": "unavailable"}
+    if not app_auth.allow_attempt(conn, client_ip(headers)):
+        return 429, {"ok": False, "error": "too_many_requests"}
+    claims = apple_login.verify_identity_token(body.get("identity_token"), body.get("nonce"))
+    if claims is None:
+        return 401, {"ok": False, "error": "unauthorized"}
+    known = apple_login.user_for_sub(conn, claims["sub"])
+    if not apple_login.enabled_for(known):
+        return 403, {"ok": False, "error": "unavailable"}
+    if known is not None and not is_app_only(known) and not app_auth.enabled(known):
+        return 403, {"ok": False, "error": "unavailable"}
+    lang = body.get("lang") if body.get("lang") in ("uk", "en") else "uk"
+    tz = body.get("timezone") if isinstance(body.get("timezone"), str) else None
+    if tz:
+        from lib.datehelpers import is_valid_tz
+        tz = tz if is_valid_tz(tz) else None
+    user_id, created = apple_login.sign_in(conn, claims, apple_login.clean_name(body.get("first_name")),
+                                           lang, tz)
+    device = str(body.get("device") or "")
+    token, expires = app_auth.issue_token(conn, user_id, device)
+    if not is_app_only(user_id):
+        from lib.handlers import app_login
+        app_login.notify_login(conn, user_id, device)
+    return 200, {"token": token, "expires_at": expires.isoformat(), "created": created}
 
 
 def _touch(conn, user: dict) -> None:
@@ -123,7 +158,7 @@ class handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": "bad_request"})
             return
         action = str(body.get("action") or "")
-        if user is None and not (scheme == "bearer" and value) and action != "auth_exchange":
+        if user is None and not (scheme == "bearer" and value) and action not in ANON_ACTIONS:
             self._send(401, {"ok": False, "error": "unauthorized"})
             return
         try:
@@ -149,6 +184,8 @@ class handler(BaseHTTPRequestHandler):
              body: dict) -> tuple[int, dict]:
         if action == "auth_exchange":
             return _exchange(conn, self.headers, body)
+        if action == "auth_apple":
+            return _apple(conn, self.headers, body)
         if scheme == "bearer":
             if action == "auth_logout":
                 app_auth.logout(conn, value)

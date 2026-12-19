@@ -28,6 +28,11 @@ from datetime import datetime, timedelta, timezone
 
 FLAG = "app_login"
 START_PREFIX = "al_"
+# /start ak_<challenge>: the same PKCE flow, to join an Apple-only account
+# to this Telegram account (lib/apple_login.py). Works for any Telegram
+# user, even one with no profile yet.
+LINK_PREFIX = "ak_"
+PURPOSES = ("login", "link")
 CALLBACK_PREFIX = "al:"
 CODE_TTL_MIN = 5
 TOKEN_DAYS = 90
@@ -63,42 +68,67 @@ def parse_start(payload: str) -> str | None:
     return challenge if _CHALLENGE_RE.match(challenge) else None
 
 
+def parse_link_start(payload: str) -> str | None:
+    """``ak_<challenge>`` (join an Apple-only account) -> the challenge."""
+    if not payload.startswith(LINK_PREFIX):
+        return None
+    challenge = payload[len(LINK_PREFIX):]
+    return challenge if _CHALLENGE_RE.match(challenge) else None
+
+
 def valid_code(code: str) -> bool:
     return bool(_CODE_RE.match(code or ""))
 
 
-def start_login(conn, user_id: int, challenge: str) -> str:
+def start_login(conn, user_id: int, challenge: str, purpose: str = "login") -> str:
     """A fresh one-time code for ``user_id``; older unused codes of the user
-    die, so only the newest button works."""
+    die, so only the newest button works. ``purpose``: ``login`` or
+    ``link`` (a code of one kind never works for the other)."""
+    if purpose not in PURPOSES:
+        raise ValueError(purpose)
     code = secrets.token_urlsafe(32)
     with conn.cursor() as cur:
         cur.execute("DELETE FROM app_login_codes WHERE user_id = %s AND used_at IS NULL", (user_id,))
         cur.execute("DELETE FROM app_login_codes WHERE created_at < now() - INTERVAL '1 day'")
-        cur.execute("INSERT INTO app_login_codes (code_hash, user_id, challenge) VALUES (%s, %s, %s)",
-                    (_hash(code), user_id, challenge))
+        cur.execute("INSERT INTO app_login_codes (code_hash, user_id, challenge, purpose) "
+                    "VALUES (%s, %s, %s, %s)", (_hash(code), user_id, challenge, purpose))
     conn.commit()
     return code
 
 
-def exchange(conn, code: str, verifier: str, device: str = "") -> tuple[int, str, datetime] | None:
-    """(user_id, token, expires_at) for a live code and the matching verifier,
-    else None. The code is used up either way, so a wrong verifier cannot be
-    retried against it."""
+def redeem(conn, code: str, verifier: str, purpose: str = "login") -> int | None:
+    """The Telegram user id behind a live code of ``purpose`` and the
+    matching verifier, else None. The code is used up either way, so a
+    wrong verifier cannot be retried against it."""
     if not valid_code(code) or not _VERIFIER_RE.match(verifier or ""):
         return None
     with conn.cursor() as cur:
         cur.execute(
             f"UPDATE app_login_codes SET used_at = now() WHERE code_hash = %s AND used_at IS NULL "
-            f"AND created_at > now() - INTERVAL '{CODE_TTL_MIN} minutes' RETURNING user_id, challenge",
+            f"AND created_at > now() - INTERVAL '{CODE_TTL_MIN} minutes' RETURNING user_id, challenge, purpose",
             (_hash(code),),
         )
         row = cur.fetchone()
     conn.commit()
     if not row or not hmac.compare_digest(str(row[1]), challenge_of(verifier)):
         return None
-    user_id = int(row[0])
-    if not enabled(user_id):
+    if (row[2] if len(row) > 2 else "login") != purpose:
         return None
+    return int(row[0])
+
+
+def exchange(conn, code: str, verifier: str, device: str = "") -> tuple[int, str, datetime] | None:
+    """(user_id, token, expires_at) for a live login code and the matching
+    verifier, else None."""
+    user_id = redeem(conn, code, verifier, "login")
+    if user_id is None or not enabled(user_id):
+        return None
+    token, expires = issue_token(conn, user_id, device)
+    return user_id, token, expires
+
+
+def issue_token(conn, user_id: int, device: str = "") -> tuple[str, datetime]:
+    """A new 90-day sliding Bearer token for ``user_id``."""
     token = secrets.token_urlsafe(32)
     expires = datetime.now(timezone.utc) + timedelta(days=TOKEN_DAYS)
     with conn.cursor() as cur:
@@ -106,7 +136,7 @@ def exchange(conn, code: str, verifier: str, device: str = "") -> tuple[int, str
                     "VALUES (%s, %s, %s, %s)",
                     (_hash(token), user_id, (device or "").strip()[:DEVICE_MAX] or None, expires))
     conn.commit()
-    return user_id, token, expires
+    return token, expires
 
 
 def user_for_token(conn, token: str) -> dict | None:

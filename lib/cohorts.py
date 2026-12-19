@@ -67,7 +67,12 @@ _USERS_LOCAL = """
                     THEN up.tz ELSE %(fallback_tz)s END AS etz
     ) z
     WHERE up.blocked_at IS NULL
+      AND (up.user_id >= -4503599627370496
+           OR EXISTS (SELECT 1 FROM push_devices pd WHERE pd.user_id = up.user_id))
 """
+# The second condition: an app-only account (lib/identity.py, ids below
+# -2**52) has no Telegram chat; it is in a cohort only with an iPhone push
+# device, so no AI summary is made for a message nobody can get.
 
 # Days since the user was last active: latest meal date, or signup if none.
 _INACTIVE_DAYS = """

@@ -550,7 +550,12 @@ def process_update(update: dict) -> None:
             source = "".join(c for c in _raw if c.isalnum() or c in "_-")[:64]
         # iPhone app login (/start al_<challenge>): not a signup source.
         login_challenge = _app_auth.parse_start(source) if source else None
-        if source.startswith(_app_auth.START_PREFIX):
+        login_purpose = "login"
+        # /start ak_<challenge>: join an Apple-only app account to this chat.
+        if source and login_challenge is None:
+            login_challenge = _app_auth.parse_link_start(source)
+            login_purpose = "link"
+        if source.startswith((_app_auth.START_PREFIX, _app_auth.LINK_PREFIX)):
             source = ""
 
         if not _is_allowed(user_id):
@@ -591,7 +596,8 @@ def process_update(update: dict) -> None:
         is_start = text.lower().startswith("/start")
         if is_start and user_id and login_challenge:
             app_login_handlers.handle_login_start(conn, chat_id, user_id, profile,
-                                                  user.get("language_code"), login_challenge)
+                                                  user.get("language_code"), login_challenge,
+                                                  purpose=login_purpose)
             return
         # stream J: invite link /start ref_<code> (N14). Records the inviter
         # for a brand-new user only; onboarding (stream E) runs as usual.

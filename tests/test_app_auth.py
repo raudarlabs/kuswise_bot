@@ -109,7 +109,7 @@ def test_bearer_calls_are_gated_by_app_login_not_app_ui(monkeypatch):
 
 def test_login_link_is_not_a_signup_source_and_comes_before_start():
     src = inspect.getsource(__import__("api.webhook", fromlist=["x"]))
-    assert "if source.startswith(_app_auth.START_PREFIX):" in src
+    assert "if source.startswith((_app_auth.START_PREFIX, _app_auth.LINK_PREFIX)):" in src
     i_login = src.index("app_login_handlers.handle_login_start(")
     assert i_login < src.index("privacy_handlers.on_message(conn, chat_id, user_id, text, profile)")
     assert i_login < src.index("            handle_start(\n")

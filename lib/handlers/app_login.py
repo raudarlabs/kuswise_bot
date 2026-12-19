@@ -26,14 +26,17 @@ def _t(key: str, locale: str, **kw) -> str:
 
 
 def handle_login_start(conn, chat_id: int, user_id: int, profile: dict | None,
-                       language_code: str | None, challenge: str) -> None:
+                       language_code: str | None, challenge: str, purpose: str = "login") -> None:
+    """``purpose="link"`` (/start ak_…) joins an Apple-only app account to
+    this Telegram account: any Telegram user may do it, even a new one with
+    no profile (the app account brings its own)."""
     from lib.database import profile_is_complete
     locale = (i18n_mod.locale_of(profile) if profile and profile.get("lang")
               else i18n_mod.normalize_lang(language_code))
     if not app_auth.enabled(user_id):
         send_message(chat_id, _t("app_login.unavailable", locale))
         return
-    if not profile_is_complete(profile):
+    if purpose == "login" and not profile_is_complete(profile):
         send_message(chat_id, _t("app_login.need_profile", locale))
         return
     host = _resolve_host()
@@ -41,10 +44,12 @@ def handle_login_start(conn, chat_id: int, user_id: int, profile: dict | None,
         error("app_login_no_host", user_id=user_id)
         send_message(chat_id, _t("app_login.unavailable", locale))
         return
-    code = app_auth.start_login(conn, user_id, challenge)
-    keyboard = {"inline_keyboard": [[{"text": _t("app_login.button", locale),
+    code = app_auth.start_login(conn, user_id, challenge, purpose)
+    link = purpose == "link"
+    keyboard = {"inline_keyboard": [[{"text": _t("apple_login.link_button" if link else "app_login.button", locale),
                                       "url": f"https://{host}/app-login?c={code}"}]]}
-    send_message(chat_id, _t("app_login.prompt", locale), reply_markup=keyboard)
+    send_message(chat_id, _t("apple_login.link_prompt" if link else "app_login.prompt", locale),
+                 reply_markup=keyboard)
 
 
 def notify_login(conn, user_id: int, device: str) -> None:
