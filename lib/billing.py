@@ -116,6 +116,11 @@ def parse_payload(payload: str | None) -> dict | None:
     return {"plan": parts[1], "user_id": int(parts[2])}
 
 
+def plan_offered(plan: str) -> bool:
+    """Restrict new sales without affecting existing renewals or refunds."""
+    return plan in PLANS and (plan == PLAN_MONTH or os.getenv("BILLING_MONTH_ONLY") != "1")
+
+
 def validate_checkout(query: dict) -> str | None:
     """Static checks of a ``pre_checkout_query``; None = OK, else a reason
     code (``billing_d.precheckout_<code>`` is the user-facing text).
@@ -130,6 +135,8 @@ def validate_checkout(query: dict) -> str | None:
         return "unavailable"
     if parsed["user_id"] != payer:
         return "other_user"
+    if not plan_offered(parsed["plan"]):
+        return "unavailable"
     plan = PLANS[parsed["plan"]]
     if query.get("currency") != CURRENCY or query.get("total_amount") != plan["stars"]:
         return "stale"
@@ -161,6 +168,8 @@ def create_invoice_link(plan: str, user_id: int, title: str, description: str,
     """Invoice link for ``plan``. The 30-day plan is a Stars subscription,
     which Telegram allows only via ``createInvoiceLink`` (``sendInvoice`` has
     no ``subscription_period``)."""
+    if not plan_offered(plan):
+        return None
     spec = PLANS[plan]
     payload: dict = {
         "title": title[:32],
@@ -609,9 +618,11 @@ def record_refunded_payment(conn, user_id: int, rp: dict, source: str = "telegra
     now = now or _now()
     store = _store_for(conn)
     charge_id = rp.get("telegram_payment_charge_id") or ""
+    payment = store.get_payment(charge_id)
+    if not payment or payment["user_id"] != int(user_id):
+        return False
     changed = store.mark_payment_refunded(charge_id, source, now)
     store.revoke_grant_for_charge(charge_id, now)
-    payment = store.get_payment(charge_id)
     if payment and payment.get("subscription_id"):
         sub = store.get_subscription(payment["subscription_id"])
         if sub and sub["state"] != STATE_REFUNDED:
@@ -713,13 +724,22 @@ def refund_payment(conn, user_id: int, charge_id: str, source: str,
         if "ALREADY_REFUNDED" not in desc.upper():
             error("billing_refund_failed", user_id=user_id, description=desc)
             return {"ok": False, "stars": payment["total_amount"], "description": desc}
+    cancel_pending = False
     if payment.get("subscription_id"):
         sub = store.get_subscription(payment["subscription_id"])
         if sub and sub["state"] not in (STATE_CANCELED, STATE_REFUNDED):
-            tg_set_subscription_canceled(user_id, sub["first_charge_id"], True)
+            result = tg_set_subscription_canceled(user_id, sub["first_charge_id"], True)
+            if not result.get("ok") and sub["last_charge_id"] != sub["first_charge_id"]:
+                result = tg_set_subscription_canceled(user_id, sub["last_charge_id"], True)
+            cancel_pending = not result.get("ok")
+        elif not sub:
+            cancel_pending = True
+    if cancel_pending:
+        error("billing_refund_cancel_unconfirmed", user_id=user_id)
     record_refunded_payment(conn, user_id, payment, source=source, now=now)
     info("billing_refunded", user_id=user_id, source=source, amount=payment["total_amount"])
-    return {"ok": True, "stars": payment["total_amount"], "description": ""}
+    return {"ok": True, "stars": payment["total_amount"], "description": "",
+            "cancel_pending": cancel_pending}
 
 
 # ---------------------------------------------------------------------------
@@ -797,6 +817,8 @@ def half_price_eligible(conn, user_id: int, now: datetime | None = None) -> bool
     ``PRICE_HALF_STARS``) for someone whose trial ended and who never paid.
     A Stars subscription cannot have a cheaper first period, so this is a
     one-off invoice without auto-renew (PLATFORM_CHECKS.md §4)."""
+    if not plan_offered(PLAN_HALF):
+        return False
     now = now or _now()
     store = _store_for(conn)
     if store.list_payments(int(user_id)):

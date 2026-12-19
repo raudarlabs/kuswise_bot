@@ -1212,8 +1212,9 @@ def _premium_blob(conn, user_id: int, profile: dict, locale: str) -> dict | None
         if not resumable:
             plans.append({"plan": billing.PLAN_MONTH,
                           "label": L["btn_month"].format(stars=billing.PRICE_MONTH_STARS)})
-        plans.append({"plan": billing.PLAN_YEAR,
-                      "label": L["btn_year"].format(stars=billing.PRICE_YEAR_STARS)})
+        if billing.plan_offered(billing.PLAN_YEAR):
+            plans.append({"plan": billing.PLAN_YEAR,
+                          "label": L["btn_year"].format(stars=billing.PRICE_YEAR_STARS)})
         if billing.half_price_eligible(conn, user_id):
             plans.append({"plan": billing.PLAN_HALF,
                           "label": L["btn_half"].format(stars=billing.PRICE_HALF_STARS)})
@@ -1329,7 +1330,7 @@ def _invoice_action(conn, action: str, user_id: int, profile: dict, locale: str,
     if action == "g_terms":
         billing.accept_terms(conn, user_id)
         return 200, {"ok": True}
-    if plan not in billing.PLANS:
+    if not billing.plan_offered(plan):
         return 400, {"ok": False, "error": "bad_plan"}
     if not billing.terms_accepted(conn, user_id):
         return 200, {"ok": False, "error": "terms"}

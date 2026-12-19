@@ -560,3 +560,12 @@ def test_legal_texts_match_the_drafts():
             src = open(os.path.join(ROOT, "legal", lang, fname), encoding="utf-8").read()
             block = re.findall(r"```text\n(.*?)\n```", src, re.S)[0]
             assert i18n._load(lang)[key] == block, (lang, key)
+
+
+@pytest.mark.parametrize("lang", ["uk", "en"])
+def test_month_only_terms_match_checkout(flag_on, sent, lang, monkeypatch):
+    from lib.handlers import privacy as h
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    h.handle_privacy_command(None, 10, 42, "/terms", {"lang": lang})
+    text = sent[-1][2]
+    assert "250" in text and "1990" not in text and "{" not in text

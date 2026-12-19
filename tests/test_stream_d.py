@@ -863,3 +863,55 @@ def test_admin_billing_render_and_actions(env, monkeypatch):
     status, data = ab.run_action(env.conn, {"action": "refund", "user_id": UID, "charge_id": "ch-adm"})
     assert status == 200 and data["stars"] == billing.PRICE_YEAR_STARS
     assert env.store.payments[-1]["refund_source"] == "admin"
+
+
+def test_receipt_and_premium_refund_require_confirmation_once(env):
+    first_sub_payment(env)
+    assert "pay:rf" in json.dumps(env.sent[0][2])
+    assert "pay:rf" in json.dumps(payments.premium_screen(env.conn, UID, {"lang": "en"})[1])
+    payments.handle_callback(env.conn, callback("pay:rf"), {"lang": "en"})
+    assert not env.tg.of("refundStarPayment")
+    assert not billing.refund_payment(env.conn, OTHER, "ch-1", "admin")["ok"]
+    assert not env.tg.of("refundStarPayment")
+    for _ in range(2):
+        payments.handle_callback(env.conn, callback("pay:rfy"), {"lang": "en"})
+    assert len(env.tg.of("refundStarPayment")) == 1
+    assert "pay:rf" not in json.dumps(payments.premium_screen(env.conn, UID, {"lang": "en"})[1])
+
+
+def test_refund_with_unconfirmed_cancel_warns_and_keeps_trial(env):
+    billing.start_trial_if_eligible(env.conn, UID)
+    first_sub_payment(env)
+    env.tg.responses["editUserStarSubscription"] = {"ok": False, "description": "timeout"}
+    payments.handle_callback(env.conn, callback("pay:rfy"), {"lang": "uk"})
+    assert uk("billing_d.check_renewal") in env.edits[-1][2]
+    assert billing.premium_status(env.conn, UID)["source"] == "trial"
+    assert env.store.payments[0]["refunded_at"] is not None
+
+
+def test_month_only_launch_rejects_old_buttons_and_invoices(env, monkeypatch):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": "en"}
+    _, kb = payments.premium_screen(env.conn, UID, profile)
+    assert "pay:b:m" in json.dumps(kb)
+    for plan in ("y", "h"):
+        assert "pay:b:" + plan not in json.dumps(kb)
+        payments.handle_callback(env.conn, callback("pay:a:" + plan), profile)
+        assert billing.validate_checkout(checkout(plan)["pre_checkout_query"]) == "unavailable"
+        assert billing.create_invoice_link(plan, UID, "test", "test", "test") is None
+    assert not env.tg.of("createInvoiceLink") and UID not in env.store.terms
+    payments.handle_callback(env.conn, callback("pay:a:m"), profile)
+    inv, = env.tg.of("createInvoiceLink")
+    assert inv["prices"][0]["amount"] == 250
+    assert inv["currency"] == "XTR" and inv["subscription_period"] == 2592000
+
+
+def test_old_trial_callback_before_first_meal_does_not_start_trial(env):
+    payments.handle_callback(env.conn, callback("pay:t"), {"lang": "en"})
+    assert not billing.is_premium(env.conn, UID)
+
+
+def test_wrong_refund_event_owner_cannot_revoke_grant(env):
+    first_sub_payment(env)
+    assert not billing.record_refunded_payment(env.conn, OTHER, {"telegram_payment_charge_id": "ch-1"})
+    assert billing.is_premium(env.conn, UID)

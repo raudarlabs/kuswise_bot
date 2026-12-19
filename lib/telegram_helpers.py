@@ -31,10 +31,12 @@ def _resolve_host() -> str:
     # On a preview (the staging test bot) VERCEL_URL names this one
     # deployment. The chat menu button keeps the URL it was given, so it kept
     # opening an old build after every push. The branch alias always serves
-    # the newest build of the branch. Production is unchanged.
+    # the newest build of the branch. Prefer the stable alias in production.
     branch_url = os.environ.get("VERCEL_BRANCH_URL", "").strip()
     if os.environ.get("VERCEL_ENV") == "preview" and branch_url:
         raw = branch_url
+    elif os.environ.get("VERCEL_ENV") == "production":
+        raw = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", "").strip() or raw
     if not raw:
         return ""
     # Add a scheme if missing so urlsplit populates netloc instead of path.
@@ -141,7 +143,7 @@ def _call(method: str, *, json: dict | None = None, data: dict | None = None,
                 retry_after = float(retry_after)
             except (TypeError, ValueError):
                 retry_after = 1.0
-            if retry_after <= RETRY_AFTER_MAX_S:
+            if retry_after <= RETRY_AFTER_MAX_S and (timeout >= 5 or method not in ("setChatMenuButton", "setMyCommands")):
                 time.sleep(retry_after)
                 continue
         return body
@@ -247,6 +249,10 @@ def send_message(chat_id: int, text: str, reply_markup: dict | None = None) -> d
     """sendMessage with HTML. Text over 4096 chars goes out as several
     messages; the keyboard rides on the last one. Returns the response of
     the first failed chunk, otherwise of the last chunk."""
+    from lib.ui_sync import pending_for
+    refresh = pending_for(chat_id)
+    if refresh and reply_markup is None:
+        reply_markup = refresh.keyboard
     chunks = split_message(text or "")
     resp: dict = {"ok": False, "error": "empty"}
     for i, chunk in enumerate(chunks):
@@ -261,6 +267,8 @@ def send_message(chat_id: int, text: str, reply_markup: dict | None = None) -> d
         resp = _send_text("sendMessage", payload)
         if not (isinstance(resp, dict) and resp.get("ok")):
             return resp
+    if refresh and chunks and reply_markup == refresh.keyboard:
+        refresh.delivered = True
     return resp
 
 
@@ -906,7 +914,7 @@ def dashboard_inline_keyboard(locale: str = "en", user_id: int | None = None) ->
     }
 
 
-def set_chat_menu_button(chat_id: int | None = None, locale: str = "en") -> dict:
+def set_chat_menu_button(chat_id: int | None = None, locale: str = "en", *, timeout=10) -> dict:
     """Register a persistent Mini App button as the bot's chat menu button
     (the icon left of the input area). When chat_id is given, applies to that
     specific chat (the global-default setChatMenuButton call sometimes doesn't
@@ -921,13 +929,14 @@ def set_chat_menu_button(chat_id: int | None = None, locale: str = "en") -> dict
     }
     if chat_id is not None:
         payload["chat_id"] = chat_id
-    return _call("setChatMenuButton", json=payload)
+    return _call("setChatMenuButton", json=payload, timeout=timeout)
 
 
 def set_my_commands(
     commands: list[dict],
     language_code: str | None = None,
     scope: dict | None = None,
+    *, timeout=10,
 ) -> dict:
     """Register the bot's native command menu (the blue 'Menu' button).
 
@@ -940,4 +949,4 @@ def set_my_commands(
         payload["language_code"] = language_code
     if scope:
         payload["scope"] = scope
-    return _call("setMyCommands", json=payload)
+    return _call("setMyCommands", json=payload, timeout=timeout)

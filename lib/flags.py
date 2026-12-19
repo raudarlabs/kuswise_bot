@@ -26,6 +26,7 @@ KNOWN_FLAGS: frozenset[str] = frozenset({
     "diary_v2",       # stream E: new onboarding + one-step logging
     "wellbeing",      # stream F: wellbeing logs, delayed question, tone
     "memory",         # stream H: history questions, memory card
+    "ui_sync",        # refresh native Telegram menus on interaction
     "billing",        # stream D: Telegram Stars payments and tiers
     "privacy_cmds",   # stream G: /privacy /terms /delete /export
     "growth",         # stream J: sharing, guest mode, emoji status

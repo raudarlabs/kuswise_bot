@@ -104,7 +104,11 @@ def handle_privacy_command(conn, chat_id: int, user_id: int, cmd: str, profile) 
     if cmd == "/privacy":
         send_privacy(conn, chat_id, user_id, profile)
     elif cmd == "/terms":
-        send_message(chat_id, _t("terms.short", profile, **privacy.legal_values()))
+        from lib import billing
+        template = _t("terms.short", profile)
+        if not billing.plan_offered(billing.PLAN_YEAR):
+            template = "\n".join(line for line in template.splitlines() if "{price_year}" not in line)
+        send_message(chat_id, template.format(**privacy.legal_values()))
     elif cmd in DELETE_COMMANDS:
         ts = int(time.time())
         send_message(chat_id, _t("privacy.delete_confirm", profile), reply_markup={

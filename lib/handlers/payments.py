@@ -219,7 +219,10 @@ def _on_successful_payment(conn, message: dict) -> None:
     else:
         text = _t("billing_d.paid_ok", profile, date=until)
         text += "\n\n" + _t("billing_d.telegram_cant_help", profile)
-        send_message(chat_id, text)
+        kb = None
+        if chat_id == uid and _can_refund(conn, uid, sp.get("telegram_payment_charge_id")):
+            kb = {"inline_keyboard": [[_btn(_t("billing_d.btn_refund_first", profile), "pay:rf")]]}
+        send_message(chat_id, text, reply_markup=kb)
     kind = "renewal" if res["renewal"] else "new"
     _notify_admin(f"⭐ Payment ({kind}): plan {res['plan']}, {stars}⭐, user {uid}")
 
@@ -284,6 +287,15 @@ def _resumable(st: dict) -> bool:
     return exp > billing._now()
 
 
+def _can_refund(conn, uid, charge_id=None):
+    if not billing.SELF_SERVE_REFUND:
+        return False
+    eligibility = billing.refund_eligibility(conn, uid)
+    return eligibility["status"] == "eligible" and (
+        charge_id is None or eligibility["payment"]["telegram_payment_charge_id"] == charge_id
+    )
+
+
 def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
     st = billing.premium_status(conn, uid)
     sub = st.get("subscription")
@@ -314,11 +326,14 @@ def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
             rows.append([_btn(_t("billing_d.btn_resume_renew", profile), "pay:r")])
         else:
             rows.append([_btn(_t("billing_d.btn_month", profile, stars=billing.PRICE_MONTH_STARS), "pay:b:m")])
-        rows.append([_btn(_t("billing_d.btn_year", profile, stars=billing.PRICE_YEAR_STARS), "pay:b:y")])
+        if billing.plan_offered(billing.PLAN_YEAR):
+            rows.append([_btn(_t("billing_d.btn_year", profile, stars=billing.PRICE_YEAR_STARS), "pay:b:y")])
         if billing.half_price_eligible(conn, uid):
             rows.append([_btn(_t("billing_d.btn_half", profile, stars=billing.PRICE_HALF_STARS), "pay:b:h")])
         if not st["active"] and billing.trial_eligible(conn, uid) and billing.has_meals(conn, uid):
             rows.append([_btn(_t("billing_d.btn_trial", profile, days=billing.TRIAL_DAYS), "pay:t")])
+    if _can_refund(conn, uid):
+        rows.append([_btn(_t("billing_d.btn_refund_first", profile), "pay:rf")])
     return text, {"inline_keyboard": rows}
 
 
@@ -367,6 +382,9 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
     elif action == "x":
         show(_t("billing_d.closed", profile))
     elif action in ("b", "a") and plan in billing.PLANS:
+        if not billing.plan_offered(plan):
+            show(_t("billing_d.action_failed", profile))
+            return
         if action == "a":
             billing.accept_terms(conn, uid)
         if not billing.terms_accepted(conn, uid):
@@ -395,7 +413,7 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
         key = "billing_d.canceled_ok" if action == "cy" else "billing_d.resumed_ok"
         show(_t(key, profile, date=_date(sub["expires_at"], profile)))
     elif action == "t":
-        end = billing.start_trial_if_eligible(conn, uid)
+        end = billing.start_trial_if_eligible(conn, uid) if billing.has_meals(conn, uid) else None
         if end:
             show(_t("billing_d.trial_started", profile, days=billing.TRIAL_DAYS, date=_date(end, profile)))
         else:
@@ -414,6 +432,9 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
 
 
 def _terms_prompt(profile) -> str:
+    if not billing.plan_offered(billing.PLAN_YEAR):
+        return _t("billing_d.terms_month", profile, price_month=billing.PRICE_MONTH_STARS,
+                  refund_days=billing.REFUND_WINDOW_DAYS)
     return _t("billing_d.terms_accept_prompt", profile,
               price_month=billing.PRICE_MONTH_STARS,
               price_year=billing.PRICE_YEAR_STARS,
@@ -475,7 +496,11 @@ def _refund_do(conn, uid: int, profile, show) -> None:
         show(_t("billing_d.action_failed", profile))
         _notify_admin(f"⚠️ Self-serve refund failed for user {uid}: {res['description'][:200]}")
         return
-    show(_t("billing_d.paysupport_refunded", profile, stars=res["stars"]))
+    text = _t("billing_d.paysupport_refunded", profile, stars=res["stars"])
+    if res.get("cancel_pending"):
+        text += "\n\n" + _t("billing_d.check_renewal", profile)
+        _notify_admin(f"⚠️ Check Stars renewal after refund for user {uid}")
+    show(text)
     _notify_admin(f"↩️ Self-serve refund: {res['stars']}⭐, user {uid}")
 
 
