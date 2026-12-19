@@ -568,4 +568,4 @@ def test_month_only_terms_match_checkout(flag_on, sent, lang, monkeypatch):
     monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
     h.handle_privacy_command(None, 10, 42, "/terms", {"lang": lang})
     text = sent[-1][2]
-    assert "250" in text and "1990" not in text and "{" not in text
+    assert "100" in text and "250" not in text and "1990" not in text and "{" not in text

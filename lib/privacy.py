@@ -41,7 +41,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from lib import flags
+from lib import billing, flags
 
 FLAG = "privacy_cmds"
 
@@ -66,9 +66,9 @@ LEGAL_VALUES: dict[str, Any] = {
     "inactive_months": INACTIVE_MONTHS,
     "ai_raw_days": AI_RAW_RETENTION_DAYS,
     "payments_years": PAYMENTS_RETENTION_YEARS,
-    "price_month": 250,               # plan §11, not approved
-    "price_year": 1990,               # plan §11, not approved
-    "trial_days": 7,                  # plan §11, not approved
+    "price_month": billing.PRICE_MONTH_STARS,
+    "price_year": billing.PRICE_YEAR_STARS,
+    "trial_days": billing.TRIAL_DAYS,
     "operator_name": "[TBD operator_name]",
     "support_contact": "[TBD support_contact]",
     "governing_law": "[TBD governing_law]",

@@ -42,16 +42,19 @@ from lib.log import error, info
 # 4, 6, 7, 9; legal/README.md §2). One place on purpose: the terms texts,
 # invoices, pre-checkout validation and the admin page all read from here.
 # ---------------------------------------------------------------------------
-PRICE_MONTH_STARS = 250       # 30-day subscription, auto-renews; approved by the owner 2026-12-19
+# Revisit pricing for new subscribers at iPhone launch. Never reprice an
+# existing Telegram agreement or use the reference price for checkout.
+BASE_MONTH_STARS = 260
+PRICE_MONTH_STARS = 100
 PRICE_YEAR_STARS = 1990       # one-off, 365 days, no auto-renew
-PRICE_HALF_STARS = 125        # N13 "first month half price": one-off 30 days
+PRICE_HALF_STARS = PRICE_MONTH_STARS // 2        # N13 "first month half price": one-off 30 days
 TRIAL_DAYS = 7                # our own trial, Stars have none (PLATFORM_CHECKS §4)
 LAUNCH_GIFT_DAYS = 30         # gift to existing users at 2.0 launch
 GRACE_HOURS = 24              # after a renewal is due / failed
 REFUND_WINDOW_DAYS = 7        # first Premium payment, no questions (terms §4)
 SELF_SERVE_REFUND = True      # refund the first payment from /paysupport without the owner
 SUPPORT_RESPONSE_DAYS = 2     # legal {support_response_days}
-TERMS_VERSION = "2026-12-16-draft"  # bump when legal/*/terms.md changes
+TERMS_VERSION = "2026-12-20-launch-100"  # bump when legal/*/terms.md changes
 
 SUBSCRIPTION_PERIOD_S = 2592000  # the only period Telegram allows (30 days)
 SUBSCRIPTION_MAX_STARS = 10000   # Telegram limit for a subscription price

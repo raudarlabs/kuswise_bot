@@ -318,6 +318,10 @@ def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
         _t("billing_d.screen_footer", profile),
     ])
 
+    if not _renewing(st) and not _resumable(st) and billing.PRICE_MONTH_STARS < billing.BASE_MONTH_STARS:
+        text += "\n\n" + _t("billing_d.launch_offer", profile,
+                            base=billing.BASE_MONTH_STARS, stars=billing.PRICE_MONTH_STARS,
+                            saving=billing.BASE_MONTH_STARS - billing.PRICE_MONTH_STARS)
     rows: list[list[dict]] = []
     if _renewing(st):
         rows.append([_btn(_t("billing_d.btn_cancel_renew", profile), "pay:c")])

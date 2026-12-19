@@ -579,7 +579,7 @@ def test_self_refund_of_first_payment_within_7_days(env):
     n = len(env.sent)
     payments.handle_payment_message(env.conn, {
         "from": {"id": UID}, "chat": {"id": UID},
-        "refunded_payment": {"currency": "XTR", "total_amount": 250,
+        "refunded_payment": {"currency": "XTR", "total_amount": billing.PRICE_MONTH_STARS,
                              "invoice_payload": f"kw1:m:{UID}:abcd1234",
                              "telegram_payment_charge_id": "ch-1"}})
     assert len(env.sent) == n
@@ -616,7 +616,7 @@ def test_refund_failure_keeps_premium(env):
 def test_refund_by_telegram_revokes_once(env):
     first_sub_payment(env)
     msg = {"from": {"id": UID}, "chat": {"id": UID}, "refunded_payment": {
-        "currency": "XTR", "total_amount": 250, "invoice_payload": f"kw1:m:{UID}:abcd1234",
+        "currency": "XTR", "total_amount": billing.PRICE_MONTH_STARS, "invoice_payload": f"kw1:m:{UID}:abcd1234",
         "telegram_payment_charge_id": "ch-1"}}
     payments.handle_payment_message(env.conn, msg)
     payments.handle_payment_message(env.conn, msg)
@@ -902,7 +902,7 @@ def test_month_only_launch_rejects_old_buttons_and_invoices(env, monkeypatch):
     assert not env.tg.of("createInvoiceLink") and UID not in env.store.terms
     payments.handle_callback(env.conn, callback("pay:a:m"), profile)
     inv, = env.tg.of("createInvoiceLink")
-    assert inv["prices"][0]["amount"] == 250
+    assert inv["prices"][0]["amount"] == 100
     assert inv["currency"] == "XTR" and inv["subscription_period"] == 2592000
 
 
@@ -930,3 +930,21 @@ def test_trial_starts_on_first_visit_only_for_enabled_returning_users(env, monke
     assert not billing.is_premium(env.conn, UID)
     monkeypatch.setenv("FEATURE_TESTERS", str(OTHER))
     assert billing.trial_on_visit(env.conn, OTHER, profile) == T0 + timedelta(days=15)
+
+
+@pytest.mark.parametrize("locale", ["uk", "en"])
+def test_launch_offer_and_stale_invoices(env, monkeypatch, locale):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": locale}
+    text, kb = payments.premium_screen(env.conn, UID, profile)
+    assert "<s>260 ⭐</s>" in text and "160 ⭐" in text and "100 ⭐" in text
+    assert "100" in kb["inline_keyboard"][0][0]["text"]
+    for amount in [250, 260]:
+        payments.handle_early_update(checkout("m", amount=amount))
+        assert not env.tg.of("answerPreCheckoutQuery")[-1]["ok"]
+    assert billing.validate_checkout(checkout("m", amount=100)["pre_checkout_query"]) is None
+    first_sub_payment(env)
+    payments.handle_callback(env.conn, callback("pay:rf"), profile)
+    assert "100" in env.edits[-1][2]
+    payments.handle_callback(env.conn, callback("pay:rfy"), profile)
+    assert "100" in env.edits[-1][2]
