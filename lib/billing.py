@@ -42,7 +42,7 @@ from lib.log import error, info
 # 4, 6, 7, 9; legal/README.md §2). One place on purpose: the terms texts,
 # invoices, pre-checkout validation and the admin page all read from here.
 # ---------------------------------------------------------------------------
-PRICE_MONTH_STARS = 250       # 30-day subscription, auto-renews
+PRICE_MONTH_STARS = 250       # 30-day subscription, auto-renews; approved by the owner 2026-12-19
 PRICE_YEAR_STARS = 1990       # one-off, 365 days, no auto-renew
 PRICE_HALF_STARS = 125        # N13 "first month half price": one-off 30 days
 TRIAL_DAYS = 7                # our own trial, Stars have none (PLATFORM_CHECKS §4)
