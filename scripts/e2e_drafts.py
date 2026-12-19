@@ -211,6 +211,15 @@ def main():
           pred=lambda b: b["meal"]["draft"] and b["asks"] == [])
     conf = check("meal_confirm", call(base, tma, {"action": "meal_confirm", "id": dmid}),
                  pred=lambda b: b["meal"]["id"] > 0 and b["meal"]["draft"] is False)
+    from lib.database import get_conn as _gc
+    _c = _gc()
+    with _c.cursor() as _cur:
+        _cur.execute("SELECT payload FROM scheduled_jobs WHERE kind = 'wellbeing.ask' AND status = 'pending'")
+        _ids = [int(x) for (pl,) in _cur.fetchall()
+                for x in ((pl if isinstance(pl, dict) else json.loads(pl)).get("meal_ids") or [])]
+    _c.close()
+    check("confirmed app draft plans the wellbeing question", (200, {"ids": _ids}),
+          pred=lambda b: (conf.get("meal") or {}).get("id") in _ids)
     check("meal_confirm again: the same meal", call(base, tma, {"action": "meal_confirm", "id": dmid}),
           pred=lambda b: b["meal"]["id"] == (conf.get("meal") or {}).get("id"))
     check("day counts it now", call(base, tma, {"action": "day"}),

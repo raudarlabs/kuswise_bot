@@ -191,6 +191,22 @@ def main():
     st, resp = notify.send(conn, uid, "wellbeing", push_ok=False, telegram=lambda: {"ok": True})
     check("push_ok=False stays in Telegram", st == "sent", st)
 
+    # The wellbeing question is a follow-up the person chose: it comes while
+    # they are active, with "ideas" off and a full day, and goes as a push.
+    sql(conn, "DELETE FROM notify_log")
+    notify.touch_active(conn, uid)
+    notify.set_prefs(conn, uid, {"ideas": False})
+    check("wellbeing while active, ideas off -> allowed",
+          notify.decide(conn, uid, "wellbeing").allow, notify.decide(conn, uid, "wellbeing"))
+    p = len(PUSHES)
+    st, resp = notify.send(conn, uid, "wellbeing", push_body="Як ти почуваєшся? борщ",  # noqa: i18n
+                           telegram=lambda: {"ok": True})
+    check("wellbeing -> push to /add/mood", st == "pushed" and PUSHES[p]["data"]["url"] == "/add/mood",
+          PUSHES[p:])
+    check("wellbeing takes no daily room", notify._counts(conn, uid, notify._local(conn, uid, None)
+                                                         .date().isoformat())[0] == 0)
+    notify.set_prefs(conn, uid, {"ideas": True})
+
     # Expo says the device is gone: removed, Telegram instead.
     EXPO["ticket"] = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
     sql(conn, "DELETE FROM notify_log")

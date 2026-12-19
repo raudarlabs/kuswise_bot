@@ -50,12 +50,17 @@ KINDS: dict[str, tuple[str, str, int]] = {
     "morning": ("ideas", "/today", 10800),
     "streak": ("ideas", "/today", 10800),
     "winback": ("ideas", "/today", 10800),
-    "wellbeing": ("ideas", "/add/mood", 7200),
+    "wellbeing": ("followup", "/add/mood", 7200),
     "offer": ("offers", "/profile/premium", 10800),
     "billing": ("service", "/profile/subscription", 10800),
     "service": ("service", "/today", 10800),
 }
-CATEGORIES = ("service", "reminders", "summaries", "ideas", "offers")
+CATEGORIES = ("service", "followup", "reminders", "summaries", "ideas", "offers")
+# "followup": an answer the person asked for themselves (the wellbeing question
+# after a meal, at the delay they chose). It has its own off switch and daily
+# limit (lib/wellbeing.py), so only the night rule applies here: no activity
+# wait, no switches, and it neither uses nor takes the daily room.
+UNCAPPED = ("service", "followup")
 SWITCHES = ("summaries", "ideas", "offers")
 # Capped messages already sent today before this category is refused.
 # Everything but summaries stops one earlier, so the evening summary (the
@@ -201,7 +206,7 @@ def _counts(conn, user_id: int, day: str) -> tuple[int, dict[str, int], int]:
                     "AND status IN ('sent', 'pushed') AND created_at > now() - INTERVAL '7 days'",
                     (user_id,))
         mornings = int((cur.fetchone() or [0])[0])
-    capped = sum(v for k, v in per_kind.items() if category_of(k) != "service")
+    capped = sum(v for k, v in per_kind.items() if category_of(k) not in UNCAPPED)
     per: dict[str, int] = {}
     for k, v in per_kind.items():
         g = group_of(k)
@@ -230,6 +235,8 @@ def decide(conn, user_id: int, kind: str, profile: dict | None = None,
     local = _local(conn, user_id, profile)
     if is_night(local):
         return Decision(False, channel, "night")
+    if category == "followup":
+        return Decision(True, channel)
     if category in SWITCHES:
         if profile is None:
             from lib.database import get_profile
@@ -261,7 +268,7 @@ def _log(conn, user_id: int, kind: str, channel: str | None, status: str, reason
                         "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
                         (user_id, kind, category_of(kind), channel, status, reason or None, day))
             lid = int(cur.fetchone()[0])
-            if status in ("sent", "pushed") and category_of(kind) != "service":
+            if status in ("sent", "pushed") and category_of(kind) not in UNCAPPED:
                 cur.execute("INSERT INTO notify_state (user_id, unanswered) VALUES (%s, 1) "
                             "ON CONFLICT (user_id) DO UPDATE SET unanswered = notify_state.unanswered + 1",
                             (user_id,))

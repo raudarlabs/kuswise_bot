@@ -693,6 +693,36 @@ def question_text(meals: list[tuple], profile, morning: bool) -> str:
     return text + "\n\n" + _t("wellbeing.ask_hint", profile)
 
 
+def push_text(meals: list[tuple], profile, morning: bool) -> str:
+    """The question as one plain line for a push: the question and the dishes."""
+    from lib.telegram_helpers import html_to_plain
+    key = "wellbeing.ask_morning" if morning else "wellbeing.ask"
+    text = html_to_plain(_t(key, profile)).strip()
+    dishes = html_to_plain(_dish_list(meals, profile))
+    return f"{text} {dishes}".strip() if dishes else text
+
+
+def plan_after_app_save(conn, user_id: int, meal_id: int) -> None:
+    """A meal saved outside the chat card (the app: quick log, a confirmed or
+    auto-saved draft, eat again, barcode, menu): plan the question as the
+    chat card does. Never raises; ``plan_question`` keeps a meal that is
+    already in the pending question as it is."""
+    try:
+        if not user_id or not meal_id or not is_active(user_id):
+            return
+        from lib import diary
+        from lib.database import get_profile
+        meal = diary.get_meal(conn, int(meal_id), int(user_id)) or {}
+        eaten = parse_time(meal.get("eaten_at")) or parse_time(meal.get("created_at"))
+        plan_question(conn, int(user_id), int(meal_id), eaten, get_profile(conn, int(user_id)) or {})
+    except Exception as exc:
+        _log("wellbeing_app_plan_failed", exc, user_id=user_id)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
 def _send(user_id: int, text: str, reply_markup: dict | None = None) -> dict:
     from lib.telegram_helpers import send_message
     return send_message(user_id, text, reply_markup=reply_markup)
@@ -749,8 +779,12 @@ def run_ask(conn, job) -> None:
         return
     meal_ids = [int(m[0]) for m in meals]
     ask_id = create_ask(conn, uid, meal_ids)
-    # Telegram only: the answer buttons belong to this ask (push_ok=False).
-    _, resp = notify.send(conn, uid, "wellbeing", profile=profile, push_ok=False,
+    # With the iPhone app the question comes as a push that opens the app's
+    # wellbeing screen (/add/mood, answered with wellbeing_add); otherwise in
+    # the chat with this ask's buttons. An app-only account (no Telegram) can
+    # only get the push.
+    _, resp = notify.send(conn, uid, "wellbeing", profile=profile,
+                          push_body=push_text(meals, profile, morning),
                           telegram=lambda: _send(uid, question_text(meals, profile, morning),
                                                  {"inline_keyboard": question_keyboard(ask_id, profile)}))
     if resp is None:

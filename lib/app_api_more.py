@@ -115,6 +115,8 @@ def _saved_meal(ctx, analysis: dict) -> dict:
     saved = dh.save_analysed(ctx.conn, ctx.user_id, ctx.profile, analysis, raw, note="",
                              meal_type=_meal_type_by_local_hour(ctx.profile))
     ctx.conn.commit()
+    from lib import wellbeing
+    wellbeing.plan_after_app_save(ctx.conn, ctx.user_id, int(saved["meal_id"]))
     meal = diary.get_meal(ctx.conn, saved["meal_id"], ctx.user_id) or {"id": saved["meal_id"]}
     return _meal_full(ctx, meal)
 

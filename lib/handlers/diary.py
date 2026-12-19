@@ -1360,6 +1360,11 @@ def after_draft_saved(conn, user_id: int, res: dict, *, auto: bool) -> None:
         except Exception as exc:
             safe_rollback(conn)
             error("draft_trial_start_failed", exc=exc, user_id=user_id)
+    if draft.get("source") != "chat":
+        # The chat card plans the wellbeing question through its hooks; a
+        # draft saved from the app has no card, so plan it here.
+        from lib import wellbeing
+        wellbeing.plan_after_app_save(conn, user_id, int(res["meal_id"]))
 
 
 def quick_log_button(conn, user_id: int, locale: str) -> dict:

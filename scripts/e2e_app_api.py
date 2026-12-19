@@ -107,6 +107,15 @@ def main():
     added = check("meal_add text", call(base, auth, {"action": "meal_add", "text": "омлет з двох яєць"}),  # noqa: i18n
                   pred=lambda b: b["meal"]["kcal"] > 0 and len(b["meal"]["items"]) == 3)
     new_id = (added.get("meal") or {}).get("id", 0)
+    _c = get_conn()
+    with _c.cursor() as _cur:
+        _cur.execute("SELECT payload FROM scheduled_jobs WHERE kind = 'wellbeing.ask' AND user_id = %s "
+                     "AND status = 'pending'", (e.UID,))
+        _jobs = [r[0] for r in _cur.fetchall()]
+    _c.close()
+    _ids = [int(x) for j in _jobs for x in ((j if isinstance(j, dict) else json.loads(j)).get("meal_ids") or [])]
+    check("meal_add plans the wellbeing question", (200, {"jobs": _jobs}),
+          pred=lambda b: len(_jobs) == 1 and new_id in _ids)
     photo_meal = check("meal_add photo + type", call(base, auth, {"action": "meal_add", "photo": jpeg,
                                                                   "type": "dinner"}),
                        pred=lambda b: b["meal"]["type"] == "dinner" and b["meal"]["has_photo"])

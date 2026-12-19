@@ -713,6 +713,9 @@ def act_meal_confirm(ctx: Ctx, body: dict) -> Result:
                 ctx.conn.rollback()
                 from lib.log import error
                 error("app_trial_start_failed", exc=exc, user_id=ctx.user_id)
+        if res["draft"].get("source") != "chat":
+            from lib import wellbeing
+            wellbeing.plan_after_app_save(ctx.conn, ctx.user_id, int(res["meal_id"]))
     meal = diary.get_meal(ctx.conn, int(res["meal_id"]), ctx.user_id)
     if not meal:
         return err(404, "not_found")
@@ -836,6 +839,9 @@ def act_meal_add(ctx: Ctx, body: dict) -> Result:
         except Exception as exc:
             from lib.log import error
             error("app_trial_start_failed", exc=exc, user_id=ctx.user_id)
+    ctx.conn.commit()
+    from lib import wellbeing
+    wellbeing.plan_after_app_save(ctx.conn, ctx.user_id, int(saved["meal_id"]))
     meal = diary.get_meal(ctx.conn, saved["meal_id"], ctx.user_id) or {"id": saved["meal_id"]}
     return 200, {"meal": _meal_full(ctx, meal), "asks": sorted(asks),
                  "tip": _say(ctx, tip_key) if tip_key else None,
@@ -1065,8 +1071,10 @@ def act_meal_relog(ctx: Ctx, body: dict) -> Result:
     new_id = clone_meal_for_today(ctx.conn, int(src["id"]), ctx.user_id, mtype)
     if not new_id:
         return err(404, "not_found")
-    from lib import meal_photos
+    from lib import meal_photos, wellbeing
     meal_photos.copy(ctx.conn, ctx.user_id, int(src["id"]), int(new_id))
+    ctx.conn.commit()
+    wellbeing.plan_after_app_save(ctx.conn, ctx.user_id, int(new_id))
     return 200, {"meal": _meal_full(ctx, diary.get_meal(ctx.conn, new_id, ctx.user_id) or {"id": new_id})}
 
 

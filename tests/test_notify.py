@@ -92,7 +92,27 @@ def test_every_proactive_stream_goes_through_the_gate():
     r = _src("lib/routine.py")
     assert 'notify.precheck(conn, uid, notify_kind' in r and "notify.send(conn, uid, notify_kind" in r
     w = _src("lib/wellbeing.py")
-    assert 'notify.precheck(conn, uid, "wellbeing"' in w and "push_ok=False" in w
+    assert 'notify.precheck(conn, uid, "wellbeing"' in w and "push_body=push_text(" in w
+    assert "push_ok=False" not in w.split("def run_ask", 1)[1]
+
+
+def test_wellbeing_is_a_followup_outside_the_daily_room():
+    # The question the person chose after a meal: night rule only, no
+    # "ideas" switch or one-a-day group, and it takes no room from others.
+    assert notify.category_of("wellbeing") == "followup"
+    assert notify.group_of("wellbeing") is None
+    assert "followup" in notify.UNCAPPED and "followup" not in notify.SWITCHES
+    src = inspect.getsource(notify.decide)
+    assert src.index('"night")') < src.index('category == "followup"') < src.index("SWITCHES")
+
+
+def test_app_saved_meals_plan_the_wellbeing_question():
+    # No chat card for app meals, so every app save path plans it itself.
+    hook = "wellbeing.plan_after_app_save("
+    assert _src("lib/app_api.py").count(hook) == 3          # meal_add, meal_confirm, meal_relog
+    assert hook in _src("lib/app_api_more.py")              # barcode, menu
+    d = _src("lib/handlers/diary.py")
+    assert hook in d.split("def after_draft_saved", 1)[1].split("\ndef ", 1)[0]
 
 
 def test_activity_is_recorded():
