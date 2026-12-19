@@ -8,3 +8,5 @@ Pillow>=13.0,<14  # 13.0: fixes for the 2026 CVEs found by pip-audit (FIX_PLAN 2
 # F-12 QR code on recap card → links to @kuswise_bot so anyone seeing the
 # share can scan and open the bot.
 qrcode>=7.4,<9
+# Downloadable, searchable diary reports with embedded Ukrainian fonts.
+reportlab>=4.5.1,<5

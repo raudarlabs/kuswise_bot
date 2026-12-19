@@ -20,12 +20,13 @@ Security:
 
 Tariff (plan §3): the free tier gets the last 7 days by link; Premium (or
 anyone while billing is off) chooses the period and gets dish photos.
-"PDF" is the browser's "Save as PDF" on a print-friendly page.
+The PDF is a separate download, authorised on each request.
 """
 from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -89,7 +90,9 @@ def allowed_periods(full: bool) -> tuple[int, ...]:
 
 
 def report_url(token: str) -> str:
-    """Absolute URL of the report page (same host as the Mini App)."""
+    """Only send tokens to the domain attached to this environment."""
+    if os.environ.get("VERCEL_ENV") == "preview" and os.environ.get("VERCEL_GIT_COMMIT_REF") == "staging":
+        return f"https://reports.kuswise.com/api/report?t={token}"
     from lib.telegram_helpers import _resolve_host  # shared VERCEL_URL check
     host = _resolve_host() or "invalid.invalid"
     return f"https://{host}/api/report?t={token}"
@@ -347,16 +350,33 @@ def _date_label(d, locale: str) -> str:
 
 
 _CSS = """
-body{font-family:-apple-system,Segoe UI,Roboto,Noto Sans,sans-serif;margin:0;background:#F6F0E5;color:#332B21}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{line-height:1.45;overflow-wrap:anywhere;font-family:-apple-system,Segoe UI,Roboto,Noto Sans,sans-serif;margin:0;background:#F6F0E5;color:#332B21}
 main{max-width:820px;margin:0 auto;padding:24px 16px 48px}
 h1{font-size:26px;margin:0 0 4px;font-family:Literata,Georgia,serif;font-style:italic;font-weight:500}h2{font-size:18px;margin:28px 0 8px}
 .muted{color:#776348;font-size:14px}.card{background:#FFFAF0;border:1px solid #D6C5A7;border-radius:17px;padding:14px 16px;margin:10px 0}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:6px 4px;border-bottom:1px solid #E7DAC2;
-vertical-align:top}th{color:#9C460A;font-weight:600}td.n,th.n{text-align:right;white-space:nowrap}
-.tot td{font-weight:600;border-bottom:none}img.ph{width:64px;height:64px;object-fit:cover;border-radius:8px}
+vertical-align:top}th{color:#9C460A;font-weight:600}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.tot td{font-weight:600;border-bottom:none}img.ph{width:64px;max-width:100%;height:64px;object-fit:cover;border-radius:8px}
 .note{background:#F8DDB9;border-radius:8px;padding:10px 12px;font-size:14px}
 .btn{display:inline-block;background:#805B22;color:#FFF6E5;border:0;border-radius:999px;padding:11px 18px;font-size:15px;font-weight:600;
 text-decoration:none;cursor:pointer}footer{margin-top:36px;font-size:14px;color:#776348}
+table:not(.diary) td:first-child{width:34%;color:#776348}
+.diary td:first-child,.diary th:first-child{width:4em}
+.diary .n{width:6em}
+@media screen and (max-width:600px){
+ main{padding:20px 14px 36px}.card{padding:10px 14px}h1{font-size:24px}h2{margin-top:20px}
+ table,tbody{display:block}tr{display:grid;gap:3px;border-bottom:1px solid #E7DAC2;padding:10px 0}
+ tr:last-child{border:0}td,th{padding:0;border:0}td.n{text-align:left}
+ table:not(.diary) td:first-child{width:auto;font-size:13px;text-align:left}
+ .diary tr{grid-template-columns:3.5em minmax(0,1fr);gap:5px 8px}
+ .diary tr:first-child{display:none}.diary td:first-child,.diary td.n{width:auto}
+ .diary td:first-child{color:#776348}.diary td:nth-child(2){font-size:15px}
+ .diary td.n{grid-column:2;font-size:13px;color:#805B22}
+ .diary td.n::before{content:attr(data-label) " · ";font-weight:600}
+ .diary .tot td:nth-child(2),.diary .tot td.n{grid-column:1/-1}
+ .diary .tot td:first-child{display:none}
+}
 @media print{body{background:#fff}.noprint{display:none}.card{box-shadow:none;border:1px solid #ddd;break-inside:avoid}}
 """
 
@@ -369,7 +389,7 @@ def render_html(report: dict, token: str, nonce: str) -> str:
         "<!doctype html><html lang=\"", _e(loc), "\"><head><meta charset=\"utf-8\">",
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
         "<meta name=\"robots\" content=\"noindex,nofollow\">",
-        f"<title>{_e(title)} — KusWise</title><style>{_CSS}</style></head><body><main>",
+        f"<title>{_e(title)} — KusWise</title><style nonce=\"{_e(nonce)}\">{_CSS}</style></head><body><main>",
         f"<h1>{_e(title)}</h1>",
         "<p class=\"muted\">",
         _e(_t("report_period", loc, date_from=_date_plain(report["date_from"], loc),
@@ -380,8 +400,8 @@ def render_html(report: dict, token: str, nonce: str) -> str:
     if isinstance(exp, datetime):
         out += ["<p class=\"muted\">",
                 _e(_t("report_expires", loc, date=_date_plain(exp.date().isoformat(), loc))), "</p>"]
-    out += ["<p class=\"noprint\"><button class=\"btn\" id=\"pdf\">",
-            _e(_t("report_save_pdf", loc)), "</button></p>"]
+    out.append(f'<p class="noprint"><a class="btn" id="pdf" download '
+               f'href="/api/report?t={_e(token)}&amp;format=pdf">{_e(_t("report_save_pdf", loc))}</a></p>')
 
     # Summary
     avg = report.get("avg") or {}
@@ -408,7 +428,7 @@ def render_html(report: dict, token: str, nonce: str) -> str:
     if not report["days"]:
         out.append(f"<div class=\"card muted\">{_e(_t('report_empty', loc))}</div>")
     for day in report["days"]:
-        out.append(f"<div class=\"card\"><b>{_date_label(day['date'], loc)}</b><table>")
+        out.append(f"<div class=\"card\"><b>{_date_label(day['date'], loc)}</b><table class=\"diary\">")
         out.append(f"<tr><th>{_e(_t('report_col_time', loc))}</th><th>{_e(_t('report_col_dish', loc))}</th>"
                    f"<th class=\"n\">{_e(_t('unit_kcal', loc))}</th>"
                    f"<th class=\"n\">{_e(_t('report_col_pcf', loc))}</th></tr>")
@@ -418,20 +438,19 @@ def render_html(report: dict, token: str, nonce: str) -> str:
                 photo = (f"<br><img class=\"ph\" loading=\"lazy\" alt=\"\" "
                          f"src=\"/api/report?t={_e(token)}&amp;photo={int(m['id'])}\">")
             out.append(f"<tr><td>{_e(m['time'])}</td><td>{_e(m['dish'])}{photo}</td>"
-                       f"<td class=\"n\">{m['kcal']}</td>"
-                       f"<td class=\"n\">{m['protein']}/{m['carbs']}/{m['fat']}</td></tr>")
+                       f"<td class=\"n\" data-label=\"{_e(_t('unit_kcal', loc))}\">{m['kcal']}</td>"
+                       f"<td class=\"n\" data-label=\"{_e(_t('report_col_pcf', loc))}\">{m['protein']}/{m['carbs']}/{m['fat']}</td></tr>")
         water = day.get("water")
         water_txt = f" · 💧 {int(water)} {_e(_t('unit_ml', loc))}" if water else ""
         out.append(f"<tr class=\"tot\"><td></td><td>{_e(_t('report_day_total', loc))}{water_txt}</td>"
-                   f"<td class=\"n\">{round(day['kcal'])}</td>"
-                   f"<td class=\"n\">{round(day['protein'])}/{round(day['carbs'])}/{round(day['fat'])}</td></tr>")
+                   f"<td class=\"n\" data-label=\"{_e(_t('unit_kcal', loc))}\">{round(day['kcal'])}</td>"
+                   f"<td class=\"n\" data-label=\"{_e(_t('report_col_pcf', loc))}\">{round(day['protein'])}/{round(day['carbs'])}/{round(day['fat'])}</td></tr>")
         out.append("</table></div>")
 
     out += [
         "<footer>", _e(_t("report_footer", loc)), " <a href=\"", BOT_URL, "\">@kuswise_bot</a><br>",
         _e(_t("report_not_medical", loc)), "</footer></main>",
-        f"<script nonce=\"{_e(nonce)}\">document.getElementById('pdf')"
-        ".addEventListener('click',function(){window.print()});</script></body></html>",
+        "</body></html>",
     ]
     return "".join(out)
 

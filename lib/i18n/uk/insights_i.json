@@ -106,7 +106,7 @@
   "insights_i.report_title_doctor": "Щоденник харчування і самопочуття",
   "insights_i.report_period": "Період: {date_from} — {date_to}",
   "insights_i.report_expires": "Посилання діє до {date}",
-  "insights_i.report_save_pdf": "🖨 Зберегти як PDF",
+  "insights_i.report_save_pdf": "Завантажити PDF",
   "insights_i.report_summary": "Коротко",
   "insights_i.report_days_logged": "Днів із записами",
   "insights_i.report_avg_day": "У середньому за день",

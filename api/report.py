@@ -1,6 +1,7 @@
 """Read-only report page for a trainer or a doctor (stream I, N7).
 
-``GET /api/report?t=<token>``            — the report (HTML, print = PDF)
+``GET /api/report?t=<token>``            — the report (HTML)
+``GET /api/report?t=<token>&format=pdf`` — downloadable PDF
 ``GET /api/report?t=<token>&photo=<id>`` — one dish photo (Premium reports)
 
 The token is the only credential: it resolves to one ``report_links`` row
@@ -32,7 +33,7 @@ setup_sentry("report")
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
 
-def _headers(handler, status: int, ctype: str, nonce: str | None = None) -> None:
+def _headers(handler, status: int, ctype: str, size: int = 0) -> None:
     handler.send_response(status)
     handler.send_header("Content-Type", ctype)
     handler.send_header("Cache-Control", "no-store, private")
@@ -40,17 +41,19 @@ def _headers(handler, status: int, ctype: str, nonce: str | None = None) -> None
     handler.send_header("Referrer-Policy", "no-referrer")
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.send_header("X-Frame-Options", "DENY")
-    script = f"'nonce-{nonce}'" if nonce else "'none'"
+    if ctype == "application/pdf":
+        handler.send_header("Content-Disposition", 'attachment; filename="KusWise-report.pdf"')
+        handler.send_header("Content-Length", str(size))
     handler.send_header(
         "Content-Security-Policy",
-        f"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src {script}; "
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'none'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     )
     handler.end_headers()
 
 
 def open_report(conn, token: str | None, photo: str | None = None,
-                nonce: str = "") -> tuple[int, str, bytes]:
+                nonce: str = "", *, pdf: bool = False) -> tuple[int, str, bytes]:
     """(status, content type, body) for one request. Free of HTTP so tests
     can call it with a fake connection."""
     link = reports.resolve(conn, token)
@@ -59,6 +62,9 @@ def open_report(conn, token: str | None, photo: str | None = None,
     if photo is not None:
         return _photo(conn, link, photo)
     report = reports.build_report(conn, link)
+    if pdf:
+        from lib.report_pdf import render_pdf
+        return 200, "application/pdf", render_pdf(report)
     return 200, "text/html; charset=utf-8", reports.render_html(report, token or "", nonce).encode()
 
 
@@ -77,7 +83,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             conn = get_conn()
             init_db(conn)
-            status, ctype, body = open_report(conn, token, photo, nonce)
+            status, ctype, body = open_report(conn, token, photo, nonce, pdf=qs.get("format") == ["pdf"])
         except Exception as exc:
             error("report_page_failed", exc=exc)
             status, ctype, body = 500, "text/plain", b"error"
@@ -87,7 +93,7 @@ class handler(BaseHTTPRequestHandler):
                     conn.close()
                 except Exception:
                     pass
-        _headers(self, status, ctype, nonce if ctype.startswith("text/html") else None)
+        _headers(self, status, ctype, len(body))
         self.wfile.write(body)
 
 

@@ -825,3 +825,34 @@ def test_report_strings_avoid_shaming_words():
         with open(os.path.join(ROOT, "lib", "i18n", lang, "insights_i.json"), encoding="utf-8") as fh:
             for key, text in json.load(fh).items():
                 assert not summary._BANNED_RE.search(text), key
+
+
+def test_report_download_rechecks_access_and_consent(flags_on, report_env):
+    from api.report import open_report
+    conn = _LinkConn()
+    _, token, link = reports.create_link(conn, UID, "doctor", 7, TODAY, full=False, consent=True)
+    page = open_report(conn, token)[2].decode()
+    assert f'/api/report?t={token}&amp;format=pdf' in page
+    assert "window.print" not in page
+    status, mime, body = open_report(conn, token, pdf=True)
+    assert (status, mime) == (200, "application/pdf")
+    assert body.startswith(b"%PDF-") and body.rstrip().endswith(b"%%EOF")
+    assert token.encode() not in body
+    report_env["consent"] = False
+    calls = report_env["reader"]
+    assert open_report(conn, token, pdf=True)[1] == "application/pdf"
+    assert report_env["reader"] == calls
+    reports.revoke_link(conn, UID, link["id"])
+    assert open_report(conn, token, pdf=True)[0] == 404
+    assert open_report(conn, reports.new_token(), pdf=True)[0] == 404
+
+
+def test_report_domain_scoped_to_staging(monkeypatch):
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_REF", "staging")
+    token = reports.new_token()
+    assert reports.report_url(token) == f"https://reports.kuswise.com/api/report?t={token}"
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_REF", "feature")
+    assert "reports.kuswise.com" not in reports.report_url(token)
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    assert "reports.kuswise.com" not in reports.report_url(token)
