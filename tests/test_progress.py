@@ -45,3 +45,51 @@ def test_history_summary_text():
     assert "6 з 7" in uk and "1640 / 1750" in uk and "1,4 / 2,1 л" in uk and "64,5 кг (−0,8" in uk
     en = format_period_summary(dict(s, avg_water_ml=0, weight_change_kg=None), 7, "en")
     assert "Water" not in en and "Weight" not in en and "92/120 g" in en
+
+
+class _FirstDay:
+    def __init__(self, first):
+        self.first = first
+
+    def cursor(self):
+        conn = self
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params):
+                pass
+
+            def fetchone(self):
+                return (conn.first,)
+        return _Cur()
+
+
+def test_bounds_for_every_period():
+    from datetime import date
+    b = progress.bounds
+    today = "2026-12-19"
+    assert b(None, 1, {}, today) == ("week", "2026-12-13", today)
+    assert b(None, 1, {"period": "bogus"}, today) == ("week", "2026-12-13", today)
+    assert b(None, 1, {"period": "month"}, today) == ("month", "2026-11-20", today)
+    assert b(_FirstDay(date(2026, 3, 2)), 1, {"period": "all"}, today) == ("all", "2026-03-02", today)
+    assert b(_FirstDay(None), 1, {"period": "all"}, today) == ("all", today, today)
+    assert b(_FirstDay(date(2020, 1, 1)), 1, {"period": "all"}, today)[1] == "2023-12-16"   # 1100 days
+    rng = {"period": "range", "from": "2026-12-01", "to": "2027-02-01"}
+    assert b(None, 1, rng, today) == ("range", "2026-12-01", today)                        # clamped
+    assert b(None, 1, {"period": "range", "from": "2026-12-01", "to": "2026-12-01"}, today)[1:] == ("2026-12-01", "2026-12-01")
+    for bad in ({"from": "2026-12-10", "to": "2026-12-01"}, {"from": "x", "to": "2026-12-01"},
+                {"from": "2026-12-01"}, {"from": "2026-12-25", "to": "2026-12-30"}):
+        assert b(None, 1, {"period": "range", **bad}, today) is None, bad
+
+
+def test_weights_stop_at_the_end_of_the_period(monkeypatch):
+    weights = [{"recorded_at": datetime(2026, 12, 18), "weight_kg": 64},
+               {"recorded_at": datetime(2026, 12, 5), "weight_kg": 65}]
+    _fake(monkeypatch, [], {}, weights)
+    s = progress.summary(None, 1, {}, "2026-12-01", "2026-12-10")
+    assert [w["kg"] for w in s["weight"]] == [65] and s["weight_change_kg"] is None

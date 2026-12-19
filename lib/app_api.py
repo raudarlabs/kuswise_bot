@@ -344,17 +344,19 @@ def act_month(ctx: Ctx, body: dict) -> Result:
 
 
 def act_progress(ctx: Ctx, body: dict) -> Result:
-    """The Progress screen: the week or month (lib/progress.py)."""
+    """The Progress screen: ``{period: week|month|all|range, from?, to?}``
+    (lib/progress.py ``bounds``)."""
     from lib import progress
     from lib.database import get_streak
-    period = body.get("period") if body.get("period") in ("week", "month") else "week"
-    to = datetime.strptime(ctx.today(), "%Y-%m-%d").date()
-    frm = to - timedelta(days=6 if period == "week" else 29)
+    got = progress.bounds(ctx.conn, ctx.user_id, body, ctx.today())
+    if got is None:
+        return err(400, "bad_request")
+    period, frm, to = got
     _max_days, lock_days = _history_policy(ctx)
-    s = progress.summary(ctx.conn, ctx.user_id, ctx.profile, frm.isoformat(), to.isoformat(),
+    s = progress.summary(ctx.conn, ctx.user_id, ctx.profile, frm, to,
                          keep=lambda d: not _locked(ctx, d, lock_days))
     streak = get_streak(ctx.conn, ctx.user_id) or {}
-    return 200, {"period": period, "from": frm.isoformat(), "to": to.isoformat(),
+    return 200, {"period": period, "from": frm, "to": to,
                  "streak": int(streak.get("current_streak") or 0), **s}
 
 
