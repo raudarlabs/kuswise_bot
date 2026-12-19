@@ -1160,6 +1160,11 @@ def format_yesterday(
         macros = macro_gram_targets(daily_cal_target)
     if day_targets and day_targets.get("calories"):
         macros = {k: day_targets.get(k, macros.get(k)) for k in ("protein", "carbs", "fat")}
+    # The fiber / sugar lines need their targets too (the {target} and {pct}
+    # placeholders were left unfilled before 2026-12-19).
+    from lib.config import fiber_target_g, sugar_limit_g
+    fib_target = fiber_target_g(daily_cal_target)
+    sug_target = sugar_limit_g(daily_cal_target)
     sep = "━━━━━━━━━━━━━━━━━━━━━"
     return (
         f"{t('yesterday.header', locale, date=date_display)}\n"
@@ -1173,8 +1178,8 @@ def format_yesterday(
         f"   {_bar(c, macros['carbs'])}\n"
         f"{t('yesterday.fat_line', locale, cur=round(f), target=macros['fat'], g=g)}\n"
         f"   {_bar(f, macros['fat'])}\n"
-        f"{t('today.fiber_line', locale, cur=round(fib), g=g)}\n"
-        f"{t('today.sugar_line', locale, cur=round(sug), g=g)}\n"
+        f"{t('today.fiber_line', locale, cur=round(fib), target=fib_target, pct=_pct(fib, fib_target), g=g)}\n"
+        f"{t('today.sugar_line', locale, cur=round(sug), target=sug_target, pct=_pct(sug, sug_target), g=g)}\n"
         f"{sep}\n"
         f"{t('yesterday.meals_header', locale, n=meal_count)}\n"
         f"{meal_section}"

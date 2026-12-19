@@ -511,7 +511,7 @@ def card_markup(meal: dict, profile: dict, asks: set[str], locale: str) -> dict:
                      for k in ("now", "30m", "1h", "earlier")])
     elif "whenx" in asks:
         rows.append([_btn(_t(f"diary_e.btn_when_{k}", locale), f"{MEAL_PREFIX}when:{mid}:{k}")
-                     for k in ("2h", "3h", "5h")])
+                     for k in ("2h", "3h", "5h", "yday")])
     for extra in hooks.collect("meal_card.extra_rows", meal, profile):
         for row in extra or []:
             if isinstance(row, list) and row:
@@ -1040,14 +1040,12 @@ def handle_meal_callback(conn, cb: dict, profile: dict) -> None:
             asks.add("whenx")
             _rerender(conn, chat_id, message_id, meal_id, user_id, profile, asks, tip_key, locale)
             return
-        minutes = diary.minutes_for_when(arg)
-        if minutes is None:
+        created = diary.parse_iso(meal.get("created_at")) or _now_utc()
+        eaten = diary.eaten_for_when(arg, created, profile, meal.get("meal_type"))
+        if eaten is None:
             answer_callback_query(cb_id, _t("toast.unknown_option", locale))
             return
-        created = diary.parse_iso(meal.get("created_at")) or _now_utc()
-        eaten = created - timedelta(minutes=minutes)
-        new_type = diary.meal_type_for_hour(diary.local_dt(profile, eaten).hour)
-        diary.set_meal_meta(conn, meal_id, user_id, eaten_at=eaten.isoformat(), meal_type=new_type)
+        diary.move_to_eaten_day(conn, meal, user_id, profile, eaten)
         asks.discard("when")
         asks.discard("whenx")
         answer_callback_query(cb_id, _t("toast.saved_check", locale))

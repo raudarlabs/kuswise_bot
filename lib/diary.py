@@ -221,6 +221,48 @@ def minutes_for_when(choice: str) -> int | None:
     return WHEN_EARLIER.get(choice)
 
 
+# "Yesterday": the usual clock time of the meal type, one local day back.
+_YESTERDAY_AT = {"breakfast": (8, 30), "lunch": (13, 0), "dinner": (19, 0), "snack": (16, 0)}
+
+
+def eaten_for_when(choice: str, created: datetime, profile: dict | None,
+                   meal_type: str | None = None) -> datetime | None:
+    """When the food was eaten for a "when?" answer; None = unknown choice."""
+    if choice == "yday":
+        local = local_dt(profile, created) - timedelta(days=1)
+        h, m = _YESTERDAY_AT.get(meal_type or "", (19, 0))
+        return local.replace(hour=h, minute=m, second=0, microsecond=0)
+    minutes = minutes_for_when(choice)
+    if minutes is None:
+        return None
+    return created - timedelta(minutes=minutes)
+
+
+def move_to_eaten_day(conn, meal: dict, user_id: int, profile: dict | None,
+                      eaten: datetime) -> str:
+    """Set eaten_at and the meal type, and move the meal to the local day it
+    was eaten on, re-summing both days (audit 2026-12-19: 00:40 "3 h ago" and
+    "yesterday evening" stayed on today). Returns the meal's date."""
+    from lib.database import recalc_daily_log
+    local = local_dt(profile, eaten)
+    new_date = local.date().isoformat()
+    old_date = str(meal.get("date") or "")[:10]
+    set_meal_meta(conn, int(meal["id"]), user_id, eaten_at=eaten.isoformat(),
+                  meal_type=meal_type_for_hour(local.hour))
+    if old_date and new_date != old_date:
+        set_meal_date(conn, int(meal["id"]), user_id, new_date)
+        recalc_daily_log(conn, user_id, old_date)
+        recalc_daily_log(conn, user_id, new_date)
+    return new_date or old_date
+
+
+def set_meal_date(conn, meal_id: int, user_id: int, day: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute("UPDATE meals SET date = %s WHERE id = %s AND user_id = %s",
+                    (day, meal_id, user_id))
+    conn.commit()
+
+
 # ---------- hidden calories (N20) ----------
 
 _COOKED_RE = re.compile(

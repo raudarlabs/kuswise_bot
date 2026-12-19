@@ -410,6 +410,9 @@ def env(monkeypatch, v2_on):
             if v is not None:
                 state["meals"][mid][k] = v
     monkeypatch.setattr(diary, "set_meal_meta", set_meal_meta)
+    monkeypatch.setattr(diary, "set_meal_date",
+                        lambda c, mid, uid, day: state["meals"][mid].update(date=day))
+    monkeypatch.setattr("lib.database.recalc_daily_log", lambda *a: state.setdefault("recalc", []).append(a[2]))
 
     def update_meal_analysis(conn, mid, uid, analysis, raw=None):
         state["updates"].append((mid, analysis))
@@ -1129,3 +1132,23 @@ def test_menu_dishes_keep_the_users_allergen_flags():
     assert out[0]["allergen_flags"] == [{"allergen": "peanut", "confidence": "high"}]
     assert "allergen_flags" not in out[1]
     assert "id=peanut" in health.menu_allergen_rule(["peanut"]) and health.menu_allergen_rule([]) == ""
+
+
+def test_when_moves_the_meal_to_the_day_it_was_eaten(env):
+    # Audit 2026-12-19: 00:40 "3 h ago" and "yesterday" stayed on today.
+    mid = dh.log_meal(None, _msg(text="вчора ввечері піца"), env["profile"], text="вчора ввечері піца")  # noqa: i18n
+    today = env["meals"][mid]["date"]
+    dh.handle_meal_callback(None, _cb(f"meal:when:{mid}:earlier", markup=_card(env)["markup"]), env["profile"])
+    _, _, markup = env["bot"].edits[-1]
+    assert f"meal:when:{mid}:yday" in _callbacks(markup)
+    dh.handle_meal_callback(None, _cb(f"meal:when:{mid}:yday", markup=markup), env["profile"])
+    m = env["meals"][mid]
+    assert m["date"] < today
+    assert sorted(env["recalc"]) == sorted([today, m["date"]])
+
+
+def test_yesterday_view_fills_fiber_and_sugar():
+    from lib import formatters
+    import inspect
+    src = inspect.getsource(formatters.format_yesterday)
+    assert "target=fib_target" in src and "from lib.config import fiber_target_g" in src

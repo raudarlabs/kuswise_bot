@@ -779,14 +779,11 @@ def act_meal_answer(ctx: Ctx, body: dict) -> Result:
         elif value != "no":
             return err(400, "bad_request")
     else:
-        minutes = diary.minutes_for_when(value)
-        if minutes is None:
-            return err(400, "bad_request")
         created = diary.parse_iso(meal.get("created_at")) or datetime.now(timezone.utc)
-        eaten = created - timedelta(minutes=minutes)
-        new_type = diary.meal_type_for_hour(diary.local_dt(ctx.profile, eaten).hour)
-        diary.set_meal_meta(ctx.conn, mid, ctx.user_id, eaten_at=eaten.isoformat(),
-                            meal_type=new_type)
+        eaten = diary.eaten_for_when(str(value), created, ctx.profile, meal.get("meal_type"))
+        if eaten is None:
+            return err(400, "bad_request")
+        diary.move_to_eaten_day(ctx.conn, meal, ctx.user_id, ctx.profile, eaten)
     return 200, {"meal": _meal_full(ctx, diary.get_meal(ctx.conn, mid, ctx.user_id) or meal)}
 
 
