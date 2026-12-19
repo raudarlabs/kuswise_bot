@@ -16,7 +16,7 @@ KusWise is a food diary. Calories and tips are rough AI estimates, not a diagnos
 • The subscription price won't change without at least 14 days' notice.
 
 <b>3. Free trial</b>
-{trial_days} days of Premium free after your first logged meal, once per person. It does not turn into a paid subscription by itself — you pay only if you choose Premium.
+If eligible, you get one free {trial_days}-day Premium trial. It starts with your first food entry or when you first return to the bot or Mini App with a completed profile. It does not turn into a paid subscription by itself — you pay only if you choose Premium.
 
 <b>4. Refunds</b>
 • First Premium payment (monthly or yearly): we refund the Stars on request within 7 days, no questions asked.

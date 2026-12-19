@@ -443,7 +443,10 @@ def test_parity_actions_phase1_registered():
     ("preview", "staging", "testers", "", "legacy"),
     ("preview", "staging", "off", "", "legacy"),
     ("preview", "another", "on", "", "legacy"),
-    ("production", "main", "on", "", "legacy"),
+    ("production", "main", "on", "", "mobile"),
+    ("production", "main", "on", "?v=old&lang=uk", "mobile"),
+    ("production", "main", "on", "?tab=premium", "legacy"),
+    ("production", "main", "testers", "", "legacy"),
 ])
 def test_staging_dashboard_launch(monkeypatch, env, ref, mode, query, expected):
     from unittest.mock import Mock

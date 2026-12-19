@@ -915,3 +915,18 @@ def test_wrong_refund_event_owner_cannot_revoke_grant(env):
     first_sub_payment(env)
     assert not billing.record_refunded_payment(env.conn, OTHER, {"telegram_payment_charge_id": "ch-1"})
     assert billing.is_premium(env.conn, UID)
+
+
+def test_trial_starts_on_first_visit_only_for_enabled_returning_users(env, monkeypatch):
+    monkeypatch.setenv("FEATURE_TESTERS", str(UID))
+    profile = {"onboarding_step": "done", "daily_calorie_target": 2200}
+    assert not billing.trial_on_visit(env.conn, OTHER, profile)
+    assert not billing.trial_on_visit(env.conn, UID, {})
+    assert not billing.trial_on_visit(env.conn, -1, profile)
+    assert billing.trial_on_visit(env.conn, UID, profile) == T0 + timedelta(days=7)
+    assert not billing.trial_on_visit(env.conn, UID, profile)
+    env.clock.advance(days=8)
+    assert not billing.trial_on_visit(env.conn, UID, profile)
+    assert not billing.is_premium(env.conn, UID)
+    monkeypatch.setenv("FEATURE_TESTERS", str(OTHER))
+    assert billing.trial_on_visit(env.conn, OTHER, profile) == T0 + timedelta(days=15)

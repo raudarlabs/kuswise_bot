@@ -1,4 +1,6 @@
 {
+  "billing_d.ios_joined": "You’re on the list. I’ll send one message when KusWise launches on iPhone. Send /stopiphone to opt out.",
+  "billing_d.ios_left": "Your iPhone launch alert is off.",
   "billing_d.screen_title": "⭐ <b>KusWise Premium</b>",
   "billing_d.status_free": "You're on the free plan: log food without limits, and the bot remembers the last 14 days.",
   "billing_d.status_trial": "🎁 Your Premium trial runs until {date}. Nothing is charged afterwards — you simply go back to the free plan.",

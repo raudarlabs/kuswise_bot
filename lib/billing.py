@@ -760,6 +760,23 @@ def trial_eligible(conn, user_id: int) -> bool:
     return store.has_grant(int(user_id), GRANT_TRIAL) is None and not store.list_payments(int(user_id))
 
 
+def trial_on_visit(conn, uid, profile=None):
+    """A returning Telegram user activates a trial only by interacting."""
+    if not uid or uid <= 0 or not flags.is_enabled("billing", uid):
+        return None
+    from lib.database import get_profile, profile_is_complete
+    try:
+        if profile is None:
+            profile = get_profile(conn, uid)
+        if not profile_is_complete(profile):
+            return None
+        return start_trial_if_eligible(conn, uid)
+    except Exception as exc:
+        conn.rollback()
+        error("trial_visit_failed", user_id=uid, exc=exc)
+        return None
+
+
 def start_trial_if_eligible(conn, user_id: int, now: datetime | None = None) -> datetime | None:
     """Start the 7-day trial (N12). Meant to be called right after the
     user's first saved meal (stream E's meal flow) and from the /premium

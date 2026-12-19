@@ -437,12 +437,10 @@ class handler(BaseHTTPRequestHandler):
             self._send_share_image((params.get("img") or [""])[0])
             return
         # The default menu and older pinned buttons can still launch this
-        # path. On staging, serve the very same web build as /app/ in place.
-        # Guest links to a specific legacy tab and share images remain valid.
-        if (os.getenv("VERCEL_ENV") == "preview"
-                and os.getenv("VERCEL_GIT_COMMIT_REF") == "staging"
-                and flags.mode("app_ui") == "on"
-                and not params.get("tab")):
+        # path. Keep old tab links and shared images working on both deployments.
+        env = os.getenv("VERCEL_ENV")
+        mobile = env == "production" or (env == "preview" and os.getenv("VERCEL_GIT_COMMIT_REF") == "staging")
+        if mobile and flags.mode("app_ui") == "on" and not params.get("tab"):
             self._send_mobile_app()
             return
         nonce = _new_nonce()

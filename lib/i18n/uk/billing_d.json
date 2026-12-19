@@ -1,4 +1,6 @@
 {
+  "billing_d.ios_joined": "Готово! Надішлю одне повідомлення, коли KusWise з’явиться на iPhone. Скасувати можна командою /stopiphone.",
+  "billing_d.ios_left": "Сповіщення про вихід на iPhone вимкнено.",
   "billing_d.screen_title": "⭐ <b>KusWise Premium</b>",
   "billing_d.status_free": "Зараз у тебе безкоштовний тариф: записувати їжу можна без обмежень, а бот памʼятає останні 14 днів.",
   "billing_d.status_trial": "🎁 Пробний Premium діє до {date}. Після цього нічого не списується — просто повернешся на безкоштовний тариф.",

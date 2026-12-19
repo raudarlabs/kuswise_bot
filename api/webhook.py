@@ -200,7 +200,7 @@ from lib.health import (
     parse_csv as parse_health_csv,
     render_labels as render_health_labels,
 )
-from lib import i18n as i18n_mod, ui_sync
+from lib import i18n as i18n_mod, ui_sync, billing
 from lib.bot_commands import build_commands
 
 # Handlers live in lib/handlers/ (2.0 foundation); re-exported so
@@ -515,7 +515,10 @@ def process_update(update: dict) -> None:
                 _reject_cb(update["callback_query"])
                 return
             cb_msg = update["callback_query"].get("message") or {}
-            ui_sync.begin(cb_user_id, (cb_msg.get("chat") or {}).get("id"))
+            cb_chat_id = (cb_msg.get("chat") or {}).get("id")
+            ui_sync.begin(cb_user_id, cb_chat_id)
+            if cb_chat_id == cb_user_id and not (update["callback_query"].get("data") or "").startswith("prv:"):
+                billing.trial_on_visit(conn, cb_user_id)
             handle_callback(conn, update["callback_query"])
             return
 
@@ -603,6 +606,17 @@ def process_update(update: dict) -> None:
                                                   user.get("language_code"), login_challenge,
                                                   purpose=login_purpose)
             return
+        if user_id == chat_id and user_id:
+            if text.lower() == "/stopiphone" or (is_start and source in {"site_app_waitlist", "site_app_waitlist_uk"}):
+                from lib.launch_alert import set_alert
+                enabled = text.lower() != "/stopiphone"
+                locale = i18n_mod.locale_of(profile) if profile else ("uk" if source.endswith("_uk") else "en")
+                set_alert(conn, user_id, enabled)
+                key = "billing_d.ios_joined" if enabled else "billing_d.ios_left"
+                send_message(chat_id, i18n_mod.t(key, locale=locale))
+                return
+            if not text.lower().startswith(("/delete", "/privacy", "/terms", "/export", "/paysupport")):
+                billing.trial_on_visit(conn, user_id, profile)
         # stream J: invite link /start ref_<code> (N14). Records the inviter
         # for a brand-new user only; onboarding (stream E) runs as usual.
         if is_start and user_id and source.startswith(_referrals.PREFIX):
