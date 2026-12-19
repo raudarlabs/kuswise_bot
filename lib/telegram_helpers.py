@@ -74,13 +74,9 @@ def _dashboard_url(locale: str = "en", user_id: int | None = None) -> str:
     """Absolute HTTPS URL for the miniapp dashboard. With the ``app_ui``
     flag on for this user it is the web build of the KusWise app (/app/),
     the same app as on iPhone; otherwise the old dashboard page."""
-    if user_id:
-        try:
-            from lib import flags
-            if flags.is_enabled("app_ui", int(user_id)):
-                return _build_miniapp_url("/app/", locale=locale)
-        except Exception:
-            pass
+    from lib import flags
+    if flags.is_enabled("app_ui", user_id):
+        return _build_miniapp_url("/app/", locale=locale)
     return _build_miniapp_url("/api/dashboard", locale=locale)
 
 

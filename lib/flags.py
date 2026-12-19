@@ -70,7 +70,14 @@ def mode(name: str) -> str:
     """The configured mode of ``name``: ``on``, ``testers`` or ``off``."""
     if name not in KNOWN_FLAGS:
         raise KeyError(f"unknown feature flag: {name}")
-    return _parse_features(os.environ.get("FEATURES")).get(name, "off")
+    modes = _parse_features(os.environ.get("FEATURES", ""))
+    # Shipping the common client also enables silent menu refresh. An explicit
+    # kill switch still takes priority, including on the two release branches.
+    if name in ("app_ui", "ui_sync") and name not in modes:
+        env = os.getenv("VERCEL_ENV")
+        if env == "production" or (env == "preview" and os.getenv("VERCEL_GIT_COMMIT_REF") == "staging"):
+            return "on"
+    return modes.get(name, "off")
 
 
 def is_enabled(name: str, user_id: int | None = None) -> bool:

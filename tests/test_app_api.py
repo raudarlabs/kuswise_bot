@@ -439,13 +439,16 @@ def test_parity_actions_phase1_registered():
     ("preview", "staging", "on", "?v=old&lang=uk&initData=private&next=https://example.com",
      "mobile"),
     ("preview", "staging", "on", "?img=token", "image"),
-    ("preview", "staging", "on", "?tab=premium", "legacy"),
+    ("preview", "staging", "on", "?tab=premium", "mobile"),
+    ("production", "main", "on", "?tab=history&lang=uk", "mobile"),
+    ("production", "main", "on", "?tab=unknown&next=https://example.com", "mobile"),
+    ("production", "main", "on", "?tab=invite&img=token", "image"),
     ("preview", "staging", "testers", "", "legacy"),
     ("preview", "staging", "off", "", "legacy"),
     ("preview", "another", "on", "", "legacy"),
     ("production", "main", "on", "", "mobile"),
     ("production", "main", "on", "?v=old&lang=uk", "mobile"),
-    ("production", "main", "on", "?tab=premium", "legacy"),
+    ("production", "main", "on", "?tab=premium", "mobile"),
     ("production", "main", "testers", "", "legacy"),
 ])
 def test_staging_dashboard_launch(monkeypatch, env, ref, mode, query, expected):
@@ -471,7 +474,10 @@ def test_staging_dashboard_launch(monkeypatch, env, ref, mode, query, expected):
         assert "no-store" in headers["Cache-Control"]
         html = req.wfile.write.call_args.args[0].decode()
         assert "private" not in html and "example.com" not in html
-        assert '"/app/" + window.location.hash' in html
+        target = "/app/"
+        if query.startswith("?tab=premium") or query.startswith("?tab=history"):
+            target += query.split("&")[0]
+        assert f'"{target}" + window.location.hash' in html
         assert html.index("history.replaceState") < html.index("/app/_expo/")
         assert 'id="root"' in html and "/app/_expo/static/js/web/entry-" in html
         req.end_headers.assert_called_once()

@@ -119,6 +119,20 @@ def _trace(action: str, status: int, started: float) -> None:
          ms=int((time.monotonic() - started) * 1000))
 
 
+def _attach_invite(conn, user, verified_init_data):
+    """Only accept start_param from a verified Telegram launch, never a URL tab."""
+    from urllib.parse import parse_qs
+    from lib import database, referrals
+    try:
+        start = parse_qs(verified_init_data).get("start_param", [""])[0]
+        if referrals.parse_code(start):
+            uid = int(user["id"])
+            referrals.attach(conn, uid, start, database.get_profile(conn, uid), via="miniapp")
+    except Exception as exc:
+        conn.rollback()
+        error("app_invite_failed", exc=exc)
+
+
 def _touch(conn, user: dict) -> None:
     """Using the app counts as activity for the notification gate."""
     from lib import notify
@@ -183,6 +197,7 @@ class handler(BaseHTTPRequestHandler):
             status, payload = self._run(conn, scheme, value, user, action, body)
             if scheme == "tma" and action == "me" and status == 200 and user:
                 from lib import ui_sync
+                _attach_invite(conn, user, value)
                 ui_sync.finish(conn, miniapp_uid=int(user["id"]))
         except Exception as exc:
             error("app_api_failed", exc=exc)
