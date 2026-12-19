@@ -423,7 +423,23 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
 
     if cmd == "/history":
         rows = get_history(conn, user_id, days=7)
-        send_message(chat_id, format_history(rows, cal_target, locale=i18n_mod.locale_of(profile)), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
+        locale = i18n_mod.locale_of(profile)
+        summary = ""
+        if rows:
+            # The week's averages, the same numbers as the app's Progress.
+            try:
+                from datetime import date as _date, timedelta as _td
+                from lib import progress
+                from lib.datehelpers import today_str_user
+                from lib.formatters import format_period_summary
+                to = today_str_user(profile)
+                frm = (_date.fromisoformat(to) - _td(days=6)).isoformat()
+                summary = format_period_summary(progress.summary(conn, user_id, profile, frm, to), 7, locale)
+            except Exception as exc:
+                error("history_summary_failed", exc=exc, user_id=user_id)
+                conn.rollback()
+        send_message(chat_id, format_history(rows, cal_target, locale=locale, summary=summary),
+                     reply_markup=main_menu_keyboard(locale=locale))
         return
 
     if cmd == "/history_detail":

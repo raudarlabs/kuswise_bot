@@ -344,29 +344,18 @@ def act_month(ctx: Ctx, body: dict) -> Result:
 
 
 def act_progress(ctx: Ctx, body: dict) -> Result:
-    from lib.database import get_history_range, get_streak, get_weight_history
+    """The Progress screen: the week or month (lib/progress.py)."""
+    from lib import progress
+    from lib.database import get_streak
     period = body.get("period") if body.get("period") in ("week", "month") else "week"
     to = datetime.strptime(ctx.today(), "%Y-%m-%d").date()
     frm = to - timedelta(days=6 if period == "week" else 29)
     _max_days, lock_days = _history_policy(ctx)
-    rows = [r for r in get_history_range(ctx.conn, ctx.user_id, frm.isoformat(), to.isoformat())
-            if not _locked(ctx, r["date"], lock_days)]
-    logged = [r for r in rows if r.get("meal_count")]
-    weights = []
-    for w in reversed(get_weight_history(ctx.conn, ctx.user_id, limit=120)):
-        at = w.get("recorded_at")
-        d = at.date().isoformat() if hasattr(at, "date") else str(at or "")[:10]
-        if d and d >= frm.isoformat() and not _locked(ctx, d, lock_days):
-            weights.append({"date": d, "kg": round(float(w.get("weight_kg") or 0), 1)})
+    s = progress.summary(ctx.conn, ctx.user_id, ctx.profile, frm.isoformat(), to.isoformat(),
+                         keep=lambda d: not _locked(ctx, d, lock_days))
     streak = get_streak(ctx.conn, ctx.user_id) or {}
-    return 200, {
-        "period": period, "from": frm.isoformat(), "to": to.isoformat(),
-        "days_logged": len(logged),
-        "avg_kcal": _int(sum(r["calories"] for r in logged) / len(logged)) if logged else 0,
-        "streak": int(streak.get("current_streak") or 0),
-        "weight": weights,
-        "kcal_by_day": [{"date": r["date"], "kcal": _int(r.get("calories"))} for r in logged],
-    }
+    return 200, {"period": period, "from": frm.isoformat(), "to": to.isoformat(),
+                 "streak": int(streak.get("current_streak") or 0), **s}
 
 
 def act_memory_list(ctx: Ctx, body: dict) -> Result:

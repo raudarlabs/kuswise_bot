@@ -1,0 +1,7 @@
+{
+  "history.avg_header": "📊 <b>В середньому за день</b> · записи в {n} з {days} днів",
+  "history.avg_kcal": "🔥 {cur} / {target} ккал",
+  "history.avg_macros": "🥩 Білки {p}/{pt} г · 🧈 Жири {f}/{ft} г · 🍚 Вуглеводи {c}/{ct} г",
+  "history.avg_water": "💧 Вода {cur} / {target} л",
+  "history.avg_weight": "⚖️ Вага {kg} кг ({delta} кг за тиждень)"
+}

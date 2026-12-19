@@ -1,0 +1,7 @@
+{
+  "history.avg_header": "📊 <b>Daily average</b> · entries on {n} of {days} days",
+  "history.avg_kcal": "🔥 {cur} / {target} kcal",
+  "history.avg_macros": "🥩 Protein {p}/{pt} g · 🧈 Fat {f}/{ft} g · 🍚 Carbs {c}/{ct} g",
+  "history.avg_water": "💧 Water {cur} / {target} L",
+  "history.avg_weight": "⚖️ Weight {kg} kg ({delta} kg this week)"
+}

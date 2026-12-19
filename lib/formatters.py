@@ -1200,7 +1200,29 @@ def format_yesterday(
     )
 
 
-def format_history(rows: list[dict], daily_cal_target: int, locale: str = "en") -> str:
+def format_period_summary(s: dict, days: int, locale: str = "en") -> str:
+    """The week's daily averages under /history (lib/progress.py ``summary``)."""
+    from lib.i18n import t
+    tg = s.get("targets") or {}
+    lines = [t("history.avg_header", locale, n=s.get("days_logged", 0), days=days),
+             t("history.avg_kcal", locale, cur=s.get("avg_kcal", 0), target=tg.get("kcal", 0)),
+             t("history.avg_macros", locale, p=s.get("avg_protein", 0), pt=tg.get("protein", 0),
+               f=s.get("avg_fat", 0), ft=tg.get("fat", 0), c=s.get("avg_carbs", 0), ct=tg.get("carbs", 0))]
+    if s.get("avg_water_ml"):
+        lines.append(t("history.avg_water", locale, cur=_liters(s["avg_water_ml"], locale),
+                       target=_liters(tg.get("water_ml", 0), locale)))
+    if s.get("weight_change_kg") is not None and s.get("weight"):
+        d = float(s["weight_change_kg"])
+        delta = (f"{d:+.1f}".replace("-", "−")) if d else "0"
+        if locale == "uk":
+            delta = delta.replace(".", ",")
+        kg = f"{s['weight'][-1]['kg']:.1f}"
+        lines.append(t("history.avg_weight", locale, kg=kg.replace(".", ",") if locale == "uk" else kg, delta=delta))
+    return "\n".join(lines)
+
+
+def format_history(rows: list[dict], daily_cal_target: int, locale: str = "en",
+                   summary: str = "") -> str:
     from lib.i18n import t
     if not rows:
         return t("history.empty", locale=locale)
@@ -1243,6 +1265,8 @@ def format_history(rows: list[dict], daily_cal_target: int, locale: str = "en") 
             marker=marker,
         ))
     lines.append("")
+    if summary:
+        lines.extend([summary, ""])
     lines.append(t("history.footer", locale=locale))
     return "\n".join(lines)
 

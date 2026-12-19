@@ -1690,6 +1690,24 @@ def get_water_for_date(conn, user_id: int, date_str: str) -> int:
     return int(row[0] or 0)
 
 
+def get_water_range(conn, user_id: int, start_date: str, end_date: str) -> dict[str, int]:
+    """Water (ml) per user-local date in [start, end]; days without water are left out."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""WITH z AS (SELECT {_USER_TZ_SQL} AS etz)
+               SELECT (logged_at AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date AS d,
+                      COALESCE(SUM(amount_ml), 0)
+               FROM water_logs, z
+               WHERE user_id = %s
+                 AND (logged_at AT TIME ZONE COALESCE(z.etz, 'Europe/Kyiv'))::date
+                     BETWEEN %s::date AND %s::date
+               GROUP BY d""",
+            (user_id, user_id, start_date, end_date),
+        )
+        rows = cur.fetchall()
+    return {str(r[0]): int(r[1] or 0) for r in rows if r[1]}
+
+
 # ---------- Weight history + weekly check-in ----------
 
 def insert_weight(conn, user_id: int, weight_kg: float, source: str = "manual") -> None:
