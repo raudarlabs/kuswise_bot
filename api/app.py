@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import sys
 from http.server import BaseHTTPRequestHandler
 
@@ -21,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from lib import app_api, app_auth  # noqa: E402
 from lib.database import get_conn, init_db  # noqa: E402
 from lib.initdata import verify_init_data  # noqa: E402
-from lib.log import error, setup_sentry  # noqa: E402
+from lib.log import error, info, setup_sentry  # noqa: E402
 
 setup_sentry("app")
 
@@ -109,6 +110,15 @@ def _apple(conn, headers, body: dict) -> tuple[int, dict]:
     return 200, {"token": token, "expires_at": expires.isoformat(), "created": created}
 
 
+def _trace(action: str, status: int, started: float) -> None:
+    """Staging only: one line per call (action, status, ms; no user), so a
+    client stuck in a loop shows which action it repeats."""
+    if os.environ.get("VERCEL_ENV") != "preview":
+        return
+    info("app_call", action=action[:40], status=status,
+         ms=int((time.monotonic() - started) * 1000))
+
+
 def _touch(conn, user: dict) -> None:
     """Using the app counts as activity for the notification gate."""
     from lib import notify
@@ -167,6 +177,7 @@ class handler(BaseHTTPRequestHandler):
             error("app_api_db_failed", exc=exc)
             self._send(500, {"ok": False, "error": "internal"})
             return
+        started = time.monotonic()
         try:
             init_db(conn)
             status, payload = self._run(conn, scheme, value, user, action, body)
@@ -178,6 +189,7 @@ class handler(BaseHTTPRequestHandler):
                 conn.close()
             except Exception:
                 pass
+        _trace(action, status, started)
         self._send(status, payload)
 
     def _run(self, conn, scheme: str, value: str, user: dict | None, action: str,
