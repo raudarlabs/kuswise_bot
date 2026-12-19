@@ -206,6 +206,18 @@ def profile_with(profile: dict | None, training: bool) -> dict:
     return p
 
 
+def macros_for(profile: dict | None) -> dict:
+    """``{calories, protein, carbs, fat, training, bonus_kcal}`` exactly as the
+    dashboard shows them, for a profile from ``profile_for_day`` (or a plain
+    profile = a rest day). Every AI prompt takes its targets from here, so the
+    assistant and the app never disagree (audit 2026-12-19)."""
+    p = profile or {}
+    kcal = int(p.get("daily_calorie_target") or 0) or 2000
+    training = bool(p.get("training_day"))
+    base = kcal - bonus(p)["kcal"] if training else kcal
+    return day_targets(p, base, training)
+
+
 def profiles_by_day(conn, user_id: int, profile: dict | None, days) -> dict[str, dict]:
     """``{day: profile for that day}`` for many days with two queries."""
     days = [str(d) for d in days]

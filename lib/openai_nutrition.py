@@ -90,14 +90,10 @@ MEAL_KCAL_MIN = 150
 
 
 def meal_slot_for_hour(hour: int) -> str:
-    """breakfast 05-11, lunch 11-16, dinner 16-22, a light snack at night."""
-    if 5 <= hour < 11:
-        return "breakfast"
-    if 11 <= hour < 16:
-        return "lunch"
-    if 16 <= hour < 22:
-        return "dinner"
-    return "snack"
+    """breakfast 05-11, lunch 11-16, dinner 16-22, a light snack at night.
+    The one clock for meal types (lib.diary.meal_type_for_hour)."""
+    from lib.diary import meal_type_for_hour
+    return meal_type_for_hour(hour)
 
 
 def meal_budget(cal_target: float, remaining_cal: float, remaining_protein: float,
@@ -116,6 +112,49 @@ def meal_budget(cal_target: float, remaining_cal: float, remaining_protein: floa
             "protein": round(protein)}
 
 
+def meal_context(profile: dict, today_log: dict, *, now=None, slot: str | None = None) -> dict:
+    """Targets, what is left of the day, the local time and ONE meal's budget.
+
+    ``profile`` should come from ``targets.profile_for_day`` so a training
+    day counts. Shared by the recipe idea and the assistant (/ask) prompts."""
+    from datetime import datetime, timezone
+    from lib import targets
+    from lib.datehelpers import user_tz
+    tg = targets.macros_for(profile)
+    log = today_log or {}
+    remaining = {
+        "cal": max(0, tg["calories"] - (log.get("calories") or 0)),
+        "protein": max(0, tg["protein"] - (log.get("protein") or 0)),
+        "carbs": max(0, tg["carbs"] - (log.get("carbs") or 0)),
+        "fat": max(0, tg["fat"] - (log.get("fat") or 0)),
+    }
+    try:
+        local = (now or datetime.now(timezone.utc)).astimezone(user_tz(profile))
+    except Exception:
+        local = now or datetime.now(timezone.utc)
+    slot = slot if slot in _MEAL_SLOTS else meal_slot_for_hour(local.hour)
+    night = local.hour >= 22 or local.hour < 5
+    return {
+        "targets": tg,
+        "remaining": remaining,
+        "local_time": local.strftime("%H:%M"),
+        "slot": slot,
+        "slot_text": "light snack (it is night)" if slot == "snack" and night else slot,
+        "budget": meal_budget(tg["calories"], remaining["cal"], remaining["protein"], slot),
+    }
+
+
+def meal_now_line(ctx: dict) -> str:
+    """The assistant's rule for "what should I eat now?" questions."""
+    b = ctx["budget"]
+    return (f"LOCAL TIME: {ctx['local_time']} - now is {ctx['slot_text']} time.\n"
+            f"If the user asks what to eat NOW: suggest ONE {ctx['slot_text']} for one person, "
+            f"about {b['kcal']} kcal (max {b['kcal_max']}) and about {b['protein']}g protein - "
+            "never try to close the whole day's remaining budget in one dish. Realistic single "
+            "portions (bread 1-2 slices, ham/cheese 30-60 g, meat or fish 120-180 g), each in "
+            "grams plus a household measure.")
+
+
 def suggest_meal(
     today_log: dict,
     today_meals: list[dict],
@@ -126,6 +165,8 @@ def suggest_meal(
     health_addendum: str = "",
     language: str = "English",
     now=None,
+    no_numbers: bool = False,
+    user_hint: str = "",
 ) -> str:
     """Generate a single recipe recommendation.
 
@@ -139,12 +180,13 @@ def suggest_meal(
                           appended verbatim so allergens + conditions inform
                           the model.
     """
-    cal_target = profile.get("daily_calorie_target") or 2000
-    macros = macro_gram_targets(cal_target)
-    remaining_cal = max(0, cal_target - today_log.get("calories", 0))
-    remaining_p = max(0, macros["protein"] - today_log.get("protein", 0))
-    remaining_c = max(0, macros["carbs"] - today_log.get("carbs", 0))
-    remaining_f = max(0, macros["fat"] - today_log.get("fat", 0))
+    # The routine knows the user's own meal times better than the clock
+    # (lib.routine.suggest_hint starts with "Suggest a <slot>.").
+    m = re.match(r"Suggest an? (breakfast|lunch|dinner|snack)\.", extra_hint.strip())
+    mc = meal_context(profile, today_log, now=now, slot=m.group(1) if m else None)
+    tg, rem, budget = mc["targets"], mc["remaining"], mc["budget"]
+    if profile.get("training_day"):
+        extra_hint = ("Today is a TRAINING DAY (the targets already include it). " + extra_hint).strip()
 
     intake_lines = []
     for m in today_meals:
@@ -158,41 +200,28 @@ def suggest_meal(
         )
     today_intake = "\n".join(intake_lines) if intake_lines else "(nothing logged yet)"
 
-    from datetime import datetime, timezone
-    from lib.datehelpers import user_tz
-    try:
-        local = (now or datetime.now(timezone.utc)).astimezone(user_tz(profile))
-    except Exception:
-        local = now or datetime.now(timezone.utc)
-    slot = meal_slot_for_hour(local.hour)
-    # The routine knows the user's own meal times better than the clock
-    # (lib.routine.suggest_hint starts with "Suggest a <slot>.").
-    m = re.match(r"Suggest an? (breakfast|lunch|dinner|snack)\.", extra_hint.strip())
-    if m:
-        slot = m.group(1)
-    budget = meal_budget(cal_target, remaining_cal, remaining_p, slot)
-    night = local.hour >= 22 or local.hour < 5
-    slot_text = "light snack (it is night)" if slot == "snack" and night else slot
-
     prompt = RECIPE_PROMPT_TEMPLATE.format(
-        local_time=local.strftime("%H:%M"),
-        meal_slot=slot_text,
+        local_time=mc["local_time"],
+        meal_slot=mc["slot_text"],
         meal_kcal=budget["kcal"],
         meal_kcal_max=budget["kcal_max"],
         meal_protein=budget["protein"],
         language=language,
         profile_line=profile_summary_line(profile),
-        cal_target=cal_target,
-        p_target=macros["protein"],
-        c_target=macros["carbs"],
-        f_target=macros["fat"],
+        cal_target=tg["calories"],
+        p_target=tg["protein"],
+        c_target=tg["carbs"],
+        f_target=tg["fat"],
         goal_context=goal_context(profile.get("goal", "maintain")),
         today_intake=today_intake,
-        remaining_cal=round(remaining_cal),
-        remaining_protein=round(remaining_p),
-        remaining_carbs=round(remaining_c),
-        remaining_fat=round(remaining_f),
+        remaining_cal=round(rem["cal"]),
+        remaining_protein=round(rem["protein"]),
+        remaining_carbs=round(rem["carbs"]),
+        remaining_fat=round(rem["fat"]),
     )
+    if no_numbers:
+        prompt += (_NO_NUMBERS_RULE + " Leave out the macros line; give ingredient amounts "
+                   "only as household measures (slices, spoons, a handful), never grams.")
 
     if pantry.strip():
         # Length-cap the pantry text so a hostile user can't blow the prompt budget.
@@ -205,7 +234,9 @@ def suggest_meal(
             "skip it and suggest a simple dish based on what's available."
         )
     if extra_hint.strip():
-        prompt += f"\n\n--- EXTRA ---\n{extra_hint.strip()[:200]}"
+        prompt += f"\n\n--- EXTRA ---\n{extra_hint.strip()[:400]}"
+    if user_hint.strip():
+        prompt += "\n\n--- USER REQUEST ---\n" + untrusted_block(user_hint, "user_request", max_chars=300)
     if health_addendum.strip():
         prompt += f"\n\n--- HEALTH ---\n{health_addendum.strip()}"
 

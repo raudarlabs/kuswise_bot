@@ -512,7 +512,8 @@ def test_ask_memory_answer_with_lock_and_proposal(ask_env, monkeypatch):
 def test_ask_memory_health_only_with_consent(ask_env, monkeypatch):
     cap = {}
     _fake_loop(monkeypatch, capture=cap)
-    monkeypatch.setattr(ask_env.ask, "get_health_profile", lambda conn, u: {"allergens": ["tree_nut"], "conditions": []})
+    monkeypatch.setattr("lib.database.get_health_profile", lambda conn, u: {"allergens": ["tree_nut"], "conditions": []})
+    monkeypatch.setattr(privacy, "is_enabled", lambda u: True)
     monkeypatch.setattr(privacy, "has_health_consent", lambda conn, u: False)
     ask_env.ask.handle_ask(_Conn(), UID, 1, "can I have pizza?", {"lang": "en"})
     assert "HEALTH PROFILE" not in cap["system"] and cap["max_steps"] == 2

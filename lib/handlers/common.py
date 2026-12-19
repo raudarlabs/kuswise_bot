@@ -481,14 +481,8 @@ def _meal_type_by_local_hour(profile: dict | None = None) -> str:
     When ``profile`` carries a ``tz`` field, use it; otherwise fall back to
     Europe/Kyiv via ``now_user(None)``.
     """
-    h = now_user(profile).hour
-    if 6 <= h < 11:
-        return "breakfast"
-    if 11 <= h < 16:
-        return "lunch"
-    if 16 <= h < 21:
-        return "dinner"
-    return "snack"
+    from lib.diary import meal_type_for_hour
+    return meal_type_for_hour(now_user(profile).hour)
 
 
 # ---------- Weight / goal edit ----------

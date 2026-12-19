@@ -876,7 +876,6 @@ def act_chat_clear(ctx: Ctx, body: dict) -> Result:
 
 def act_suggest_meal(ctx: Ctx, body: dict) -> Result:
     """"What to eat?": the chat's recipe idea for what is left of the day."""
-    from lib import routine
     from lib.handlers.plan import suggest_text
     pantry = str(body.get("pantry") or "").strip()
     if len(pantry) > PANTRY_MAX:
@@ -884,13 +883,9 @@ def act_suggest_meal(ctx: Ctx, body: dict) -> Result:
     refused = _spend(ctx, "suggest")
     if refused:
         return refused
-    hint = ""
-    if routine.enabled(ctx.user_id):
-        try:
-            hint = routine.suggest_hint(ctx.conn, ctx.user_id, ctx.profile)
-        except Exception:
-            ctx.conn.rollback()
-    text = suggest_text(ctx.conn, ctx.user_id, ctx.profile, pantry=pantry, extra_hint=hint)
+    # The routine slot, interview facts, training day and health context are
+    # added inside suggest_text, the same for the chat and the app.
+    text = suggest_text(ctx.conn, ctx.user_id, ctx.profile, pantry=pantry)
     if text is None:
         return _failed(ctx, "suggest.failed")
     return 200, {"text": text}

@@ -323,11 +323,8 @@ def _build_and_send_plan(
         "fat":      max(0, int(macros["fat"])     - int(today_log.get("fat", 0))),
         "carbs":    max(0, int(macros["carbs"])   - int(today_log.get("carbs", 0))),
     }
-    health_ctx = ""
-    try:
-        health_ctx = addendum_for_profile(get_health_profile(conn, user_id))
-    except Exception as _hx:
-        error("plan_health_addendum_failed", exc=_hx, user_id=user_id)
+    from lib.health import prompt_addendum
+    health_ctx = prompt_addendum(conn, user_id)
 
     try:
         plan = _k_generate_plan(  # stream K: priced plan + budget when the flag is on
@@ -482,23 +479,33 @@ def handle_plan_callback(conn, cb: dict, profile: dict) -> None:
 # ---------- F-11: /suggest_meal extensions (fridge + variation) ----------
 
 def suggest_text(conn, user_id: int, profile: dict, pantry: str = "",
-                 extra_hint: str = "") -> str | None:
+                 extra_hint: str = "", user_hint: str = "") -> str | None:
     """The recipe idea as plain text (quota already spent); None = failed.
-    Shared by the chat and the app API (lib/app_api.py)."""
+    Shared by the chat and the app API (lib/app_api.py), so every path gets
+    the same context: today's targets with a training day, the routine slot
+    and interview facts, the health profile (one consent policy) and the
+    no-numbers mode. ``user_hint`` is the user's own words (untrusted)."""
+    from lib import routine
+    from lib import targets as targets_mod
+    from lib.health import prompt_addendum
+    from lib.summary import hide_numbers
     log = get_today_log(conn, user_id)
     meals = get_meals_for_day(conn, user_id, log["date"])
-    health_ctx = ""
-    try:
-        health_ctx = addendum_for_profile(get_health_profile(conn, user_id))
-    except Exception as _hx:
-        error("suggest_health_addendum_failed", exc=_hx, user_id=user_id)
+    if not extra_hint.startswith("Suggest a") and routine.enabled(user_id):
+        try:
+            extra_hint = (routine.suggest_hint(conn, user_id, profile) + " " + extra_hint).strip()
+        except Exception as exc:
+            error("suggest_routine_hint_failed", exc=exc, user_id=user_id)
+            conn.rollback()
     try:
         return suggest_meal(
-            log, meals, profile,
+            log, meals, targets_mod.profile_for_day(conn, user_id, profile),
             pantry=pantry,
             extra_hint=extra_hint,
-            health_addendum=health_ctx,
+            user_hint=user_hint,
+            health_addendum=prompt_addendum(conn, user_id),
             language=language_for_locale(i18n_mod.locale_of(profile)),
+            no_numbers=hide_numbers(conn, profile),
         ) or ""
     except Exception as e:
         print("suggest error:", e, flush=True)
@@ -512,6 +519,7 @@ def _run_suggest_meal(
     profile: dict,
     pantry: str = "",
     extra_hint: str = "",
+    user_hint: str = "",
 ) -> None:
     """Shared body for /suggest_meal, the fridge handler, and "different version".
 
@@ -521,7 +529,8 @@ def _run_suggest_meal(
     if not _enforce_quota(conn, chat_id, user_id, "suggest"):
         return
     send_message(chat_id, _t("suggest.thinking", profile))
-    recipe = suggest_text(conn, user_id, profile, pantry=pantry, extra_hint=extra_hint)
+    recipe = suggest_text(conn, user_id, profile, pantry=pantry, extra_hint=extra_hint,
+                          user_hint=user_hint)
     if recipe is None:
         send_message(chat_id, _t("suggest.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return

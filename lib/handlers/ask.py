@@ -229,7 +229,10 @@ def compute_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
         today_meals = get_meals_for_day(conn, user_id, today_log["date"])
         history = get_chat_history(conn, user_id, limit=10, minutes=60)
         answer = ask_chat(question, history, today_log, today_meals,
-                          targets_mod.profile_for_day(conn, user_id, profile), language=language_for_locale(i18n_mod.locale_of(profile)))
+                          targets_mod.profile_for_day(conn, user_id, profile),
+                          language=language_for_locale(i18n_mod.locale_of(profile)),
+                          health_block=_health_block(conn, user_id),
+                          no_numbers=_no_numbers(conn, profile))
     except Exception:
         print("ask_chat error:", traceback.format_exc(), flush=True)
         return None
@@ -300,6 +303,8 @@ def handle_ask_photo(conn, message: dict, profile: dict) -> None:
             image_bytes, caption, history, today_log, today_meals,
             targets_mod.profile_for_day(conn, user_id, profile),
             language=language_for_locale(i18n_mod.locale_of(profile)),
+            health_block=_health_block(conn, user_id),
+            no_numbers=_no_numbers(conn, profile),
         )
     except Exception as e:
         error("ask_photo_failed", exc=e, user_id=user_id)
@@ -338,19 +343,14 @@ def _today_date(conn, user_id: int):
 
 
 def _health_block(conn, user_id: int) -> str:
-    """The health profile for the prompt, only with health consent (stream G)."""
-    try:
-        from lib import privacy as privacy_mod
-        if not privacy_mod.has_health_consent(conn, user_id):
-            return ""
-        return addendum_for_profile(get_health_profile(conn, user_id)) or ""
-    except Exception as exc:
-        error("ask_health_block_failed", exc=exc, user_id=user_id)
-        try:
-            conn.rollback()
-        except Exception:
-            pass
-        return ""
+    """The health profile for the prompt (one consent policy: lib.health)."""
+    from lib.health import prompt_addendum
+    return prompt_addendum(conn, user_id)
+
+
+def _no_numbers(conn, profile: dict | None) -> bool:
+    from lib.summary import hide_numbers
+    return hide_numbers(conn, profile)
 
 
 def _tone_block(conn, user_id: int, profile: dict) -> str | None:
@@ -417,6 +417,7 @@ def _memory_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
             health_block=_health_block(conn, user_id),
             tone_block=_tone_block(conn, user_id, profile),
             can_i=can_i,
+            no_numbers=_no_numbers(conn, profile),
         )
         result = openai_chat.ask_with_memory(
             question=question, history=history, system_prompt=system, tools=tools,

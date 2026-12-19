@@ -364,7 +364,7 @@ def handle_voice(conn, message: dict) -> None:
                               pantry=transcript, extra_hint="")
         else:  # 'suggest'
             _run_suggest_meal(conn, chat_id, user_id, fresh_profile,
-                              pantry="", extra_hint=transcript)
+                              pantry="", user_hint=transcript)
         return
 
     # If this voice message is a reply to the /ask prompt OR continues an

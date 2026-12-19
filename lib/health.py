@@ -273,3 +273,24 @@ def _canon_allergen_to_english(canon_id: str) -> str:
         "rye":        "rye",
         "rapeseed":   "rapeseed / canola oil",
     }.get(canon_id, canon_id.replace("_", " "))
+
+
+def prompt_addendum(conn, user_id: int) -> str:
+    """The health profile for any AI prompt, under ONE consent policy (audit
+    2026-12-19: /ask, the recipe and the plan used to differ). With the
+    privacy flag on it needs health consent; with it off (1.x) the stored
+    profile is used as before. Never raises."""
+    try:
+        from lib import privacy
+        from lib.database import get_health_profile
+        if privacy.is_enabled(user_id) and not privacy.has_health_consent(conn, user_id):
+            return ""
+        return addendum_for_profile(get_health_profile(conn, user_id)) or ""
+    except Exception as exc:
+        try:
+            from lib.log import error
+            error("health_prompt_addendum_failed", exc=exc, user_id=user_id)
+            conn.rollback()
+        except Exception:
+            pass
+        return ""
