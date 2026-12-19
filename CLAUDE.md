@@ -254,6 +254,11 @@ Curated list, dated, each with the fix commit hash. **When you hit a
 new bug worth remembering, append an entry here in the same commit as
 the fix.** Convention: one line per scar, then a "Fix" sub-bullet.
 
+### 5.11 — Diary lookup returned navigation help and interrupted recipe follow-ups (2026-12-20)
+
+- **Fix:** require navigation intent in product help. Replay the latest 20 messages with bounded excerpts from older turns through `lib/chat_context.py` in all three chat paths. Test a recipe edit, a factual diary question, then a return to the same recipe.
+- **Commit:** `fc8f82b`
+
 ### 5.10 — Weekly weight check-in trapped typed meals + dead `/skip` (2026-05-28)
 
 `cron_weekly_weight_checkin` sets `awaiting_input_type='weight'`
