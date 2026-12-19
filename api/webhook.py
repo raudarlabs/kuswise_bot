@@ -200,7 +200,7 @@ from lib.health import (
     parse_csv as parse_health_csv,
     render_labels as render_health_labels,
 )
-from lib import i18n as i18n_mod
+from lib import i18n as i18n_mod, ui_sync
 from lib.bot_commands import build_commands
 
 # Handlers live in lib/handlers/ (2.0 foundation); re-exported so
@@ -514,6 +514,8 @@ def process_update(update: dict) -> None:
             if not _is_allowed(cb_user_id):
                 _reject_cb(update["callback_query"])
                 return
+            cb_msg = update["callback_query"].get("message") or {}
+            ui_sync.begin(cb_user_id, (cb_msg.get("chat") or {}).get("id"))
             handle_callback(conn, update["callback_query"])
             return
 
@@ -594,6 +596,8 @@ def process_update(update: dict) -> None:
                 error("expire_input_state_failed", exc=exc, user_id=user_id)
         text = (message.get("text") or "").strip()
         is_start = text.lower().startswith("/start")
+        if not is_start:
+            ui_sync.begin(user_id, message.get("chat", {}).get("id"), profile)
         if is_start and user_id and login_challenge:
             app_login_handlers.handle_login_start(conn, chat_id, user_id, profile,
                                                   user.get("language_code"), login_challenge,
@@ -953,6 +957,7 @@ def process_update(update: dict) -> None:
     finally:
         if conn is not None:
             _maybe_cleanup(conn, update)
+            ui_sync.finish(conn)
             try:
                 conn.close()
             except Exception:

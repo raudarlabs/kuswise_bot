@@ -603,7 +603,7 @@ PROFILE_COLUMNS = [
     "tz", "lang", "weekly_delta_kg", "lang_confirmed_at",
     "last_nudge_sent_at", "nudge_optout",
     "blocked_at", "last_morning_sent_at", "activation_step",
-    "admin_notified_at", "nudge_mid_flow_sent_at",
+    "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
 ]
 
 
@@ -651,7 +651,7 @@ _ALLOWED_PROFILE_FIELDS = {
     "admin_notified_at",
     # 2026-05: stamped by the mid-onboarding rescue script after sending
     # the "one step away" kicker, so re-runs are idempotent.
-    "nudge_mid_flow_sent_at",
+    "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
 }
 
 

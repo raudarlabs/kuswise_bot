@@ -181,6 +181,9 @@ class handler(BaseHTTPRequestHandler):
         try:
             init_db(conn)
             status, payload = self._run(conn, scheme, value, user, action, body)
+            if scheme == "tma" and action == "me" and status == 200 and user:
+                from lib import ui_sync
+                ui_sync.finish(conn, miniapp_uid=int(user["id"]))
         except Exception as exc:
             error("app_api_failed", exc=exc)
             status, payload = 500, {"ok": False, "error": "internal"}
