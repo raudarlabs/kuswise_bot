@@ -1237,6 +1237,14 @@ def act_ask(ctx: Ctx, body: dict) -> Result:
         return err(400, "bad_request")
     if memory.enabled(ctx.user_id) and memory.alarm_symptoms(question):
         return 200, {"reply": _say(ctx, "memory_h.alarm"), "notes": [], "alarm": True}
+    from lib import product_help
+    guide = product_help.answer(ctx.conn, ctx.profile, question,
+                                "iphone" if ctx.via == "bearer" else "tma", ctx.lang)
+    if guide:
+        from lib.database import append_chat_message
+        append_chat_message(ctx.conn, ctx.user_id, "user", question)
+        append_chat_message(ctx.conn, ctx.user_id, "assistant", guide)
+        return 200, {"reply": guide, "notes": [], "alarm": False}
     from lib import cook
     refused = _spend(ctx, cook.quota_action(ctx.conn, ctx.user_id))
     if refused:

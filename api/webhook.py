@@ -904,6 +904,13 @@ def process_update(update: dict) -> None:
             handle_health_input(conn, chat_id, user_id, text, profile["awaiting_input_type"])
             return
 
+        # Only intercept an ordinary question, never slash commands or an
+        # answer to an active form. /ask and ask_thread use handle_ask.
+        if user_id and profile and not profile.get("awaiting_input_type") and not text.startswith("/"):
+            from lib.handlers.ask import handle_product_help
+            if handle_product_help(conn, chat_id, text, profile):
+                return
+
         # stream F: a note after "Other" or a "how I feel" message is a
         # wellbeing mark, not a meal (no-op unless the wellbeing flag is on).
         if user_id and wellbeing_handlers.on_text(conn, chat_id, user_id, text, profile):

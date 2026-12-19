@@ -721,3 +721,13 @@ def test_ask_answer_is_html_escaped(monkeypatch):
     monkeypatch.setattr(ask, "send_message", lambda chat_id, text, reply_markup=None: sent.append(text))
     ask.handle_ask(_Conn(), 1, 1, "sugar?", {"lang": "en"})
     assert sent[-1] == "Keep sugar &lt;5 g &amp; fat &gt; 3 g"
+
+
+def test_plain_product_question_does_not_log_meal(router, monkeypatch):
+    from lib.handlers import ask
+    messages = []
+    monkeypatch.setattr(ask, "send_message", lambda chat_id, text, **kw: messages.append(text))
+    router.wh.process_update(_msg("How do I log water?"))
+    assert len(messages) == 1 and "/water" in messages[0]
+    assert "handle_text_entry" not in _names(router)
+    assert "set_awaiting_input" not in _names(router)

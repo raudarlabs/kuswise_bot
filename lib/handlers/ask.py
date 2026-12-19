@@ -248,7 +248,20 @@ def compute_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
     return AskAnswer(answer or "")
 
 
+def handle_product_help(conn, chat_id: int, question: str, profile: dict) -> bool:
+    """Keep help separate from logging, the recipe flow and chat tool calls."""
+    from lib import product_help
+    locale = i18n_mod.locale_of(profile)
+    guide = product_help.answer(conn, profile, question, "chat", locale)
+    if not guide:
+        return False
+    send_message(chat_id, _html.escape(guide, quote=False), reply_markup=main_menu_keyboard(locale=locale))
+    return True
+
+
 def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -> None:
+    if handle_product_help(conn, chat_id, question, profile):
+        return
     # Stream H: with the `memory` flag /ask answers from the whole history
     # (tools over the user's own records) instead of today only.
     if memory_mod.enabled(user_id):
