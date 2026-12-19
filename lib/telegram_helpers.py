@@ -443,7 +443,7 @@ def cancel_only_keyboard(locale: str = "en") -> dict:
     }
 
 
-def suggest_followup_keyboard(locale: str = "en") -> dict:
+def suggest_followup_keyboard(locale: str = "en", from_pantry: bool = False) -> dict:
     """F-11: shown under each /suggest_meal result.
 
     Lets the user re-run with their own ingredients ("fridge mode"),
@@ -453,7 +453,8 @@ def suggest_followup_keyboard(locale: str = "en") -> dict:
     return {
         "inline_keyboard": [
             [{"text": _i18n_t("suggest.from_my_pantry",   locale=locale), "callback_data": "suggest:fridge"}],
-            [{"text": _i18n_t("suggest.different_version", locale=locale), "callback_data": "suggest:variation"}],
+            [{"text": _i18n_t("suggest.different_version", locale=locale),
+              "callback_data": "suggest:variation:f" if from_pantry else "suggest:variation"}],
             [{"text": _i18n_t("suggest.save_recipe",      locale=locale), "callback_data": "suggest:save"}],
         ]
     }

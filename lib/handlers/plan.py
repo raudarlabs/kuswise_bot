@@ -535,7 +535,9 @@ def _run_suggest_meal(
         send_message(chat_id, _t("suggest.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
     # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
-    send_message(chat_id, _html.escape(recipe or "", quote=False), reply_markup=suggest_followup_keyboard(locale=i18n_mod.locale_of(profile)))
+    send_message(chat_id, _html.escape(recipe or "", quote=False),
+                 reply_markup=suggest_followup_keyboard(locale=i18n_mod.locale_of(profile),
+                                                        from_pantry=bool(pantry.strip())))
 
 
 def handle_fridge_input(
@@ -656,10 +658,20 @@ def handle_suggest_callback(conn, cb: dict, profile: dict) -> None:
         send_message(chat_id, _t("fridge.prompt", profile))
         return
 
-    if data == "suggest:variation":
+    if data in ("suggest:variation", "suggest:variation:f"):
+        # Audit 2026-12-19: "different version" lost the fridge and did not
+        # know what to differ from. The previous recipe is the message itself.
         answer_callback_query(cb_id, _t("toast.preparing_other", profile))
-        _run_suggest_meal(conn, chat_id, user_id, profile,
-                          pantry="", extra_hint=_t("fridge.variation_hint", profile))
+        previous = ((message or {}).get("text") or "").strip()
+        dish = previous.split("\n", 1)[0].strip()[:80]
+        pantry = ""
+        if data.endswith(":f"):
+            pantry = ", ".join(ln.strip()[2:].split(" — ")[0].split(" (")[0].strip()
+                               for ln in previous.splitlines() if ln.strip().startswith("- "))[:300]
+        hint = i18n_mod.t("fridge.variation_hint", locale="en")
+        if dish:
+            hint += " The previous suggestion was: " + dish
+        _run_suggest_meal(conn, chat_id, user_id, profile, pantry=pantry, extra_hint=hint)
         return
 
     if data == "suggest:save":
