@@ -153,3 +153,14 @@ def test_parse_auth(header, expected):
 def test_anonymous_requests_get_a_tiny_body_limit():
     from api import app as app_http
     assert app_http.MAX_ANON_BODY <= 4096 < app_http.MAX_BODY
+
+
+def test_token_user_carries_the_telegram_first_name():
+    # The app's `me` needs a name on iPhone too; it lives in `users`, not in
+    # user_profiles. Without it the app showed its demo name instead.
+    from datetime import datetime, timezone
+    conn = _Conn(row=(7, datetime.now(timezone.utc), "Raudar"))
+    user = app_auth.user_for_token(conn, "t" * 43)
+    assert user == {"id": 7, "login_hash": app_auth._hash("t" * 43), "first_name": "Raudar"}
+    assert "LEFT JOIN users u" in conn.log[0][0]
+

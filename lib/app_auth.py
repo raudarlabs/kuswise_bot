@@ -114,20 +114,25 @@ def user_for_token(conn, token: str) -> dict | None:
     if not _TOKEN_RE.match(token or ""):
         return None
     with conn.cursor() as cur:
-        cur.execute("SELECT user_id, last_used_at FROM app_tokens WHERE token_hash = %s "
-                    "AND revoked_at IS NULL AND expires_at > now()", (_hash(token),))
+        # first_name lives in `users`, not in user_profiles: without it the app's
+        # `me` had no name on iPhone and fell back to its demo name.
+        cur.execute("SELECT t.user_id, t.last_used_at, COALESCE(u.first_name, '') "
+                    "FROM app_tokens t LEFT JOIN users u ON u.user_id = t.user_id "
+                    "WHERE t.token_hash = %s AND t.revoked_at IS NULL AND t.expires_at > now()",
+                    (_hash(token),))
         row = cur.fetchone()
     if not row:
         conn.rollback()
         return None
     user_id, last_used = int(row[0]), row[1]
+    first_name = (row[2] if len(row) > 2 else "") or ""
     now = datetime.now(timezone.utc)
     if last_used is None or now - last_used > TOUCH_EVERY:
         with conn.cursor() as cur:
             cur.execute("UPDATE app_tokens SET last_used_at = now(), expires_at = %s "
                         "WHERE token_hash = %s", (now + timedelta(days=TOKEN_DAYS), _hash(token)))
     conn.commit()
-    return {"id": user_id, "login_hash": _hash(token)}
+    return {"id": user_id, "login_hash": _hash(token), "first_name": first_name}
 
 
 def logout(conn, token: str) -> None:
