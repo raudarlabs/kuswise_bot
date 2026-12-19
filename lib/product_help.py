@@ -77,6 +77,8 @@ def lookup(question: str, origin: str) -> tuple[str, str] | None:
         explicit or action or "application" in hits or "integration" in hits
     ):
         return "", "unknown"
+    if "list_intake" in hits and topic in {"navigate", "text", "water", "repeat"}:
+        return None
     if "application" in hits and not channels and origin == "chat":
         return "", "clarify"
     if "find_entry" in hits and topic in {"text", "navigate", "repeat"}:
@@ -98,7 +100,12 @@ def lookup(question: str, origin: str) -> tuple[str, str] | None:
             return "", "clarify"
         return None
     # Keep food advice, journal lookups and personal history in the existing flow.
-    if topic in {
+    # The diary is both an app destination and the user's food history.
+    # Require navigation intent instead of matching its name alone.
+    if topic == "navigate":
+        if "personal" in hits or not (action or "locate" in hits or "navigation" in hits):
+            return None
+    elif topic in {
         "water",
         "weight",
         "training",
@@ -137,7 +144,6 @@ def lookup(question: str, origin: str) -> tuple[str, str] | None:
             "week",
             "bot",
             "open",
-            "navigate",
             "plan",
             "invite",
         }

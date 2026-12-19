@@ -1,6 +1,7 @@
 """OpenAI call for /ask chat mode — free-form Q&A with memory + today's intake context."""
 import base64
 
+from lib.chat_context import CONTINUITY, replay
 from lib.config import (
     CHAT_SYSTEM_PROMPT,
     OPENAI_MODEL_CHAT,
@@ -17,7 +18,6 @@ _MAX_TOKENS = 800
 # Bounds the worst-case token cost per request (and the manipulability of
 # the rolling chat history).
 MAX_QUESTION_CHARS = 1000
-MAX_HISTORY_CHARS = 4000  # combined cap across all replayed messages
 MAX_INTAKE_CHARS = 2000   # cap on the rendered today's-intake block
 
 _PROMPT_INJECTION_GUARD = (
@@ -30,20 +30,6 @@ _PROMPT_INJECTION_GUARD = (
 def _truncate(s: str, max_chars: int) -> str:
     s = (s or "").strip()
     return s if len(s) <= max_chars else s[: max_chars - 1] + "…"
-
-
-def _trim_history(history: list[dict], max_total_chars: int) -> list[dict]:
-    """Keep the newest messages whose combined content fits the byte budget."""
-    out: list[dict] = []
-    used = 0
-    for m in reversed(history or []):
-        content = (m.get("content") or "")
-        if used + len(content) > max_total_chars:
-            break
-        out.append({"role": m.get("role") or "user", "content": content})
-        used += len(content)
-    out.reverse()
-    return out
 
 
 def _render_today_intake(today_meals: list[dict]) -> str:
@@ -78,7 +64,6 @@ def ask_chat(
 
     today_intake = _truncate(_render_today_intake(today_meals), MAX_INTAKE_CHARS)
     safe_question = _truncate(question, MAX_QUESTION_CHARS)
-    trimmed_history = _trim_history(history, MAX_HISTORY_CHARS)
 
     system = CHAT_SYSTEM_PROMPT.format(
         language=language,
@@ -89,8 +74,8 @@ def ask_chat(
     ) + (health_block and ("\n\nHEALTH PROFILE (shared with consent):\n" + health_block.strip())) \
       + extra_section + (_NO_NUMBERS_CHAT if no_numbers else "") + _PROMPT_INJECTION_GUARD
 
-    messages = [{"role": "system", "content": system}]
-    messages.extend(trimmed_history)
+    messages = [{"role": "system", "content": system + CONTINUITY}]
+    messages.extend(replay(history))
     messages.append({"role": "user", "content": safe_question})
 
     return chat_completion(
@@ -124,7 +109,6 @@ def ask_chat_with_photo(
 
     today_intake = _truncate(_render_today_intake(today_meals), MAX_INTAKE_CHARS)
     safe_question = _truncate(question, MAX_QUESTION_CHARS)
-    trimmed_history = _trim_history(history, MAX_HISTORY_CHARS)
 
     system = CHAT_SYSTEM_PROMPT.format(
         language=language,
@@ -148,8 +132,8 @@ def ask_chat_with_photo(
         ],
     }
 
-    messages: list[dict] = [{"role": "system", "content": system}]
-    messages.extend(trimmed_history)
+    messages: list[dict] = [{"role": "system", "content": system + CONTINUITY}]
+    messages.extend(replay(history))
     messages.append(user_message)
 
     return chat_completion(
@@ -294,8 +278,8 @@ def ask_with_memory(
 ):
     """Run the /ask tool loop. ``tools`` is a ``lib.memory.HistoryTools``.
     Returns ``lib.openai_client.ToolLoopResult``."""
-    messages = [{"role": "system", "content": system_prompt}]
-    messages.extend(_trim_history(history, MAX_HISTORY_CHARS))
+    messages = [{"role": "system", "content": system_prompt + CONTINUITY}]
+    messages.extend(replay(history))
     messages.append({"role": "user", "content": _truncate(question, MAX_QUESTION_CHARS)})
     kwargs = {}
     if max_steps is not None:

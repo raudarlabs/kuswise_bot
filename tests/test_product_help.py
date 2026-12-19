@@ -226,3 +226,27 @@ def test_help_uses_current_bot(monkeypatch):
 def test_diary_questions_reach_assistant(question):
     for surface in ("chat", "iphone", "tma"):
         assert guide.lookup(question, surface) is None
+
+
+@pytest.mark.parametrize("query", [
+    "На хвилинку повернімося до мого щоденника за 19 грудня 2026. Які напої там є, чи є там запропонована вечеря і яка загальна калорійність за день? Лише фактичні записи.",
+    "Які напої є в моєму щоденнику за 19 грудня?",
+    "Какие напитки у меня в дневнике за 19 декабря?",
+    "What drinks are in my diary for December 19?",
+    "What was in the diary yesterday?",
+    "Покажи напої за вчора в моєму щоденнику",
+    "Show me my drinks from yesterday's diary",
+    "Покажи блюда за вчера в дневнике",
+])
+def test_diary_contents_are_not_navigation(query):
+    for surface in ("chat", "iphone", "tma"):
+        assert guide.lookup(query, surface) is None
+
+
+@pytest.mark.parametrize("query", [
+    "Де знайти щоденник?", "Как открыть дневник?", "Where is the diary?",
+    "How do I go to my diary?", "Не бачу вкладку Щоденник?",
+])
+def test_diary_navigation_still_uses_guide(query):
+    for surface in ("chat", "iphone", "tma"):
+        assert guide.lookup(query, surface) == (surface, "chat-profile" if surface == "chat" else "navigate")

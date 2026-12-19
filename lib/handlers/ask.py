@@ -125,6 +125,7 @@ from lib.openai_vision import (
 )
 from lib.openai_voice import transcribe_voice
 from lib.openai_nutrition import suggest_meal
+from lib.chat_context import READ_LIMIT
 from lib.openai_chat import ask_chat, ask_chat_with_photo
 from lib.log import setup_sentry, http_handler, error
 from lib.formatters import (
@@ -233,7 +234,7 @@ def compute_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
     try:
         today_log = get_today_log(conn, user_id)
         today_meals = get_meals_for_day(conn, user_id, today_log["date"])
-        history = get_chat_history(conn, user_id, limit=10, minutes=60)
+        history = get_chat_history(conn, user_id, limit=READ_LIMIT, minutes=60)
         answer = ask_chat(question, history, today_log, today_meals,
                           targets_mod.profile_for_day(conn, user_id, profile),
                           language=language_for_locale(i18n_mod.locale_of(profile)),
@@ -319,7 +320,7 @@ def handle_ask_photo(conn, message: dict, profile: dict) -> None:
     try:
         today_log = get_today_log(conn, user_id)
         today_meals = get_meals_for_day(conn, user_id, today_log["date"])
-        history = get_chat_history(conn, user_id, limit=10, minutes=60)
+        history = get_chat_history(conn, user_id, limit=READ_LIMIT, minutes=60)
         answer = ask_chat_with_photo(
             image_bytes, caption, history, today_log, today_meals,
             targets_mod.profile_for_day(conn, user_id, profile),
@@ -421,7 +422,7 @@ def _memory_answer(conn, user_id: int, question: str, profile: dict) -> AskAnswe
         window_from = memory_mod.window_start(conn, user_id, today)
         today_log = get_today_log(conn, user_id)
         today_meals = get_meals_for_day(conn, user_id, today_log["date"])
-        history = get_chat_history(conn, user_id, limit=10, minutes=60)
+        history = get_chat_history(conn, user_id, limit=READ_LIMIT, minutes=60)
         can_i = memory_mod.is_can_i_question(question)
         tools = memory_mod.HistoryTools(conn, user_id, today, window_from, tz=user_tz(profile))
         system = openai_chat.build_memory_system_prompt(
