@@ -436,6 +436,15 @@ class handler(BaseHTTPRequestHandler):
         if params.get("img"):
             self._send_share_image((params.get("img") or [""])[0])
             return
+        # The default menu and older pinned buttons can still launch this
+        # path. On staging, serve the very same web build as /app/ in place.
+        # Guest links to a specific legacy tab and share images remain valid.
+        if (os.getenv("VERCEL_ENV") == "preview"
+                and os.getenv("VERCEL_GIT_COMMIT_REF") == "staging"
+                and flags.mode("app_ui") == "on"
+                and not params.get("tab")):
+            self._send_mobile_app()
+            return
         nonce = _new_nonce()
         locale = _locale_from_request(self.path)
         # Main Mini App (BotFather) has one URL for everyone, without
@@ -445,6 +454,37 @@ class handler(BaseHTTPRequestHandler):
         tab = "".join(c for c in (params.get("tab") or [""])[0] if c.isalnum())[:16]
         self._send_html(200, _render_bootstrap(nonce=nonce, locale=locale,
                                                auto_lang=auto_lang, tab=tab), nonce=nonce)
+
+    def _send_mobile_app(self):
+        # Use the exported entry point so all chunk names stay in sync. Set
+        # the router base before the deferred scripts run, keeping Telegram's
+        # launch fragment in the browser. No second navigation or user input
+        # is needed. The app API verifies Telegram initData on every request.
+        with open(os.path.join(_ROOT, "public", "app", "index.html"), encoding="utf-8") as f:
+            shell = f.read()
+        nonce = _new_nonce()
+        bootstrap = (
+            f'<script nonce="{nonce}">'
+            'history.replaceState(history.state, "", "/app/" + window.location.hash);'
+            '</script>'
+        )
+        html_bytes = shell.replace("<head>", "<head>" + bootstrap, 1).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html_bytes)))
+        for name, value in _STATIC_SECURITY_HEADERS:
+            if name != "Permissions-Policy":
+                self.send_header(name, value)
+        self.send_header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+        self.send_header("Content-Security-Policy", (
+            "default-src 'none'; base-uri 'none'; form-action 'self'; "
+            f"script-src 'self' 'nonce-{nonce}' {TELEGRAM_SDK_URL}; "
+            "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; "
+            f"connect-src 'self' blob: data:; {_FRAME_ANCESTORS}"
+        ))
+        self.end_headers()
+        self.wfile.write(html_bytes)
 
     def _send_share_image(self, token: str) -> None:
         from lib import referrals, share

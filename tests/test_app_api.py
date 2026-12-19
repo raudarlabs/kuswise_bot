@@ -432,3 +432,43 @@ def test_parity_actions_phase1_registered():
     for a in ("health_get", "health_set", "consent_set", "wellbeing_day", "wellbeing_add",
               "profile_get", "profile_set"):
         assert a in app_api.ACTIONS
+
+
+@pytest.mark.parametrize("env,ref,mode,query,expected", [
+    ("preview", "staging", "on", "", "mobile"),
+    ("preview", "staging", "on", "?v=old&lang=uk&initData=private&next=https://example.com",
+     "mobile"),
+    ("preview", "staging", "on", "?img=token", "image"),
+    ("preview", "staging", "on", "?tab=premium", "legacy"),
+    ("preview", "staging", "testers", "", "legacy"),
+    ("preview", "staging", "off", "", "legacy"),
+    ("preview", "another", "on", "", "legacy"),
+    ("production", "main", "on", "", "legacy"),
+])
+def test_staging_dashboard_launch(monkeypatch, env, ref, mode, query, expected):
+    from unittest.mock import Mock
+    from api import dashboard
+
+    monkeypatch.setenv("VERCEL_ENV", env)
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_REF", ref)
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_SHA", "aa22bb33cc44")
+    monkeypatch.setenv("FEATURES", "app_ui=" + mode)
+    req = Mock(path="/api/dashboard" + query)
+    req._send_mobile_app.side_effect = lambda: dashboard.handler._send_mobile_app(req)
+    dashboard.handler.do_GET(req)
+    if expected == "image":
+        req._send_share_image.assert_called_once_with("token")
+    elif expected == "legacy":
+        req._send_html.assert_called_once()
+        assert req._send_html.call_args.args[0] == 200
+    else:
+        req.send_response.assert_called_once_with(200)
+        headers = dict(c.args for c in req.send_header.call_args_list)
+        assert "Location" not in headers
+        assert "no-store" in headers["Cache-Control"]
+        html = req.wfile.write.call_args.args[0].decode()
+        assert "private" not in html and "example.com" not in html
+        assert '"/app/" + window.location.hash' in html
+        assert html.index("history.replaceState") < html.index("/app/_expo/")
+        assert 'id="root"' in html and "/app/_expo/static/js/web/entry-" in html
+        req.end_headers.assert_called_once()
