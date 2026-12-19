@@ -12,6 +12,10 @@ from lib.i18n import t
 @pytest.mark.parametrize(
     "origin,query,target",
     [
+        ("chat", "Як записати каву?", "chat-food"),
+        ("chat", "Де подивитись вчорашній обід?", "chat-history"),
+        ("iphone", "Де подивитись вчорашній обід?", "edit"),
+        ("tma", "Як записати каву?", "text"),
         ("chat", "Як записати воду?", "chat-water"),
         ("chat", "Как добавить фото еды?", "chat-food"),
         ("chat", "Як змінити мову?", "chat-language"),
@@ -65,6 +69,7 @@ def test_guides(origin, query, target):
 @pytest.mark.parametrize(
     "query",
     [
+        "Випив каву",
         "Десерт записав",
         "Хочу додати вечерю",
         "Can I add milk to my breakfast?",
@@ -205,3 +210,19 @@ def test_help_uses_current_bot(monkeypatch):
     ):
         reply = guide.answer(None, {}, question, "chat", "en")
         assert "food_djini_bot" in reply and "kuswise_bot" not in reply
+
+
+@pytest.mark.parametrize("question", [
+    "Які страви є в моєму щоденнику за 2026-12-19? Назви їх і, якщо дозволено моїми налаштуваннями, вкажи загальну калорійність. Нічого не домислюй.",
+    "Яку просту вечерю можна приготувати за 20 хвилин для різноманіття з огляду на ті записи? Запропонуй одну страву і дай короткий рецепт.",
+    "Як приготувати саме цю страву без духовки? Дай короткі кроки для сковорідки.",
+    "Що видно з моїх записів за останні 7 днів?",
+    "Що зʼїсти зараз з огляду на сьогоднішні записи?",
+    "Що варто додати для різноманіття за моїми останніми записами?",
+    "Что приготовить на ужин с учетом моих записей?",
+    "What could I eat now based on today’s entries?",
+    "Based on my recent entries, what could I add for variety?",
+])
+def test_diary_questions_reach_assistant(question):
+    for surface in ("chat", "iphone", "tma"):
+        assert guide.lookup(question, surface) is None

@@ -59,7 +59,7 @@ def lookup(question: str, origin: str) -> tuple[str, str] | None:
         return None
     text = re.sub(r"[^\w]+", " ", question.casefold().replace("\u02bc", " ")).strip()
     hits = {k for k, pattern in _gates.items() if pattern.search(text)}
-    if "ignore" in hits:
+    if hits & {"ignore", "food_question"}:
         return None
     if "overview" in hits:
         return "", "overview"
@@ -79,6 +79,8 @@ def lookup(question: str, origin: str) -> tuple[str, str] | None:
         return "", "unknown"
     if "application" in hits and not channels and origin == "chat":
         return "", "clarify"
+    if "find_entry" in hits and topic in {"text", "navigate", "repeat"}:
+        return (channel, "chat-history" if channel == "chat" else "edit")
     if topic == "open" and "brand" in hits and channel == "chat" and not channels:
         channel = "tma"
     if topic == "goals" and _topics["water"].search(text):
