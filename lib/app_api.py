@@ -355,9 +355,12 @@ def act_progress(ctx: Ctx, body: dict) -> Result:
     _max_days, lock_days = _history_policy(ctx)
     s = progress.summary(ctx.conn, ctx.user_id, ctx.profile, frm, to,
                          keep=lambda d: not _locked(ctx, d, lock_days))
-    streak = get_streak(ctx.conn, ctx.user_id) or {}
-    return 200, {"period": period, "from": frm, "to": to,
-                 "streak": int(streak.get("current_streak") or 0), **s}
+    if to == ctx.today():
+        streak = int((get_streak(ctx.conn, ctx.user_id) or {}).get("current_streak") or 0)
+    else:
+        # A past range: its own longest run of days with entries.
+        streak = progress.longest_run([d["date"] for d in s["kcal_by_day"]])
+    return 200, {"period": period, "from": frm, "to": to, "streak": streak, **s}
 
 
 def act_memory_list(ctx: Ctx, body: dict) -> Result:

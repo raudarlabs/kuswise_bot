@@ -70,6 +70,17 @@ def bounds(conn, user_id: int, body: dict, today: str) -> tuple[str, str, str] |
     return period, frm_d.isoformat(), to.isoformat()
 
 
+def longest_run(days: list[str]) -> int:
+    """The longest run of consecutive dates (YYYY-MM-DD) in ``days``."""
+    best = run = 0
+    prev = None
+    for d in sorted(set(days)):
+        cur = date.fromisoformat(d)
+        run = run + 1 if prev is not None and cur - prev == timedelta(days=1) else 1
+        best, prev = max(best, run), cur
+    return best
+
+
 def targets(conn, user_id: int, profile: dict | None) -> dict:
     """A plain (rest) day's targets: the yardstick for the averages."""
     from lib import targets as targets_mod

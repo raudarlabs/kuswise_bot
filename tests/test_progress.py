@@ -93,3 +93,10 @@ def test_weights_stop_at_the_end_of_the_period(monkeypatch):
     _fake(monkeypatch, [], {}, weights)
     s = progress.summary(None, 1, {}, "2026-12-01", "2026-12-10")
     assert [w["kg"] for w in s["weight"]] == [65] and s["weight_change_kg"] is None
+
+
+def test_longest_run():
+    assert progress.longest_run([]) == 0
+    assert progress.longest_run(["2026-12-01"]) == 1
+    assert progress.longest_run(["2026-12-05", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-06"]) == 3
+    assert progress.longest_run(["2026-11-30", "2026-12-01"]) == 2
