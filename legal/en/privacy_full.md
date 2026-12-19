@@ -64,6 +64,8 @@ We may disclose data in response to a lawful request from a Ukrainian authority.
 | Health data | until you withdraw consent, use `/delete`, or the inactive account is deleted |
 | Full AI response for each meal | {ai_raw_days} days, after which only the result is kept |
 | `/ask` conversation context | 1 hour |
+| Manually saved conversations | until deleted |
+| Current in-app meal plan | until replaced or account deletion |
 | Unfinished entries (photo awaiting confirmation) | up to 1 hour |
 | Recognised menus | 1 hour |
 | Meal plans | 90 days |

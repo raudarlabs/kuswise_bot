@@ -1244,7 +1244,7 @@ def act_ask(ctx: Ctx, body: dict) -> Result:
         from lib.database import append_chat_message
         append_chat_message(ctx.conn, ctx.user_id, "user", question)
         append_chat_message(ctx.conn, ctx.user_id, "assistant", guide)
-        return 200, {"reply": guide, "notes": [], "alarm": False}
+        return 200, {"reply": guide, "notes": [], "alarm": False, "guide": True}
     from lib import cook
     refused = _spend(ctx, cook.quota_action(ctx.conn, ctx.user_id))
     if refused:
@@ -1275,6 +1275,67 @@ def act_chat_clear(ctx: Ctx, body: dict) -> Result:
     from lib.database import clear_chat_history
     clear_chat_history(ctx.conn, ctx.user_id)
     return 200, {"ok": True}
+
+
+def act_plan_generate(ctx: Ctx, body: dict) -> Result:
+    from lib import app_plans, mealplan
+    from lib.handlers.plan import _k_budget_allowed
+    try:
+        options = app_plans.inputs(body)
+    except ValueError:
+        return err(400, "bad_request")
+    trial = False
+    if options[3]:
+        prefs = mealplan.get_plan_prefs(ctx.conn, ctx.user_id)
+        allowed, trial = _k_budget_allowed(ctx.conn, ctx.user_id, prefs)
+        if not allowed:
+            return err(403, "premium_required", _say(ctx, "recognition_k.plan_budget_premium"))
+    refused = _spend(ctx, "plan_generate")
+    if refused:
+        return refused
+    try:
+        plan = app_plans.generate(ctx, options)
+    except Exception as exc:
+        from lib.log import error
+        error("app_plan_generation_failed", user_id=ctx.user_id, reason=type(exc).__name__)
+        ctx.conn.rollback()
+        return _failed(ctx, "plan.failed")
+    app_plans.save(ctx.conn, ctx.user_id, plan)
+    if trial:
+        mealplan.mark_budget_trial_used(ctx.conn, ctx.user_id)
+    return 200, {"plan": plan}
+
+
+def act_plan_get(ctx: Ctx, body: dict) -> Result:
+    from lib import app_plans
+    return 200, {"plan": app_plans.latest(ctx.conn, ctx.user_id)}
+
+
+def act_saved_chats(ctx: Ctx, body: dict) -> Result:
+    from lib import saved_chats
+    return 200, {"chats": saved_chats.saved(ctx.conn, ctx.user_id)}
+
+
+def act_chat_archive(ctx: Ctx, body: dict) -> Result:
+    from lib import saved_chats
+    op = body.get("operation")
+    item = body.get("id")
+    if op == "save":
+        messages = saved_chats.switch(ctx.conn, ctx.user_id, CHAT_LIMIT)
+    elif type(item) is not int or not 0 < item < 2**63:
+        return err(400, "bad_request")
+    elif op == "open":
+        messages = saved_chats.saved(ctx.conn, ctx.user_id, item)
+    elif op == "restore":
+        messages = saved_chats.switch(ctx.conn, ctx.user_id, CHAT_LIMIT, item)
+    elif op == "delete":
+        saved_chats.remove(ctx.conn, ctx.user_id, item)
+        return 200, {"ok": True}
+    else:
+        return err(400, "bad_request")
+    if messages is None:
+        return err(404, "not_found")
+    return 200, {"messages": messages}
 
 
 def act_suggest_meal(ctx: Ctx, body: dict) -> Result:
@@ -1877,6 +1938,10 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "ask": act_ask,
     "chat_history": act_chat_history,
     "chat_clear": act_chat_clear,
+    "saved_chats": act_saved_chats,
+    "chat_archive": act_chat_archive,
+    "plan_get": act_plan_get,
+    "plan_generate": act_plan_generate,
     "suggest_meal": act_suggest_meal,
     "routine_get": act_routine_get,
     "routine_set": act_routine_set,

@@ -142,6 +142,8 @@ USER_TABLES: dict[str, str] = {
 # Special-category (health) data: deleted by /delete AND by withdrawing
 # health consent. Stream F adds its wellbeing tables here.
 HEALTH_TABLES: dict[str, str] = {
+    "saved_chats": "user_id",  # optional snapshots may contain sensitive content
+    "app_plans": "user_id",
     "user_health_profile": "user_id",
     "wellbeing_logs": "user_id",      # stream F: wellbeing marks (N3)
 }

@@ -677,7 +677,7 @@ def delete_user_all_data(conn, user_id: int) -> bool:
     """Delete a user and all their data. Returns True if the user existed."""
     with conn.cursor() as cur:
         for table in (
-            "pending_photos", "pending_analyses", "chat_sessions",
+            "pending_photos", "pending_analyses", "chat_sessions", "saved_chats", "app_plans",
             "daily_recommendations", "daily_logs", "meals", "user_profiles",
             "water_logs", "water_prefs", "weight_history",
             "usage_quota", "user_health_profile", "user_streaks",

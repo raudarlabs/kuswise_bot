@@ -29,6 +29,8 @@ We don't sell data or show ads.
 <b>How long we keep it</b>
 • Diary, profile and health data — while you use the bot. After {inactive_months} months of inactivity we warn you, then delete; never while Premium is active.
 • /ask conversation — 1 hour.
+• Manually saved conversations — until deleted.
+• Current in-app meal plan — until replaced or account deletion.
 • Full AI response for each meal — {ai_raw_days} days.
 • Payment records — {payments_years} years, as accounting requires; without your diary.
 
