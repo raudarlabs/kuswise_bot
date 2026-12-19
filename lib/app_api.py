@@ -340,8 +340,11 @@ def act_memory_list(ctx: Ctx, body: dict) -> Result:
     if not flags.is_enabled("memory", ctx.user_id):
         return err(403, "unavailable")
     from lib import memory
-    facts = memory.list_facts(ctx.conn, ctx.user_id)
-    return 200, {"facts": [{"id": f["id"], "text": f["text"],
+    facts = [dict(f, kind="fact") for f in memory.list_facts(ctx.conn, ctx.user_id)]
+    # The nightly digest's notes (lib/habits.py) are shown and removed the
+    # same way; ``kind`` lets the app put them under their own heading.
+    facts += [dict(f, kind="habit") for f in memory.list_facts(ctx.conn, ctx.user_id, kind="habit", limit=8)]
+    return 200, {"facts": [{"id": f["id"], "text": f["text"], "kind": f["kind"],
                             "created_at": f["created_at"].isoformat() if hasattr(f["created_at"], "isoformat")
                             else str(f["created_at"] or "")} for f in facts]}
 

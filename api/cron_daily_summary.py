@@ -179,6 +179,17 @@ def run_daily_summary() -> dict:
                    "skipped_cadence": 0, "deferred": 0, "errors": []}
         _send_nudges(conn, budget, c)
         _send_summaries(conn, budget, c)
+        # Nightly habits notebook (lib/habits.py): after the messages, with
+        # what is left of the time budget; nothing is sent to the user.
+        try:
+            from lib import habits
+            habits.run(conn, budget, c)
+        except Exception as exc:
+            error("habits_run_failed", exc=exc)
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         result = {
             "ok": True,
             **c,

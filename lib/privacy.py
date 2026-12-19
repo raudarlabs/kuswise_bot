@@ -100,6 +100,8 @@ USER_TABLES: dict[str, str] = {
     "user_streaks": "user_id",
     "corrections": "user_id",
     "user_food_aliases": "user_id",
+    "user_ingredient_portions": "user_id",  # usual amount per ingredient (lib/personalization.py)
+    "habit_digests": "user_id",       # last nightly habits digest day (lib/habits.py)
     "menu_ocr_results": "user_id",
     "meal_plans": "user_id",
     "saved_recipes": "user_id",

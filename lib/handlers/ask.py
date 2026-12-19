@@ -492,9 +492,11 @@ def _memory_items(conn, user_id: int, profile: dict, today) -> dict:
     from lib import privacy as privacy_mod
     from lib.health import label_for
 
-    items: dict = {"facts": [], "dishes": [], "aliases": [], "health": []}
+    items: dict = {"facts": [], "habits": [], "dishes": [], "aliases": [], "health": []}
     for f in memory_mod.list_facts(conn, user_id):
         items["facts"].append((f["text"], f"d:{f['id']}"))
+    for f in memory_mod.list_facts(conn, user_id, kind="habit", limit=8):
+        items["habits"].append((f["text"], f"d:{f['id']}"))
     for d in memory_mod.frequent_dishes(conn, user_id, today - timedelta(days=30)):
         items["dishes"].append((_t("memory_h.dish_line", profile, name=d["name"], n=d["count"]),
                                 f"x:{memory_mod.short_hash(d['name'])}"))
@@ -509,6 +511,15 @@ def _memory_items(conn, user_id: int, profile: dict, today) -> dict:
             _t("memory_h.alias_line", profile, name=a["normalized_name"], kcal=int(round(a["default_kcal"]))),
             f"a:{memory_mod.short_hash(a['alias'])}",
         ))
+    try:
+        ingredients = pers.usual_ingredients(conn, user_id, limit=10)
+    except Exception:
+        conn.rollback()
+        ingredients = []
+    for g in ingredients:
+        key = "memory_h.ingredient_line_fixed" if g["corrections"] else "memory_h.ingredient_line"
+        items["aliases"].append((_t(key, profile, name=g["label"], grams=int(round(g["grams"]))),
+                                 f"i:{memory_mod.short_hash(g['name'])}"))
     try:
         consent = privacy_mod.has_health_consent(conn, user_id)
     except Exception:
@@ -537,7 +548,8 @@ def render_memory_card(conn, user_id: int, profile: dict) -> tuple[str, dict]:
             goal_label = str(goal)
         target = profile.get("daily_calorie_target")
         lines.append(_t("memory_h.card_goal", profile, goal=esc(goal_label), kcal=target or "—"))
-    sections = (("facts", "memory_h.card_facts"), ("dishes", "memory_h.card_dishes"),
+    sections = (("facts", "memory_h.card_facts"), ("habits", "memory_h.card_habits"),
+                ("dishes", "memory_h.card_dishes"),
                 ("aliases", "memory_h.card_aliases"), ("health", "memory_h.card_health"))
     rows = []
     any_item = False
@@ -598,6 +610,11 @@ def _forget_by_hash(conn, user_id: int, kind: str, h: str, profile: dict) -> boo
                 memory_mod.hide_dish(conn, user_id, d["name"])
                 return True
         return False
+    if kind == "i":
+        for g in pers.usual_ingredients(conn, user_id, limit=50):
+            if memory_mod.short_hash(g["name"]) == h:
+                return pers.forget_ingredient(conn, user_id, g["name"])
+        return False
     for a in pers.recent_aliases(conn, user_id, limit=50):
         if memory_mod.short_hash(a["alias"]) == h:
             return pers.delete_alias(conn, user_id, a["alias"])
@@ -648,7 +665,7 @@ def handle_memory_callback(conn, cb: dict, profile: dict) -> None:
     done = False
     if op == "d" and arg.isdigit():
         done = memory_mod.delete_fact(conn, user_id, int(arg))
-    elif op in ("x", "a") and arg:
+    elif op in ("x", "a", "i") and arg:
         done = _forget_by_hash(conn, user_id, op, arg, profile)
     elif op in ("ha", "hc") and arg:
         done = _forget_health(conn, user_id, op, arg)

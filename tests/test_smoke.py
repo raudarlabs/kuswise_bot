@@ -954,6 +954,50 @@ class _PersonalizationFakeCursor:
             self._rowcount = 1
             return
 
+        if s.startswith("UPDATE USER_FOOD_ALIASES SET CORRECTIONS"):
+            uid, alias = params
+            a = self.store["aliases"].get((uid, alias))
+            if a is not None:
+                a["corrections"] = a.get("corrections", 0) + 1
+            self._rowcount = 1 if a is not None else 0
+            return
+
+        if s.startswith("SELECT") and "FROM USER_FOOD_ALIASES" in s and "CORRECTIONS DESC" in s:
+            uid, min_samples, lim = params
+            rows = [(a["normalized_name"], a["default_grams"], a["default_kcal"], a["sample_count"],
+                     a.get("corrections", 0))
+                    for (u, _k), a in self.store["aliases"].items()
+                    if u == uid and (a["sample_count"] >= min_samples or a.get("corrections", 0) > 0)
+                    and (a["default_kcal"] or 0) > 0]
+            rows.sort(key=lambda r: (r[4], r[3]), reverse=True)
+            self._rows = rows[:lim]
+            return
+
+        if s.startswith("INSERT INTO USER_INGREDIENT_PORTIONS"):
+            uid, name, label, grams, corr, a1, _a2 = params
+            ing = self.store.setdefault("ingredients", {})
+            cur = ing.get((uid, name))
+            if cur is None:
+                ing[(uid, name)] = {"label": label, "grams": grams, "samples": 1, "corrections": corr}
+            else:
+                cur.update(label=label, grams=cur["grams"] * (1 - a1) + grams * a1,
+                           samples=cur["samples"] + 1, corrections=cur["corrections"] + corr)
+            self._rowcount = 1
+            return
+
+        if s.startswith("SELECT") and "FROM USER_INGREDIENT_PORTIONS" in s:
+            uid, min_samples, lim = params
+            rows = [(k[1], v["label"], v["grams"], v["samples"], v["corrections"])
+                    for k, v in self.store.get("ingredients", {}).items()
+                    if k[0] == uid and (v["samples"] >= min_samples or v["corrections"] > 0)]
+            rows.sort(key=lambda r: (r[4], r[3]), reverse=True)
+            self._rows = rows[:lim]
+            return
+
+        if s.startswith("SELECT TEXT FROM USER_MEMORY_FACTS"):
+            self._rows = [(t,) for t in self.store.get("habits", [])]
+            return
+
         if s.startswith("SELECT") and "FROM USER_FOOD_ALIASES" in s:
             uid, lim = params
             rows = [
@@ -1122,6 +1166,35 @@ def test_aliases_prompt_block_includes_repeats():
     block = pz.aliases_prompt_block(conn, 1)
     assert "Курка" in block
     assert "USER PERSONALIZATION" in block
+
+
+def test_correction_moves_the_usual_ingredient_amount():
+    """Owner 2026-12-19: the bot gave 100 g of bread, the user eats 2 slices
+    (50 g) and corrects it. The correction must win over the bot's guesses."""
+    conn = _PersonalizationFakeConn()
+    guess = {"dish_name": "Бутерброд", "nutrition": {"calories": 400},  # noqa: i18n
+             "ingredients": [{"name": "Хліб", "estimated_grams": 100},  # noqa: i18n
+                             {"name": "Сир", "estimated_grams": 30}]}  # noqa: i18n
+    pz.upsert_alias_from_meal(conn, 1, guess)
+    fixed = {**guess, "nutrition": {"calories": 270},
+             "ingredients": [{"name": "Хліб", "estimated_grams": 50},  # noqa: i18n
+                             {"name": "Сир", "estimated_grams": 31}]}  # noqa: i18n
+    pz.record_correction(conn, 1, "manual", original=guess, corrected=fixed)
+    ing = conn.store["ingredients"]
+    bread = ing[(1, "хліб")]  # noqa: i18n
+    assert bread["corrections"] == 1 and abs(bread["grams"] - 60) < 0.01   # 100*0.2 + 50*0.8
+    assert ing[(1, "сир")]["corrections"] == 0   # noqa: i18n  (31 vs 30 g is not a correction)
+    assert conn.store["aliases"][(1, "бутерброд")]["corrections"] == 1  # noqa: i18n
+    block = pz.aliases_prompt_block(conn, 1)
+    assert "Хліб" in block and "~60g" in block and "corrected by the user 1x" in block  # noqa: i18n
+    assert "Бутерброд" in block  # noqa: i18n  (a corrected dish shows after one meal)
+
+
+def test_habit_notes_reach_the_analysis_prompt():
+    conn = _PersonalizationFakeConn()
+    conn.store["habits"] = ["Coffee: always with milk, no sugar"]
+    block = pz.aliases_prompt_block(conn, 1)
+    assert "habit: Coffee: always with milk, no sugar" in block
 
 
 def test_recent_aliases_returns_newest_first():

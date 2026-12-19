@@ -258,8 +258,14 @@ def confirm_fact(conn, user_id: int, fact_id: int) -> str:
 
 
 def delete_fact(conn, user_id: int, fact_id: int) -> bool:
-    """Delete one fact (confirmed or proposed). Only the owner's row."""
+    """Delete one fact (confirmed or proposed). Only the owner's row. A
+    habit note of the nightly digest is kept as ``habit_removed`` instead,
+    so the digest never writes it again (lib/habits.py)."""
+    from lib import habits
     with conn.cursor() as cur:
+        if habits.remember_removed(cur, user_id, fact_id):
+            conn.commit()
+            return True
         cur.execute(
             "DELETE FROM user_memory_facts WHERE id = %s AND user_id = %s",
             (int(fact_id), user_id),
@@ -312,6 +318,8 @@ def context_block(conn, user_id: int, today: date) -> str:
     try:
         for f in list_facts(conn, user_id, limit=30):
             lines.append(f"- {f['text']}")
+        for f in list_facts(conn, user_id, kind="habit", limit=8):
+            lines.append(f"- noticed: {f['text']}")
     except Exception as exc:
         error("memory_facts_read_failed", exc=exc, user_id=user_id)
     try:

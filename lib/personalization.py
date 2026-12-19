@@ -33,6 +33,16 @@ _MIN_SAMPLES_FOR_PROMPT = 2
 # Max aliases prepended to any single analysis prompt. Caps token cost.
 _PROMPT_MAX_ALIASES = 8
 
+# A user's correction is much stronger evidence than the model's own guess:
+# one correction moves the learned value most of the way to what they said.
+_CORRECTION_ALPHA = 0.8
+# An ingredient changed by less than this share is not a correction.
+_INGREDIENT_CHANGE_MIN = 0.15
+# Ingredients in the prompt: seen this often, or corrected at least once.
+_MIN_INGREDIENT_SAMPLES = 3
+_PROMPT_MAX_INGREDIENTS = 12
+_PROMPT_MAX_HABITS = 8
+
 # Minimum chars / max chars for the alias key after normalization.
 _MIN_ALIAS_LEN = 3
 _MAX_ALIAS_LEN = 60
@@ -90,6 +100,9 @@ def record_correction(
         except Exception:
             pass
         # Audit trail is best-effort.
+    # 2026-12-19 (owner): the corrections used to be written and never read,
+    # so the "usual portion" kept the model's first, wrong guess. Learn now.
+    learn_from_correction(conn, user_id, original, corrected)
 
 
 def recent_corrections(conn, user_id: int, limit: int = 20) -> list[dict]:
@@ -167,11 +180,17 @@ def upsert_alias_from_meal(
     user_id: int,
     analysis: dict,
 ) -> None:
-    """EWMA-update the user's alias for the dish in ``analysis``.
+    """EWMA-update the user's alias for the dish in ``analysis`` and the
+    usual amount of each of its ingredients.
 
     Called when a meal is accepted. Skips silently when the dish name or
     portion can't be extracted. Failures are swallowed — never break meal save.
     """
+    _upsert_alias(conn, user_id, analysis, _EWMA_ALPHA, corrected=False)
+    _learn_ingredients(conn, user_id, _ingredient_grams(analysis), _EWMA_ALPHA, corrected=False)
+
+
+def _upsert_alias(conn, user_id: int, analysis: dict, alpha: float, corrected: bool) -> None:
     try:
         dish = (analysis.get("dish_name") or analysis.get("description") or "").strip()
         alias = _normalize_alias(dish)
@@ -195,7 +214,7 @@ def upsert_alias_from_meal(
 
         grams = _portion_grams_from_analysis(analysis) or 0.0
 
-        a = _EWMA_ALPHA
+        a = alpha
         # The CASE expressions handle the "first sample" path: when the row
         # is fresh, default_* columns are zero/null — we replace rather than blend.
         with conn.cursor() as cur:
@@ -222,12 +241,131 @@ def upsert_alias_from_meal(
                     a, a,  a, a,  a, a,  a, a,  a, a,
                 ),
             )
+            if corrected:
+                cur.execute(
+                    "UPDATE user_food_aliases SET corrections = corrections + 1 "
+                    "WHERE user_id = %s AND alias = %s",
+                    (user_id, alias),
+                )
         conn.commit()
     except Exception:
         try:
             conn.rollback()
         except Exception:
             pass
+
+
+# ---------- Ingredients (usual amount per ingredient) ----------
+
+def _ingredient_grams(analysis: dict | None) -> dict[str, tuple[str, float]]:
+    """``{normalized name: (name as written, grams)}`` of an analysis;
+    repeated names are summed."""
+    out: dict[str, tuple[str, float]] = {}
+    for ing in (analysis or {}).get("ingredients") or []:
+        if not isinstance(ing, dict):
+            continue
+        label = " ".join(str(ing.get("name") or "").split())[:_MAX_ALIAS_LEN]
+        key = _normalize_alias(label)
+        try:
+            grams = float(ing.get("estimated_grams") or ing.get("grams") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not key or not 0 < grams <= 3000:
+            continue
+        prev = out.get(key)
+        out[key] = (label, grams + (prev[1] if prev else 0.0))
+    return out
+
+
+def _learn_ingredients(conn, user_id: int, items: dict[str, tuple[str, float]],
+                       alpha: float, corrected: bool) -> None:
+    if not items:
+        return
+    try:
+        with conn.cursor() as cur:
+            for key, (label, grams) in items.items():
+                cur.execute(
+                    """INSERT INTO user_ingredient_portions
+                           (user_id, name, label, grams, samples, corrections, updated_at)
+                       VALUES (%s, %s, %s, %s, 1, %s, now())
+                       ON CONFLICT (user_id, name) DO UPDATE SET
+                           label = EXCLUDED.label,
+                           grams = user_ingredient_portions.grams * (1 - %s) + EXCLUDED.grams * %s,
+                           samples = user_ingredient_portions.samples + 1,
+                           corrections = user_ingredient_portions.corrections + EXCLUDED.corrections,
+                           updated_at = now()""",
+                    (user_id, key, label, round(grams, 1), 1 if corrected else 0, alpha, alpha),
+                )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def learn_from_correction(conn, user_id: int, original: dict | None, corrected: dict | None) -> None:
+    """The user fixed the bot's estimate: move the dish's usual portion and
+    every ingredient they changed (by at least 15 %, or added) most of the
+    way to what they said. Best-effort, never raises."""
+    try:
+        if not isinstance(corrected, dict) or not corrected.get("nutrition"):
+            return
+        _upsert_alias(conn, user_id, corrected, _CORRECTION_ALPHA, corrected=True)
+        before = _ingredient_grams(original if isinstance(original, dict) else {})
+        changed = {}
+        for key, (label, grams) in _ingredient_grams(corrected).items():
+            old = before.get(key)
+            if old is None or abs(grams - old[1]) / max(old[1], 1.0) >= _INGREDIENT_CHANGE_MIN:
+                changed[key] = (label, grams)
+        _learn_ingredients(conn, user_id, changed, _CORRECTION_ALPHA, corrected=True)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def usual_ingredients(conn, user_id: int, limit: int = _PROMPT_MAX_INGREDIENTS) -> list[dict]:
+    """Ingredients this user eats often (or corrected), corrected first."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT name, label, grams, samples, corrections
+               FROM user_ingredient_portions
+               WHERE user_id = %s AND (samples >= %s OR corrections > 0)
+                 AND updated_at > now() - interval '180 days'
+               ORDER BY corrections DESC, samples DESC, updated_at DESC
+               LIMIT %s""",
+            (user_id, _MIN_INGREDIENT_SAMPLES, int(limit)),
+        )
+        rows = cur.fetchall() or []
+    return [{"name": r[0], "label": r[1], "grams": float(r[2] or 0), "samples": int(r[3] or 0),
+             "corrections": int(r[4] or 0)} for r in rows]
+
+
+def forget_ingredient(conn, user_id: int, name: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM user_ingredient_portions WHERE user_id = %s AND name = %s",
+                    (user_id, name))
+        n = cur.rowcount or 0
+    conn.commit()
+    return n > 0
+
+
+def frequent_aliases(conn, user_id: int, limit: int = _PROMPT_MAX_ALIASES) -> list[dict]:
+    """Dishes for the prompt: corrected ones first, then the most eaten."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT normalized_name, default_grams, default_kcal, sample_count, corrections
+               FROM user_food_aliases
+               WHERE user_id = %s AND (sample_count >= %s OR corrections > 0) AND default_kcal > 0
+               ORDER BY corrections DESC, sample_count DESC, updated_at DESC NULLS LAST
+               LIMIT %s""",
+            (user_id, _MIN_SAMPLES_FOR_PROMPT, int(limit)),
+        )
+        rows = cur.fetchall() or []
+    return [{"normalized_name": r[0], "default_grams": float(r[1] or 0), "default_kcal": float(r[2] or 0),
+             "sample_count": int(r[3] or 0), "corrections": int(r[4] or 0)} for r in rows]
 
 
 def recent_aliases(conn, user_id: int, limit: int = _PROMPT_MAX_ALIASES) -> list[dict]:
@@ -280,41 +418,74 @@ def aliases_prompt_block(
     user_id: int,
     limit: int = _PROMPT_MAX_ALIASES,
 ) -> str:
-    """Build a few-shot block to prepend to vision/text analysis prompts.
+    """Build a few-shot block to prepend to vision/text analysis prompts:
+    the user's usual dishes, usual ingredient amounts (corrected ones first)
+    and the habit notes of the nightly digest (lib/habits.py).
 
-    Returns "" when the user has no usable aliases (fewer than
-    ``_MIN_SAMPLES_FOR_PROMPT`` samples, or no aliases at all). Caller
-    should append to the system prompt only when this returns non-empty.
+    Returns "" when there is nothing usable. Caller should append to the
+    system prompt only when this returns non-empty.
     """
-    try:
-        rows = recent_aliases(conn, user_id, limit=limit)
-    except Exception:
-        return ""
     body: list[str] = []
-    for r in rows:
-        if r["sample_count"] < _MIN_SAMPLES_FOR_PROMPT:
-            continue
-        grams = r["default_grams"]
-        kcal  = r["default_kcal"]
-        if kcal <= 0:
-            continue
+    try:
+        dishes = frequent_aliases(conn, user_id, limit=limit)
+    except Exception:
+        _rollback(conn)
+        dishes = []
+    for r in dishes:
+        grams, kcal = r["default_grams"], r["default_kcal"]
         portion_txt = f"~{int(round(grams))}g, " if grams > 0 else ""
-        body.append(
-            f'- "{r["normalized_name"]}" usually {portion_txt}'
-            f'{int(round(kcal))} kcal'
-        )
+        fixed = f" (corrected by the user {r['corrections']}x)" if r["corrections"] else ""
+        body.append(f'- dish "{r["normalized_name"]}" usually {portion_txt}{int(round(kcal))} kcal{fixed}')
+    try:
+        ingredients = usual_ingredients(conn, user_id)
+    except Exception:
+        _rollback(conn)
+        ingredients = []
+    for r in ingredients:
+        fixed = f" (corrected by the user {r['corrections']}x)" if r["corrections"] else ""
+        body.append(f'- ingredient "{r["label"]}" usually ~{int(round(r["grams"]))}g{fixed}')
+    try:
+        habits = habit_notes(conn, user_id)
+    except Exception:
+        _rollback(conn)
+        habits = []
+    for text in habits:
+        body.append(f"- habit: {text}")
     if not body:
         return ""
     header = (
-        "USER PERSONALIZATION (recent meals this user has accepted, with the "
-        "portions they typically use):"
+        "USER PERSONALIZATION (what this user really eats: usual dishes and "
+        "amounts learned from their diary and from their own corrections):"
     )
     footer = (
-        "If the photo / description matches one of these dishes closely, "
-        "anchor your portion estimate on the user's usual amount. Use a fresh "
+        "If the photo / description matches one of these dishes or "
+        "ingredients and the amount is not clearly visible or stated, anchor "
+        "your estimate on the user's usual amount. Items the user corrected are "
+        "strong evidence: follow them unless the photo clearly shows otherwise. "
+        "An amount the user states for this meal always wins. Use a fresh "
         "estimate when the appearance clearly differs."
     )
     # Stream C (FIX_PLAN 2.18): dish names were learned from earlier model /
     # user text and go into the SYSTEM prompt — tag them as data.
     from lib.security import untrusted_block
     return "\n".join([header, untrusted_block("\n".join(body), "user_dishes", max_chars=4000), footer])
+
+
+def habit_notes(conn, user_id: int, limit: int = _PROMPT_MAX_HABITS) -> list[str]:
+    """The nightly digest's notes (``user_memory_facts`` kind ``habit``)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT text FROM user_memory_facts
+               WHERE user_id = %s AND kind = 'habit' AND status = 'confirmed'
+               ORDER BY id ASC LIMIT %s""",
+            (user_id, int(limit)),
+        )
+        rows = cur.fetchall() or []
+    return [str(r[0]) for r in rows if r and r[0]]
+
+
+def _rollback(conn) -> None:
+    try:
+        conn.rollback()
+    except Exception:
+        pass
