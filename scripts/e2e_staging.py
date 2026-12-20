@@ -8,7 +8,7 @@ from unittest.mock import patch
 import e2e_app_api as a
 import e2e_miniapp as m
 import e2e_smoke as e
-from api import app
+from api import app, qa_ready
 from lib import billing, database, stage_qa, openai_client, privacy
 
 
@@ -30,7 +30,9 @@ def main():
         proof = hmac.new(b"x", ("qa:join:" + stamp).encode(), hashlib.sha256).hexdigest()[:32]
         return "/start qa_" + stamp + "_" + proof
 
-    with patch.object(stage_qa, "verified_bot", return_value=True):
+    assert conn.info.dbname.startswith("qa_")
+    with patch.object(stage_qa, "verified_bot", return_value=True), patch.object(
+            qa_ready, "STAGING_DB", conn.info.dbname):
         a.check("private staging", me(), 403)
         e.text("/qa_premium")
         e.text(command(-10))
@@ -38,6 +40,24 @@ def main():
         invite = command(300)
         e.text(invite)
         assert stage_qa.member(conn, uid)
+        stamp = invite.split("_")[1]
+        status = dict.fromkeys(("db_verified", "bot_verified", "webhook", "outbound_locked", "qa_access",
+                                "schema_current"), True)
+        assert not qa_ready.enrollment(stamp, {})["checked"]
+        with patch.object(stage_qa, "active", return_value=False):
+            assert not qa_ready.enrollment(stamp, status)["checked"]
+        assert not qa_ready.enrollment(str(int(stamp)+1), status)["enrolled"]
+        from unittest.mock import MagicMock
+        mock = MagicMock()
+        mock.get.return_value.json.return_value = {"result": {"username": stage_qa.BOT, "id": 123}}
+        mock.post.return_value.json.return_value = {"result": {"type": "web_app", "web_app": {
+            "url": "https://" + stage_qa.HOST + "/app/?lang=uk"}}}
+        with patch("httpx.Client") as client:
+            client.return_value.__enter__.return_value = mock
+            checked = qa_ready.enrollment(stamp, status)
+        assert checked["enrolled"] and checked["private_menu_correct"] and checked["api_admission"]
+        assert all(type(v) is bool for k, v in checked.items() if k != "public_bot_id")
+        print("ok scoped enrollment and private menu")
         e.text(invite, uid=uid + 1)
         assert not stage_qa.member(conn, uid + 1)
         print("ok expired and reused invites refused")

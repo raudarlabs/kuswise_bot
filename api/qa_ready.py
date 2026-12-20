@@ -1,4 +1,4 @@
-"""Readiness checks for the staging preview. No user records or secret values."""
+"""Staging readiness. Signed per-invitation checks return status only, no profile identifiers."""
 from http.server import BaseHTTPRequestHandler
 import hashlib
 import hmac
@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 HOST = "kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app"
 BOT = "food_djini_bot"
+STAGING_DB = "kuswise_staging"
 
 
 def authorized(headers, action="readiness"):
@@ -97,6 +98,49 @@ def check():
     return result
 
 
+def enrollment(expiry, status):
+    """Read-only test of one issued invitation. Return checks, never chat IDs or profile contents."""
+    from lib import database, stage_qa, billing, flags
+    import httpx
+    required = ("db_verified", "bot_verified", "webhook", "outbound_locked", "qa_access", "schema_current")
+    if (not stage_qa.active() or not all(status.get(k) for k in required)
+            or len(expiry) != 10 or not expiry.isascii() or not expiry.isdecimal()):
+        return {"checked": False}
+    secret = os.environ["WEBHOOK_SECRET"]
+    proof = hmac.new(secret.encode(), ("qa:join:" + expiry).encode(), hashlib.sha256).hexdigest()[:32]
+    fingerprint = hashlib.sha256(proof.encode()).digest()
+    with database.get_conn() as c:
+        c.execute("SET TRANSACTION READ ONLY")
+        c.execute("SET LOCAL statement_timeout='4s'")
+        if c.execute("SELECT current_database()").fetchone()[0] != STAGING_DB:
+            return {"checked": False}
+        row = c.execute("""SELECT q.user_id, q.valid_until>now(), q.tier='auto',
+                              u.user_id IS NOT NULL, p.age IS NOT NULL, p.tg_menu_rev IS NOT NULL
+                           FROM qa_access q LEFT JOIN users u ON u.user_id=q.user_id
+                           LEFT JOIN user_profiles p ON p.user_id=q.user_id
+                           WHERE q.invite=%s""", (fingerprint,)).fetchone()
+        if not row or not row[1]:
+            return {"checked": True, "enrolled": False, "expired_access": bool(row)}
+        uid = row[0]
+        result = dict(checked=True, enrolled=True, automatic=row[2], started=row[3],
+                      age_present=row[4], menu_stamped=row[5],
+                      api_admission=stage_qa.member(c, uid) and flags.is_enabled("app_ui", uid),
+                      premium_read=isinstance(billing.premium_status(c, uid).get("active"), bool))
+    with httpx.Client(timeout=5, trust_env=False) as client:
+        base = "https://api.telegram.org/bot" + os.environ["TELEGRAM_BOT_TOKEN"]
+        bot = client.get(base + "/getMe").json().get("result") or {}
+        if bot.get("username") != BOT:
+            return {"checked": False}
+        result["public_bot_id"] = bot.get("id")
+        menu = client.post(base + "/getChatMenuButton", json={"chat_id": uid}).json().get("result") or {}
+        result["private_menu_read"] = bool(menu)
+        if menu.get("type") == "default":
+            menu = client.get(base + "/getChatMenuButton").json().get("result") or {}
+        url = urlsplit(menu.get("web_app", {}).get("url", ""))
+        result["private_menu_correct"] = (url.scheme == "https" and url.netloc == HOST and url.path == "/app/")
+    return result
+
+
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # Fixed, idempotent migration only. No SQL, user or connection selector in input.
@@ -119,11 +163,19 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers):
+        expiry = self.headers.get("X-QA-Invite-Expiry", "")
+        action = "enrollment:" + expiry if expiry else "readiness"
+        if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers, action):
             self.send_response(404)
             self.end_headers()
             return
-        body = json.dumps(check()).encode()
+        status = check()
+        if expiry:
+            try:
+                status = enrollment(expiry, status)
+            except Exception:
+                status = {"checked": False}
+        body = json.dumps(status).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
