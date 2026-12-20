@@ -279,6 +279,8 @@ def handle_menu_photo(conn, message: dict, profile: dict) -> None:
         send_message(chat_id, _t("menu.ocr_failed", profile))
         return
 
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success")
     # Build the results message: header + one line per dish.
     locale = i18n_mod.locale_of(profile)
     lines = [format_menu_dishes_intro(len(dishes), locale)]

@@ -145,6 +145,9 @@ def base_macros(profile: dict | None, daily_cal_target: int | None = None) -> di
 
 def day_targets(profile: dict | None, daily_cal_target: int | None, training: bool) -> dict:
     """``{calories, protein, carbs, fat, training, bonus_kcal}`` for one day."""
+    if (profile or {}).get("_protected"):
+        return {"calories": profile.get("daily_calorie_target"), "protein": None, "carbs": None,
+                "fat": None, "training": bool(training), "bonus_kcal": 0}
     kcal = int(daily_cal_target or 0)
     macros = dict(base_macros(profile, daily_cal_target))
     extra = 0
@@ -237,6 +240,8 @@ def recompute_norm(conn, user_id: int, profile: dict | None) -> int | None:
     recommendation, or None when there is no weight to compute from."""
     from lib.database import update_profile
     p = profile or {}
+    if p.get("_protected"):
+        return p.get("recommended_calorie_target")
     if not p.get("weight_kg"):
         return None
     rec = config_mod.calorie_target_from_profile(

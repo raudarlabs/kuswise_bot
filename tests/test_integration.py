@@ -54,9 +54,9 @@ class _Conn:
 def test_premium_users_are_never_purged_as_inactive(monkeypatch):
     monkeypatch.setattr(privacy.flags, "mode", lambda name: "on")
     import lib.billing as billing
-    monkeypatch.setattr(billing, "is_premium", lambda conn, uid: uid in (2, 4))
+    monkeypatch.setattr(billing, "premium_status", lambda conn, uid: {"active": uid in (2, 4), "paid": False})
     warned, deleted = [], []
-    monkeypatch.setattr(privacy, "delete_user_data", lambda conn, uid: deleted.append(uid))
+    monkeypatch.setattr(privacy, "_erase", lambda conn, uid, *, now: deleted.append(uid))
     out = privacy.purge_expired(_Conn(), warn=lambda conn, uid: warned.append(uid) or "sent",
                                 now=datetime(2027, 1, 1, tzinfo=timezone.utc))
     assert warned == [1]

@@ -274,7 +274,7 @@ def test_export_command_sends_a_json_document(flag_on, sent, monkeypatch):
     monkeypatch.setattr(h, "consume_quota", lambda conn, uid, action: 1)
     conn = _Conn(lambda s, p: {"one": (p[0],)} if s.startswith("SELECT to_regclass")
                  else {"all": [], "description": [], "one": None})
-    assert h.on_message(conn, 10, 42, "/export", {"lang": "uk"}) is True
+    assert h.on_message(conn, 42, 42, "/export", {"lang": "uk"}) is True
     docs = [x for x in sent if x[0] == "doc"]
     assert len(docs) == 1 and docs[0][2].endswith(".json")
     assert json.loads(docs[0][3])["user_id"] == 42
@@ -283,7 +283,7 @@ def test_export_command_sends_a_json_document(flag_on, sent, monkeypatch):
 def test_export_respects_daily_quota(flag_on, sent, monkeypatch):
     from lib.handlers import privacy as h
     monkeypatch.setattr(h, "consume_quota", lambda conn, uid, action: h.EXPORT_DAILY_LIMIT + 1)
-    h.on_message(_Conn(), 10, 42, "/export", {"lang": "en"})
+    h.on_message(_Conn(), 42, 42, "/export", {"lang": "en"})
     assert not [x for x in sent if x[0] == "doc"]
     assert "times a day" in sent[-1][2]
 
@@ -324,7 +324,7 @@ def test_health_gate_blocks_input_buttons_without_consent(flag_on, sent, monkeyp
     monkeypatch.setattr(db, "get_profile", lambda conn, uid: {"lang": "uk"})
     conn = _Conn(lambda s, p: {"one": None})
     cb = {"id": "c", "from": {"id": 42}, "data": "h:set:conditions",
-          "message": {"chat": {"id": 10}, "message_id": 5}}
+          "message": {"chat": {"id": 42}, "message_id": 5}}
     assert h.health_consent_gate(conn, cb) is True
     kb = sent[-1][3]["inline_keyboard"][0]
     assert kb[0]["callback_data"] == "prv:hc:y:c"
@@ -385,12 +385,14 @@ def test_existing_users_are_asked_once(flag_on, sent):
 
 # ---------- commands + callbacks ----------
 
-def test_handlers_are_noop_when_flag_off(monkeypatch, sent):
+def test_delete_works_when_flag_off(monkeypatch, sent):
     from lib.handlers import privacy as h
     monkeypatch.delenv("FEATURES", raising=False)
     conn = _Conn()
-    assert h.on_message(conn, 10, 42, "/delete", {"lang": "uk"}) is False
-    assert conn.executed == [] and sent == []
+    assert h.on_message(conn, 42, 42, "/delete", {"lang": "uk"})
+    assert len(sent) == 1
+    assert h.on_message(conn, 10, 42, "/export", {"lang": "uk"})
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize("lang", ["uk", "en"])
@@ -419,11 +421,11 @@ def test_delete_flow_confirm_then_delete(flag_on, sent, monkeypatch):
     monkeypatch.setattr(db, "get_profile", lambda conn, uid: {"lang": "uk"})
     calls = []
     monkeypatch.setattr(privacy, "delete_user_data", lambda conn, uid: calls.append(uid) or {})
-    h.on_message(_Conn(), 10, 42, "/delete_my_data", {"lang": "uk"})
+    h.on_message(_Conn(), 42, 42, "/delete_my_data", {"lang": "uk"})
     yes = sent[-1][3]["inline_keyboard"][0][0]["callback_data"]
     assert yes.startswith("prv:del:y:") and len(yes.encode()) <= 64
     h.handle_privacy_callback(_Conn(), {"id": "c", "from": {"id": 42}, "data": yes,
-                                        "message": {"chat": {"id": 10}, "message_id": 5}})
+                                        "message": {"chat": {"id": 42}, "message_id": 5}})
     assert calls == [42]
     assert sent[-1][3] == {"remove_keyboard": True}
 
@@ -436,7 +438,7 @@ def test_delete_button_expires(flag_on, sent, monkeypatch):
     monkeypatch.setattr(privacy, "delete_user_data", lambda conn, uid: calls.append(uid))
     old = int(time.time()) - h.DELETE_BUTTON_TTL_S - 5
     h.handle_privacy_callback(_Conn(), {"id": "c", "from": {"id": 42}, "data": f"prv:del:y:{old}",
-                                        "message": {"chat": {"id": 10}}})
+                                        "message": {"chat": {"id": 42}}})
     assert calls == [] and "expired" in sent[-1][2]
 
 
@@ -446,6 +448,48 @@ def test_all_callback_data_is_short():
 
 
 # ---------- retention ----------
+
+def test_stars_refund_retention_crosses_year_and_preserves_time():
+    end = datetime(2026, 12, 25, 1, tzinfo=timezone(timedelta(hours=2)))
+    assert privacy.stars_refund_data_until(
+        period_end_or_one_off_payment=end, dispute_open=False
+    ) == datetime(2027, 1, 7, 23, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("open_status", [True, None])
+def test_stars_refund_retention_holds_on_open_or_unknown_dispute(open_status):
+    payment = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    assert privacy.stars_refund_data_until(
+        period_end_or_one_off_payment=payment, dispute_open=open_status
+    ) is None
+
+
+@pytest.mark.parametrize("resolved_day, expected_day", [(4, 15), (15, 15), (21, 21)])
+def test_stars_dispute_does_not_restart_or_shorten_retention(resolved_day, expected_day):
+    payment = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    assert privacy.stars_refund_data_until(
+        period_end_or_one_off_payment=payment, dispute_open=False,
+        resolved_at=payment.replace(day=resolved_day),
+    ) == payment.replace(day=expected_day)
+
+
+@pytest.mark.parametrize("start, expected", [
+    ((2023, 3, 1), (2024, 3, 1)),
+    ((2024, 2, 29), (2025, 2, 28)),
+])
+def test_trial_marker_calendar_year(start, expected):
+    activated = datetime(*start, 12, 35, tzinfo=timezone.utc)
+    assert privacy.trial_marker_until(activated) == datetime(*expected, 12, 35, tzinfo=timezone.utc)
+
+
+def test_retention_rejects_ambiguous_timestamps():
+    naive = datetime(2026, 1, 1)
+    with pytest.raises(ValueError):
+        privacy.trial_marker_until(naive)
+    with pytest.raises(ValueError):
+        privacy.stars_refund_data_until(period_end_or_one_off_payment=naive, dispute_open=False)
+
+
 
 def test_purge_skipped_unless_flag_on_for_everyone(monkeypatch):
     monkeypatch.setenv("FEATURES", "privacy_cmds=testers")
@@ -460,21 +504,23 @@ def test_purge_clears_raw_warns_and_deletes(flag_on, monkeypatch):
     def responder(sql, params):
         if sql.startswith("UPDATE meals SET ai_raw_response = NULL"):
             return {"rowcount": 7}
-        if "inactive_warned_at IS NULL AND last_seen_at <" in sql:
+        if "FOR UPDATE" in sql:
+            return {"one": (1,)}
+        if "inactive_warned_at IS NULL AND" in sql:
             return {"all": [(1,), (2,)]}
         if "inactive_warned_at IS NOT NULL AND inactive_warned_at <" in sql:
             return {"all": [(3,)]}
         return {}
     conn = _Conn(responder)
     deleted = []
-    monkeypatch.setattr(privacy, "delete_user_data", lambda c, uid: deleted.append(uid))
+    monkeypatch.setattr(privacy, "_erase", lambda c, uid, *, now: deleted.append(uid))
     outcomes = {1: "sent", 2: "failed"}
     res = privacy.purge_expired(conn, now=now, warn=lambda c, uid: outcomes[uid])
 
     raw = [p for s, p in conn.executed if s.startswith("UPDATE meals SET ai_raw_response")][0]
     assert raw[0] == (now - timedelta(days=privacy.AI_RAW_RETENTION_DAYS)).isoformat()
     stamped = [p for s, p in conn.executed if s.startswith("UPDATE user_activity SET inactive_warned_at")]
-    assert stamped == [(now, 1)]                  # failed send is retried tomorrow
+    assert stamped == [(now, 1, 24, now)]                  # failed send is retried tomorrow
     assert deleted == [3]
     assert res["ai_raw_cleared"] == 7 and res["inactive_deleted"] == 1
     assert res["inactive_warned"]["sent"] == 1 and res["inactive_warned"]["failed"] == 1
@@ -560,3 +606,12 @@ def test_legal_texts_match_the_drafts():
             src = open(os.path.join(ROOT, "legal", lang, fname), encoding="utf-8").read()
             block = re.findall(r"```text\n(.*?)\n```", src, re.S)[0]
             assert i18n._load(lang)[key] == block, (lang, key)
+
+
+@pytest.mark.parametrize("lang", ["uk", "en"])
+def test_month_only_terms_match_checkout(flag_on, sent, lang, monkeypatch):
+    from lib.handlers import privacy as h
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    h.handle_privacy_command(None, 10, 42, "/terms", {"lang": lang})
+    text = sent[-1][2]
+    assert "100" in text and "250" not in text and "1990" not in text and "{" not in text

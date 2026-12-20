@@ -73,6 +73,9 @@ def has_device(conn, user_id: int) -> bool:
 
 
 def _post(url: str, payload) -> dict | None:
+    from lib import stage_qa
+    if stage_qa.active():
+        return None
     try:
         from lib.telegram_helpers import _http
         resp = _http().post(url, json=payload, timeout=15,

@@ -101,6 +101,16 @@ def main():
     d1 = meal_drafts.newest_open(conn, uid)
     ok("a draft, not a meal", d1 and meals() == 0 and day_kcal() == 0, (d1 or {}).get("id"))
     did = int(d1["id"]) if d1 else 0
+    from unittest.mock import patch
+    with patch.object(meal_drafts, "photo_of", side_effect=RuntimeError("interrupted")):
+        try:
+            meal_drafts.confirm(conn, uid, did)
+        except RuntimeError as exc:
+            assert str(exc) == "interrupted"
+        else:
+            raise AssertionError("failure point not reached")
+    ok("interrupted save rolls back meal and totals",
+       meals() == 0 and day_kcal() == 0 and meal_drafts.get(conn, uid, did)["status"] == "open")
     card = int(d1.get("card_message_id") or 0) if d1 else 0
     ok("draft card text", any("Чернетка" in (s["payload"].get("text") or "") for s in e.SENT), last_text()[:80])  # noqa: i18n
     ok("at most two questions kept", len(d1["analysis"].get("asks") or []) == 2 if d1 else False)
@@ -196,6 +206,7 @@ def main():
                 and [x["id"] for x in b["asks"]] == ["fat", "portion"] and b["asks"][0]["options"][0] == {
                     "id": "oil", "label": "Олія"})  # noqa: i18n
     dmid = (add.get("meal") or {}).get("id", 0)
+    check("fractional draft id rejected", call(base, tma, {"action": "meal_delete", "id": dmid - 0.2}), 400)
     check("day lists the draft, totals unchanged", call(base, tma, {"action": "day"}),
           pred=lambda b: any(x["id"] == dmid and x["draft"] for x in b["meals"])
           and b["totals"]["kcal"] == day0["totals"]["kcal"])
@@ -245,6 +256,46 @@ def main():
           pred=lambda b: b["wellbeing_delay"] == 0)
     check("settings_set wellbeing_delay 7 -> 400", call(base, tma, {"action": "settings_set", "wellbeing_delay": 7}), 400)
     call(base, tma, {"action": "meal_add", "text": "омлет", "draft": True})  # noqa: i18n
+    # Confirm a yesterday draft from six independent connections. A concurrent
+    # tap must return the same saved meal, never a transient "not found".
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import date, timedelta
+    from threading import Barrier
+    yesterday = (date.fromisoformat(day0["date"]) - timedelta(days=1)).isoformat()
+    race_id = meal_drafts.create(conn, uid, {"dish_name": "race", "nutrition": {"calories": 123}},
+                                  "{}", source="app", meal_type="lunch")
+    q(conn, "UPDATE meal_drafts SET created_at = now() - interval '24 hours' WHERE id = %s RETURNING id",
+      race_id)
+    before, kcal_before = meals(), day_kcal()
+    barrier = Barrier(6)
+
+    def concurrent_save(_):
+        c = get_conn()
+        try:
+            barrier.wait(timeout=10)
+            return meal_drafts.confirm(c, uid, race_id)
+        finally:
+            c.close()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(concurrent_save, range(6)))
+    ok("parallel taps return the same meal",
+       all(results) and len({r["meal_id"] for r in results}) == 1
+       and sum(not r["already"] for r in results) == 1)
+    ok("parallel taps count once", meals() == before + 1 and round(day_kcal() - kcal_before) == 123)
+    ok("previous day and explicit type survive save", q(
+        conn, "SELECT date, meal_type FROM meals WHERE id = %s", results[0]["meal_id"]) == (yesterday, "lunch"))
+    # First entry just before local midnight, confirmed on another date.
+    from lib.database import get_streak
+    other = uid + 17
+    e.text("/start", uid=other)
+    late_id = meal_drafts.create(conn, other, {"description": "late", "nutrition": {"calories": 123}},
+                                 "{}", source="app")
+    q(conn, "UPDATE meal_drafts SET created_at='2024-02-29 21:58:00+00' WHERE id=%s RETURNING id", late_id)
+    late = meal_drafts.confirm(conn, other, late_id, {"tz": "Europe/Kyiv"})
+    ok("late first entry and streak agree on leap day",
+       q(conn, "SELECT date FROM meals WHERE id=%s", late["meal_id"])[0] == "2024-02-29"
+       and get_streak(conn, other)["last_log_date"] == "2024-02-29")
     check("account_delete removes drafts", call(base, tma, {"action": "account_delete", "confirm": "DELETE"}))
     ok("no drafts left", q(conn, "SELECT COUNT(*) FROM meal_drafts WHERE user_id = %s", uid)[0] == 0)
 
@@ -253,6 +304,8 @@ def main():
     for err in e.ERRORS[:10]:
         print("  ", err)
     print("FAILED:", FAIL or "none")
+    if FAIL or e.ERRORS:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

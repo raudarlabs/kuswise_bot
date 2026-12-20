@@ -16,6 +16,20 @@ CONNECT_TIMEOUT_S = 5
 CONNECT_RETRY_DELAY_S = 0.5
 
 
+def get_checkout_conn():
+    """Single read-only connection. Only the checkout handler retries."""
+    # Neon pooled hosts reject custom libpq startup options. Only return
+    # the connection after the transaction itself is read-only and bounded.
+    conn = psycopg.connect(DATABASE_URL, connect_timeout=2, autocommit=False)
+    try:
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '450ms'")
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
 def get_conn():
     """Return a fresh psycopg3 connection. Call per invocation (serverless).
 
@@ -603,12 +617,13 @@ PROFILE_COLUMNS = [
     "tz", "lang", "weekly_delta_kg", "lang_confirmed_at",
     "last_nudge_sent_at", "nudge_optout",
     "blocked_at", "last_morning_sent_at", "activation_step",
-    "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
+    "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev", "activity_level",
 ]
 
 
 def _profile_row_to_dict(row) -> dict:
-    return dict(zip(PROFILE_COLUMNS, row))
+    from lib.age_policy import protected_profile
+    return protected_profile(dict(zip(PROFILE_COLUMNS, row)))
 
 
 def get_profile(conn, user_id: int) -> Optional[dict]:
@@ -639,6 +654,7 @@ def ensure_profile_row(conn, user_id: int) -> dict:
 
 
 _ALLOWED_PROFILE_FIELDS = {
+    "activity_level",
     "age", "sex", "weight_kg", "height_cm", "gym_per_week", "goal",
     "daily_calorie_target", "recommended_calorie_target", "onboarding_step",
     "awaiting_input_type", "weekly_checkin_sent_at", "target_weight_kg",
@@ -660,6 +676,20 @@ def update_profile(conn, user_id: int, **fields) -> None:
     fields = {k: v for k, v in fields.items() if k in _ALLOWED_PROFILE_FIELDS}
     if not fields:
         return
+    from lib.age_policy import pilot, teen, valid
+    if pilot(user_id) and fields.keys() & {
+        "age", "goal", "target_weight_kg", "weekly_delta_kg", "daily_calorie_target",
+        "recommended_calorie_target", "weight_kg", "height_cm", "sex", "activity_level",
+    }:
+        row = conn.execute("SELECT age FROM user_profiles WHERE user_id=%s FOR UPDATE",
+                           (user_id,)).fetchone()
+        old = row[0] if row else None
+        age = fields.get("age", old)
+        if teen(old) and not teen(age):
+            raise ValueError("age transition requires confirmation")
+        if teen(age) or not valid(age):
+            fields.update(goal="maintain", target_weight_kg=None, weekly_delta_kg=None,
+                          recommended_calorie_target=None, daily_calorie_target=None)
     fields["updated_at"] = _now_iso()
     sets = ", ".join(f"{k} = %s" for k in fields)
     values = list(fields.values()) + [user_id]
@@ -1093,6 +1123,7 @@ def save_meal(
     analysis: dict,
     photo_file_id: str,
     raw_response: str,
+    *, day: Optional[str] = None, commit: bool = True,
 ) -> int:
     nutrition = analysis.get("nutrition", {}) or {}
     with conn.cursor() as cur:
@@ -1106,7 +1137,7 @@ def save_meal(
             RETURNING id""",
             (
                 user_id,
-                _user_today_str(conn, user_id),
+                day or _user_today_str(conn, user_id),
                 meal_type,
                 analysis.get("description") or analysis.get("dish_name", ""),
                 json.dumps(analysis.get("ingredients", []), ensure_ascii=False),
@@ -1124,7 +1155,8 @@ def save_meal(
             ),
         )
         meal_id = cur.fetchone()[0]
-    conn.commit()
+    if commit:
+        conn.commit()
     return meal_id
 
 
@@ -1245,9 +1277,10 @@ def recalc_daily_log(conn, user_id: int, date: str) -> None:
 
 # ---------- Daily logs ----------
 
-def upsert_daily_log_from_meal(conn, user_id: int, analysis: dict) -> None:
-    """Insert today's row if needed, then increment totals from this meal."""
-    today = _user_today_str(conn, user_id)
+def upsert_daily_log_from_meal(conn, user_id: int, analysis: dict, *,
+                               day: Optional[str] = None, commit: bool = True) -> None:
+    """Insert the day's row if needed, then increment totals from this meal."""
+    today = day or _user_today_str(conn, user_id)
     nutrition = analysis.get("nutrition", {}) or {}
     cal = float(nutrition.get("calories", 0) or 0)
     p = float(nutrition.get("protein_g", 0) or 0)
@@ -1276,7 +1309,8 @@ def upsert_daily_log_from_meal(conn, user_id: int, analysis: dict) -> None:
                WHERE user_id = %s AND date = %s""",
             (cal, p, c, f, fib, sug, user_id, today),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def get_log_for_date(conn, user_id: int, date: str) -> dict:

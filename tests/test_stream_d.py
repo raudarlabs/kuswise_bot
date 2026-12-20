@@ -222,6 +222,7 @@ def env(monkeypatch):
                         lambda cid, text=None: toasts.append((cid, text)) or {"ok": True})
     monkeypatch.setattr(payments, "get_profile", lambda conn, uid: {"lang": "uk", "tz": "Europe/Kyiv"})
     monkeypatch.setattr(payments, "get_conn", lambda: FakeConn())
+    monkeypatch.setattr(payments, "get_checkout_conn", lambda: FakeConn())
     monkeypatch.setattr(payments, "init_db", lambda conn: None)
     monkeypatch.setattr(payments, "set_blocked", lambda conn, uid, flag: None)
     monkeypatch.setattr(payments, "ADMIN_NOTIFY_CHAT_ID", "-100")
@@ -295,12 +296,13 @@ def command(text, uid=UID):
 # is_premium contract
 # ---------------------------------------------------------------------------
 
-def test_is_premium_is_false_without_touching_the_db_when_flag_off(monkeypatch):
+def test_pause_sales_preserves_existing_rights(env, monkeypatch):
     monkeypatch.delenv("FEATURES", raising=False)
-    monkeypatch.setattr(billing, "_store_for", lambda conn: pytest.fail("no DB read with the flag off"))
-    assert billing.is_premium(FakeConn(), UID) is False
-    assert billing.is_premium(None, UID) is False
-    assert billing.is_premium(FakeConn(), None) is False
+    assert not billing.is_premium(env.conn, UID)
+    payments.handle_payment_message(env.conn, payment_message())
+    assert billing.is_premium(env.conn, UID)
+    assert not billing.is_premium(None, UID)
+    assert not billing.is_premium(env.conn, None)
 
 
 def test_is_premium_fails_closed_on_db_error(env, monkeypatch):
@@ -324,7 +326,7 @@ def test_is_premium_checked_on_every_call_by_end_date(env):
 def test_pre_checkout_ok_answers_before_init_db(env, monkeypatch):
     import api.webhook as wh
     monkeypatch.setattr(wh, "get_conn", lambda: pytest.fail("router must not open its connection"))
-    monkeypatch.setattr(payments, "get_conn", lambda: pytest.fail("year checkout needs no DB"))
+    monkeypatch.setattr(payments, "init_db", lambda conn: pytest.fail("no migrations"))
     wh.process_update(checkout("y"))
     (ans,) = env.tg.of("answerPreCheckoutQuery")
     assert ans == {"pre_checkout_query_id": "pcq-1", "ok": True}
@@ -357,12 +359,35 @@ def test_pre_checkout_blocks_second_live_subscription(env):
     assert ans["ok"] is False and ans["error_message"] == uk("billing_d.precheckout_already")
 
 
-def test_pre_checkout_db_trouble_still_answers(env, monkeypatch):
-    def boom():
-        raise RuntimeError("cold db")
-    monkeypatch.setattr(payments, "get_conn", boom)
+@pytest.mark.parametrize("failures", [1, 2, 3])
+def test_pre_checkout_db_trouble_still_answers(env, monkeypatch, failures):
+    attempts = []
+    def connect():
+        attempts.append(1)
+        if len(attempts) <= failures:
+            raise TimeoutError()
+        return FakeConn()
+    monkeypatch.setattr(payments, "get_checkout_conn", connect)
+    monkeypatch.setattr(payments.time, "sleep", lambda seconds: None)
     payments.handle_early_update(checkout("m"))
-    assert env.tg.of("answerPreCheckoutQuery")[0]["ok"] is True
+    assert len(attempts) == min(failures + 1, 3)
+    assert env.tg.of("answerPreCheckoutQuery")[0]["ok"] is (failures < 3)
+
+
+def test_checkout_deadline(env, monkeypatch):
+    ticks = iter([0, 0, 6])
+    monkeypatch.setattr(payments, "time", type("Clock", (), {"monotonic": lambda: next(ticks)}))
+    payments.handle_early_update(checkout("y"))
+    assert env.tg.of("answerPreCheckoutQuery")[0]["ok"] is False
+
+
+def test_paid_oneoff_blocks_all_new_invoices(env):
+    payments.handle_payment_message(env.conn, payment_message("y"))
+    for plan in ("y", "m"):
+        payments.handle_early_update(checkout(plan))
+        assert env.tg.of("answerPreCheckoutQuery")[-1]["ok"] is False
+    assert not any(b.get("callback_data", "").startswith("pay:b:") for row in
+                   payments.premium_screen(env.conn, UID, None)[1]["inline_keyboard"] for b in row)
 
 
 # ---------------------------------------------------------------------------
@@ -579,7 +604,7 @@ def test_self_refund_of_first_payment_within_7_days(env):
     n = len(env.sent)
     payments.handle_payment_message(env.conn, {
         "from": {"id": UID}, "chat": {"id": UID},
-        "refunded_payment": {"currency": "XTR", "total_amount": 250,
+        "refunded_payment": {"currency": "XTR", "total_amount": billing.PRICE_MONTH_STARS,
                              "invoice_payload": f"kw1:m:{UID}:abcd1234",
                              "telegram_payment_charge_id": "ch-1"}})
     assert len(env.sent) == n
@@ -616,7 +641,7 @@ def test_refund_failure_keeps_premium(env):
 def test_refund_by_telegram_revokes_once(env):
     first_sub_payment(env)
     msg = {"from": {"id": UID}, "chat": {"id": UID}, "refunded_payment": {
-        "currency": "XTR", "total_amount": 250, "invoice_payload": f"kw1:m:{UID}:abcd1234",
+        "currency": "XTR", "total_amount": billing.PRICE_MONTH_STARS, "invoice_payload": f"kw1:m:{UID}:abcd1234",
         "telegram_payment_charge_id": "ch-1"}}
     payments.handle_payment_message(env.conn, msg)
     payments.handle_payment_message(env.conn, msg)
@@ -863,3 +888,209 @@ def test_admin_billing_render_and_actions(env, monkeypatch):
     status, data = ab.run_action(env.conn, {"action": "refund", "user_id": UID, "charge_id": "ch-adm"})
     assert status == 200 and data["stars"] == billing.PRICE_YEAR_STARS
     assert env.store.payments[-1]["refund_source"] == "admin"
+
+
+def test_receipt_and_premium_refund_require_confirmation_once(env):
+    first_sub_payment(env)
+    assert "pay:rf" in json.dumps(env.sent[0][2])
+    assert "pay:rf" in json.dumps(payments.premium_screen(env.conn, UID, {"lang": "en"})[1])
+    payments.handle_callback(env.conn, callback("pay:rf"), {"lang": "en"})
+    assert not env.tg.of("refundStarPayment")
+    assert not billing.refund_payment(env.conn, OTHER, "ch-1", "admin")["ok"]
+    assert not env.tg.of("refundStarPayment")
+    for _ in range(2):
+        payments.handle_callback(env.conn, callback("pay:rfy"), {"lang": "en"})
+    assert len(env.tg.of("refundStarPayment")) == 1
+    assert "pay:rf" not in json.dumps(payments.premium_screen(env.conn, UID, {"lang": "en"})[1])
+
+
+def test_refund_with_unconfirmed_cancel_warns_and_keeps_trial(env):
+    billing.start_trial_if_eligible(env.conn, UID)
+    first_sub_payment(env)
+    env.tg.responses["editUserStarSubscription"] = {"ok": False, "description": "timeout"}
+    payments.handle_callback(env.conn, callback("pay:rfy"), {"lang": "uk"})
+    assert uk("billing_d.check_renewal") in env.edits[-1][2]
+    assert billing.premium_status(env.conn, UID)["source"] == "trial"
+    assert env.store.payments[0]["refunded_at"] is not None
+
+
+def test_month_only_launch_rejects_old_buttons_and_invoices(env, monkeypatch):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": "en"}
+    _, kb = payments.premium_screen(env.conn, UID, profile)
+    assert "pay:b:m" in json.dumps(kb)
+    for plan in ("y", "h"):
+        assert "pay:b:" + plan not in json.dumps(kb)
+        payments.handle_callback(env.conn, callback("pay:a:" + plan), profile)
+        assert billing.validate_checkout(checkout(plan)["pre_checkout_query"]) == "unavailable"
+        assert billing.create_invoice_link(plan, UID, "test", "test", "test") is None
+    assert not env.tg.of("createInvoiceLink") and UID not in env.store.terms
+    payments.handle_callback(env.conn, callback("pay:a:m"), profile)
+    inv, = env.tg.of("createInvoiceLink")
+    assert inv["prices"][0]["amount"] == 100
+    assert inv["currency"] == "XTR" and inv["subscription_period"] == 2592000
+
+
+def test_old_trial_callback_before_first_meal_does_not_start_trial(env):
+    payments.handle_callback(env.conn, callback("pay:t"), {"lang": "en"})
+    assert not billing.is_premium(env.conn, UID)
+
+
+def test_wrong_refund_event_owner_cannot_revoke_grant(env):
+    first_sub_payment(env)
+    assert not billing.record_refunded_payment(env.conn, OTHER, {"telegram_payment_charge_id": "ch-1"})
+    assert billing.is_premium(env.conn, UID)
+
+
+def test_trial_starts_on_first_visit_only_for_enabled_users(env, monkeypatch):
+    monkeypatch.setenv("FEATURE_TESTERS", str(UID))
+    assert not billing.trial_on_visit(env.conn, OTHER)
+    assert not billing.trial_on_visit(env.conn, -1)
+    assert billing.trial_on_visit(env.conn, UID) == T0 + timedelta(days=7)
+    assert not billing.trial_on_visit(env.conn, UID)
+    env.clock.advance(days=8)
+    assert not billing.trial_on_visit(env.conn, UID)
+    assert not billing.is_premium(env.conn, UID)
+    monkeypatch.setenv("FEATURE_TESTERS", str(OTHER))
+    assert billing.trial_on_visit(env.conn, OTHER) == T0 + timedelta(days=15)
+
+
+@pytest.mark.parametrize("locale", ["uk", "en"])
+def test_launch_offer_and_stale_invoices(env, monkeypatch, locale):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": locale}
+    text, kb = payments.premium_screen(env.conn, UID, profile)
+    assert "<s>260 ⭐</s>" in text and "160 ⭐" in text and "100 ⭐" in text
+    assert "100" in kb["inline_keyboard"][0][0]["text"]
+    for amount in [250, 260]:
+        payments.handle_early_update(checkout("m", amount=amount))
+        assert not env.tg.of("answerPreCheckoutQuery")[-1]["ok"]
+    assert billing.validate_checkout(checkout("m", amount=100)["pre_checkout_query"]) is None
+    first_sub_payment(env)
+    payments.handle_callback(env.conn, callback("pay:rf"), profile)
+    assert "100" in env.edits[-1][2]
+    payments.handle_callback(env.conn, callback("pay:rfy"), profile)
+    assert "100" in env.edits[-1][2]
+
+
+@pytest.mark.parametrize("locale", ["uk", "en"])
+def test_private_month_checkout_combines_plan_and_terms(env, monkeypatch, locale):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": locale}
+    payments.handle_command(env.conn, command("/premium"), "/premium", profile)
+    _, text, kb = env.sent[-1]
+    button = kb["inline_keyboard"][0][0]
+    assert "/terms" in text and "/premium" in text and "100" in button["text"]
+    assert button["callback_data"] == "pay:a:m"
+    assert UID not in env.store.terms and not env.tg.of("createInvoiceLink")
+    payments.handle_callback(env.conn, callback(button["callback_data"]), profile)
+    assert env.store.terms[UID] == billing.TERMS_VERSION
+    assert env.edits[-1][3]["inline_keyboard"][0][0]["url"].startswith("https://t.me/")
+    assert len(env.tg.of("createInvoiceLink")) == 1
+    payments.handle_callback(env.conn, callback("pay:o"), profile)
+    button = env.sent[-1][2]["inline_keyboard"][0][0]
+    assert button["url"].startswith("https://t.me/") and "100" in button["text"]
+    assert len(env.tg.of("createInvoiceLink")) == 2
+    assert not env.store.payments
+    first_sub_payment(env)
+    payments.handle_command(env.conn, command("/premium"), "/premium", profile)
+    assert "pay:c" in json.dumps(env.sent[-1][2])
+    assert len(env.tg.of("createInvoiceLink")) == 2
+
+
+def test_month_checkout_retry_and_keyboard_only(env, monkeypatch):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": "uk"}
+    assert "pay:b:m" in json.dumps(payments.premium_screen(env.conn, UID, profile)[1])
+    billing.accept_terms(env.conn, UID)
+    env.tg.responses["createInvoiceLink"] = {"ok": False}
+    payments.handle_command(env.conn, command("/premium"), "/premium", profile)
+    assert "pay:b:m" in json.dumps(env.sent[-1][2])
+    del env.tg.responses["createInvoiceLink"]
+    payments.handle_callback(env.conn, callback("pay:b:m"), profile)
+    assert env.edits[-1][3]["inline_keyboard"][0][0]["url"].startswith("https://t.me/")
+
+
+@pytest.fixture
+def public_bot(env, monkeypatch):
+    import api.webhook as wh
+    monkeypatch.setenv("FEATURES", "billing=on,privacy_cmds=testers,app_ui=on,diary_v2=on")
+    monkeypatch.setenv("FEATURE_TESTERS", "999999")
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    monkeypatch.setattr(wh, "get_conn", lambda: env.conn)
+    monkeypatch.setattr(wh, "_is_allowed", lambda uid: True)
+    monkeypatch.setattr(wh, "_claim", lambda *a: True)
+    monkeypatch.setattr(wh, "_reject_cb", lambda *a: pytest.fail("unexpected rejection"))
+    for name in ("init_db", "cleanup_stale_pending", "cleanup_stale_analyses", "cleanup_stale_chat",
+                 "upsert_user", "get_profile", "handle_start"):
+        monkeypatch.setattr(wh, name, lambda *a, **kw: None)
+    monkeypatch.setattr(wh._notify, "touch_active", lambda *a: None)
+    monkeypatch.setattr(wh, "send_message", lambda *a, **kw: pytest.fail("unexpected Telegram send"))
+    return wh
+
+
+def test_public_bot_first_contact_before_profile_and_repeat_visit(env, public_bot):
+    for cmd in ("/terms", "/privacy", "/paysupport"):
+        public_bot.process_update({"message": command(cmd)})
+        assert "TBD" not in env.sent[-1][1]
+    assert "kuswise.com/terms" in env.sent[0][1] and "100" in env.sent[0][1]
+    assert "kuswise.com/privacy" in env.sent[1][1]
+    assert not env.store.grants
+    public_bot.process_update({"message": command("/start")})
+    assert billing.premium_until(env.conn, UID) == T0 + timedelta(days=7)
+    assert not billing.is_premium(env.conn, OTHER)
+    assert uk("billing_d.trial_started", days=7, date="08.02.2027") in env.sent[-1][1]
+    env.clock.advance(days=2)
+    public_bot.process_update({"message": command("/premium")})
+    assert billing.premium_until(env.conn, UID) == T0 + timedelta(days=7)
+    assert "pay:a:m" in json.dumps(env.sent[-1][2])
+    public_bot.process_update({"callback_query": callback("pay:a:m")})
+    assert env.tg.of("createInvoiceLink")[0]["prices"][0]["amount"] == 100
+    assert not env.store.payments
+    public_bot.process_update({"callback_query": callback("pay:o", OTHER)})
+    assert billing.premium_until(env.conn, OTHER) == T0 + timedelta(days=9)
+    env.clock.advance(days=8)
+    public_bot.process_update({"message": command("/start")})
+    assert not billing.is_premium(env.conn, UID)
+    assert len(env.store.grants) == 2
+
+
+def test_miniapp_first_visit_shares_trial_with_chat(env, public_bot, monkeypatch):
+    from lib import app_api, targets, database
+    monkeypatch.setattr(targets, "for_day", lambda *a: {})
+    monkeypatch.setattr(database, "get_streak", lambda *a: {})
+    monkeypatch.setattr(database, "get_water_target", lambda *a: 2000)
+    monkeypatch.setattr(app_api, "_settings", lambda ctx: {})
+    monkeypatch.setattr(app_api, "_history_policy", lambda ctx: (14, 0))
+    user = {"id": UID}
+    assert not app_api.act_me(app_api.Ctx(env.conn, user, {}, via="bearer"), {})[1]["premium"]["active"]
+    ctx = app_api.Ctx(env.conn, user, {}, via="tma")
+    _, me = app_api.act_me(ctx, {})
+    assert me["premium"]["trial"] and me["features"]["billing"]
+    env.clock.advance(days=1)
+    assert app_api.act_me(ctx, {})[1]["premium"] == me["premium"]
+    public_bot.process_update({"message": command("/premium")})
+    assert len(env.store.grants) == 1
+    assert billing.premium_until(env.conn, UID) == T0 + timedelta(days=7)
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_receipt_ack_after_commit_only(env, monkeypatch, fail):
+    import io
+    from types import SimpleNamespace
+    from api import webhook
+    monkeypatch.setattr(webhook, "WEBHOOK_SECRET", "test")
+    events = []
+    def persist(msg):
+        if fail:
+            raise RuntimeError()
+        events.append("commit")
+        return True
+    monkeypatch.setattr(payments, "persist_receipt", persist)
+    monkeypatch.setattr(payments, "notify_receipt", lambda m, result: events.append("notify"))
+    raw = json.dumps({"message": payment_message()}).encode()
+    req = SimpleNamespace(headers={"X-Telegram-Bot-Api-Secret-Token": "test", "Content-Length": len(raw)},
+                          rfile=io.BytesIO(raw), wfile=io.BytesIO(), send_response=events.append,
+                          end_headers=lambda: None, _respond_ok=lambda: events.append(200))
+    webhook.handler.do_POST(req)
+    assert events == ([503] if fail else ["commit", 200, "notify"])

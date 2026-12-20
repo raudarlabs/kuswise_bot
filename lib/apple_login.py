@@ -246,8 +246,8 @@ def link(conn, user_id: int, claims: dict) -> str:
     if owner is not None:
         if not is_app_only(owner) or meal_stats(conn, owner)["meals"] > 0:
             return "conflict"
-        from lib import privacy
-        privacy.delete_user_data(conn, owner)
+        _move(conn, owner, user_id, keep_telegram=True, replace_identity=claims["sub"])
+        return "ok"
     with conn.cursor() as cur:
         cur.execute("DELETE FROM apple_identities WHERE user_id = %s", (user_id,))
         cur.execute("INSERT INTO apple_identities (sub, user_id, email) VALUES (%s, %s, %s)",
@@ -274,7 +274,27 @@ def _data_tables() -> list[str]:
             if col == "user_id" and t not in _SESSION_TABLES and t != "apple_identities"]
 
 
-def _move(conn, src: int, dst: int) -> None:
+def _transfer_rights(cur, src, dst):
+    # A single trial / launch award survives. Preserve the later end without
+    # stacking two free periods. All independent grants retain their dates.
+    cur.execute("""
+        UPDATE billing_grants d SET starts_at=LEAST(d.starts_at,s.starts_at),
+          ends_at=GREATEST(d.ends_at,s.ends_at), revoked_at=NULL
+        FROM billing_grants s WHERE d.user_id=%s AND s.user_id=%s
+        AND s.source=d.source AND s.source IN ('trial','gift_launch')
+        AND s.revoked_at IS NULL AND (d.revoked_at IS NOT NULL OR s.ends_at>d.ends_at)
+    """, (dst, src))
+    cur.execute("""
+        DELETE FROM billing_grants s USING billing_grants d
+        WHERE d.user_id=%s AND s.user_id=%s AND s.source=d.source
+          AND s.source IN ('trial','gift_launch')
+    """, (dst, src))
+    for table in ("billing_payments", "billing_subscriptions", "billing_grants",
+                  "apple_purchase_accounts", "apple_transactions"):
+        cur.execute(f"UPDATE {table} SET user_id=%s WHERE user_id=%s", (dst, src))
+
+
+def _move(conn, src: int, dst: int, keep_telegram=False, replace_identity=None) -> None:
     """Replace ``dst``'s diary with ``src``'s (one transaction): ``dst``
     keeps its Telegram ``users`` row and its sessions; ``src`` is gone.
     An unfinished app profile does not replace the Telegram one."""
@@ -283,8 +303,23 @@ def _move(conn, src: int, dst: int) -> None:
     keep_dst_profile = (get_profile(conn, src) or {}).get("onboarding_step") != "done"
     try:
         with conn.cursor() as cur:
+            for uid in sorted([src, dst]):
+                cur.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (uid,))
+            cur.execute("SELECT sub FROM apple_identities WHERE user_id=%s FOR UPDATE", (src,))
+            identity = cur.fetchone()
+            if not identity or (replace_identity and identity[0] != replace_identity):
+                raise ValueError("Account already joined")
+            if replace_identity:
+                cur.execute("SELECT 1 FROM meals WHERE user_id=%s LIMIT 1", (src,))
+                if cur.fetchone():
+                    raise ValueError("Apple diary is no longer empty")
+                cur.execute("DELETE FROM apple_identities WHERE user_id=%s", (dst,))
+            _transfer_rights(cur, src, dst)
             for table in _data_tables():
                 if not privacy._table_exists(cur, table):
+                    continue
+                if keep_telegram:
+                    cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (src,))
                     continue
                 if table == "user_profiles" and keep_dst_profile:
                     cur.execute("DELETE FROM user_profiles WHERE user_id = %s", (src,))
@@ -307,7 +342,6 @@ def join_telegram(conn, app_user: int, tg_user: int, keep: str | None) -> tuple[
     meals and ``keep`` is not ``apple`` / ``telegram``; (``refused``, {})
     when the call makes no sense (not app-only, Telegram side already has
     another Apple ID)."""
-    from lib import privacy
     if not is_app_only(app_user) or is_app_only(tg_user) or app_user == tg_user:
         return "refused", {}
     sub = sub_of(conn, app_user)
@@ -317,16 +351,5 @@ def join_telegram(conn, app_user: int, tg_user: int, keep: str | None) -> tuple[
     a, t = meal_stats(conn, app_user), meal_stats(conn, tg_user)
     if a["meals"] and t["meals"] and keep not in ("apple", "telegram"):
         return "conflict", {"apple": a, "telegram": t}
-    if keep == "telegram" and t["meals"]:
-        with conn.cursor() as cur:
-            cur.execute("SELECT email FROM apple_identities WHERE sub = %s", (sub,))
-            row = cur.fetchone()
-        email = row[0] if row else None
-        privacy.delete_user_data(conn, app_user)
-        with conn.cursor() as cur:
-            cur.execute("INSERT INTO apple_identities (sub, user_id, email) VALUES (%s, %s, %s) "
-                        "ON CONFLICT (sub) DO UPDATE SET user_id = EXCLUDED.user_id", (sub, tg_user, email))
-        conn.commit()
-        return "moved", {}
-    _move(conn, app_user, tg_user)
+    _move(conn, app_user, tg_user, keep_telegram=keep == "telegram" and bool(t["meals"]))
     return "moved", {}

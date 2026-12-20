@@ -211,11 +211,14 @@ def on_text(conn, chat_id: int, user_id: int, text: str, profile: dict | None) -
         if profile is not None:
             profile["awaiting_input_type"] = None
         return False
-    lo, hi = (10, 100) if what == "age" else (100, 250)
-    if not (lo <= value <= hi):
+    from lib.age_policy import MIN_AGE, MAX_AGE
+    lo, hi = (MIN_AGE, MAX_AGE) if what == "age" else (100, 250)
+    if not (lo <= value <= hi) or (what == "age" and not value.is_integer()):
         send_message(chat_id, _t(f"training.tone_{what}_range", locale))
         return True
     if what == "age":
+        if value < 18:
+            send_message(chat_id, _t("age.guidance", locale))
         update_profile(conn, user_id, age=int(value))
     else:
         update_profile(conn, user_id, height_cm=int(round(value)))

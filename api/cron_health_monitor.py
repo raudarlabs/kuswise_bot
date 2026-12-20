@@ -625,6 +625,17 @@ def run_health_monitor() -> dict:
     try:
         init_db(conn)
         text, json_summary = _build_report(conn)
+        if os.getenv("QA_HISTORY_MONITOR") == "1":
+            from lib import history_check
+            try:
+                with get_conn() as reader:
+                    counts = history_check.report(reader)
+                json_summary["history_review"] = counts
+                text += "\n" + history_check.summary(counts)
+            except Exception:
+                json_summary["history_review"] = {"unavailable": True}
+                text += "\nHistory review unavailable"
+                error("history_review_unavailable")
 
         # Best-effort post — the report contents go into result_json
         # regardless, so the admin panel can still surface them even if

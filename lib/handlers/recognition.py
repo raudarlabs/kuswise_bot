@@ -207,6 +207,8 @@ def handle_delivery_photo(conn, message: dict, profile: dict, image_bytes: bytes
         return
     meal_type = _meal_type_by_local_hour(profile)
     save_pending(conn, user_id, "delivery", {**order, "meal_type": meal_type})
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success")
     kb = {"inline_keyboard": [[
         {"text": _t("recognition_k.btn_delivery_save", profile), "callback_data": "img:dlv:ok"},
         {"text": _t("inline_button.cancel", profile), "callback_data": "img:dlv:no"},

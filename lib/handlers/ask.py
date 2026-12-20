@@ -277,6 +277,9 @@ def handle_ask(conn, user_id: int, chat_id: int, question: str, profile: dict) -
         send_message(chat_id, _t("ask.error", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
     answer = result.text
+    from lib import quota_ledger
+    if answer and answer.strip():
+        quota_ledger.settle(conn, "success")
     # Mark the thread active so the next plain-text / voice message continues
     # the conversation instead of falling through to meal logging. Cleared by
     # /cancel, /ask_new, or any slash command other than /ask.
@@ -333,8 +336,13 @@ def handle_ask_photo(conn, message: dict, profile: dict) -> None:
         send_message(chat_id, _t("ask.error", profile),
                      reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
+    if not answer or not answer.strip():
+        send_message(chat_id, _t("ask.error", profile))
+        return
     append_chat_message(conn, user_id, "user", f"[photo] {caption}")
     append_chat_message(conn, user_id, "assistant", answer)
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success")
     set_awaiting_input(conn, user_id, "ask_thread")
     n = count_chat_messages(conn, user_id, minutes=60)
     footer = ("\n\n" + _t("ask.thread_footer", profile, n=n)) if n >= 4 else ""
@@ -492,9 +500,11 @@ def handle_ask_memory(conn, user_id: int, chat_id: int, question: str, profile: 
     send_message(chat_id, _t("ask.thinking", profile))
 
     result = _memory_answer(conn, user_id, question, profile)
-    if result is None:
+    if result is None or not (result.text or "").strip():
         send_message(chat_id, _t("ask.error", profile), reply_markup=menu)
         return
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success")
     set_awaiting_input(conn, user_id, "ask_thread")
 
     # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.

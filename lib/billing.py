@@ -33,8 +33,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+import psycopg
 
-from lib import flags
+from lib import flags, trial_retention
 from lib.log import error, info
 
 # ---------------------------------------------------------------------------
@@ -42,16 +43,19 @@ from lib.log import error, info
 # 4, 6, 7, 9; legal/README.md §2). One place on purpose: the terms texts,
 # invoices, pre-checkout validation and the admin page all read from here.
 # ---------------------------------------------------------------------------
-PRICE_MONTH_STARS = 250       # 30-day subscription, auto-renews; approved by the owner 2026-12-19
+# Revisit pricing for new subscribers at iPhone launch. Never reprice an
+# existing Telegram agreement or use the reference price for checkout.
+BASE_MONTH_STARS = 260
+PRICE_MONTH_STARS = 100
 PRICE_YEAR_STARS = 1990       # one-off, 365 days, no auto-renew
-PRICE_HALF_STARS = 125        # N13 "first month half price": one-off 30 days
+PRICE_HALF_STARS = PRICE_MONTH_STARS // 2        # N13 "first month half price": one-off 30 days
 TRIAL_DAYS = 7                # our own trial, Stars have none (PLATFORM_CHECKS §4)
 LAUNCH_GIFT_DAYS = 30         # gift to existing users at 2.0 launch
 GRACE_HOURS = 24              # after a renewal is due / failed
 REFUND_WINDOW_DAYS = 7        # first Premium payment, no questions (terms §4)
 SELF_SERVE_REFUND = True      # refund the first payment from /paysupport without the owner
 SUPPORT_RESPONSE_DAYS = 2     # legal {support_response_days}
-TERMS_VERSION = "2026-12-16-draft"  # bump when legal/*/terms.md changes
+TERMS_VERSION = "2026-12-20-qa-trial-retention"  # bump when legal/*/terms.md changes
 
 SUBSCRIPTION_PERIOD_S = 2592000  # the only period Telegram allows (30 days)
 SUBSCRIPTION_MAX_STARS = 10000   # Telegram limit for a subscription price
@@ -116,6 +120,12 @@ def parse_payload(payload: str | None) -> dict | None:
     return {"plan": parts[1], "user_id": int(parts[2])}
 
 
+def plan_offered(plan: str) -> bool:
+    """Restrict new sales without affecting existing renewals or refunds."""
+    from lib import stage_qa
+    return not stage_qa.active() and plan in PLANS and (plan == PLAN_MONTH or os.getenv("BILLING_MONTH_ONLY") != "1")
+
+
 def validate_checkout(query: dict) -> str | None:
     """Static checks of a ``pre_checkout_query``; None = OK, else a reason
     code (``billing_d.precheckout_<code>`` is the user-facing text).
@@ -130,6 +140,8 @@ def validate_checkout(query: dict) -> str | None:
         return "unavailable"
     if parsed["user_id"] != payer:
         return "other_user"
+    if not plan_offered(parsed["plan"]):
+        return "unavailable"
     plan = PLANS[parsed["plan"]]
     if query.get("currency") != CURRENCY or query.get("total_amount") != plan["stars"]:
         return "stale"
@@ -141,6 +153,9 @@ def validate_checkout(query: dict) -> str | None:
 # ---------------------------------------------------------------------------
 
 def _tg(method: str, payload: dict, timeout: float = 10.0) -> dict:
+    from lib import stage_qa
+    if stage_qa.active():
+        return {"ok": False, "description": "QA sales disabled"}
     from lib.telegram_helpers import BASE_URL
     try:
         resp = httpx.post(f"{BASE_URL}/{method}", json=payload, timeout=timeout)
@@ -153,7 +168,7 @@ def answer_pre_checkout(query_id: str, ok: bool, error_message: str | None = Non
     payload: dict = {"pre_checkout_query_id": query_id, "ok": bool(ok)}
     if not ok:
         payload["error_message"] = (error_message or "")[:255] or "Payment unavailable"
-    return _tg("answerPreCheckoutQuery", payload, timeout=5.0)
+    return _tg("answerPreCheckoutQuery", payload, timeout=3.0)
 
 
 def create_invoice_link(plan: str, user_id: int, title: str, description: str,
@@ -161,6 +176,8 @@ def create_invoice_link(plan: str, user_id: int, title: str, description: str,
     """Invoice link for ``plan``. The 30-day plan is a Stars subscription,
     which Telegram allows only via ``createInvoiceLink`` (``sendInvoice`` has
     no ``subscription_period``)."""
+    if not plan_offered(plan):
+        return None
     spec = PLANS[plan]
     payload: dict = {
         "title": title[:32],
@@ -223,6 +240,7 @@ _GRANT_COLS = (
 class PgStore:
     def __init__(self, conn):
         self.conn = conn
+        self.deferred = False
 
     def _all(self, sql: str, params: tuple, cols: tuple) -> list[dict]:
         with self.conn.cursor() as cur:
@@ -238,7 +256,8 @@ class PgStore:
         with self.conn.cursor() as cur:
             cur.execute(sql, params)
             row = cur.fetchone() if cur.description else None
-        self.conn.commit()
+        if not self.deferred:
+            self.conn.commit()
         return row
 
     # payments
@@ -302,7 +321,9 @@ class PgStore:
         if payload is None:
             return self._one(
                 f"SELECT {', '.join(_SUB_COLS)} FROM billing_subscriptions "
-                "WHERE user_id = %s ORDER BY created_at DESC, id DESC LIMIT 1",
+                "WHERE user_id = %s ORDER BY "
+                "(state IN ('active','failed') AND expires_at > now()) DESC, "
+                "(state='canceled' AND expires_at > now()) DESC, created_at DESC, id DESC LIMIT 1",
                 (user_id,), _SUB_COLS,
             )
         return self._one(
@@ -449,6 +470,10 @@ def premium_status(conn, user_id: int, now: datetime | None = None) -> dict:
     ``subscription`` the user's latest subscription row (or None).
     """
     now = now or _now()
+    from lib import stage_qa
+    preview = stage_qa.override(conn, user_id, now)
+    if preview is not None:
+        return preview
     store = _store_for(conn)
     grants = store.live_grants(user_id, now - _GRACE)
     subs: dict[int, dict | None] = {}
@@ -463,8 +488,14 @@ def premium_status(conn, user_id: int, now: datetime | None = None) -> dict:
         g for g in ordered
         if _aware(g["starts_at"]) <= now < _grant_end(g, subs, grace=True)
     ]
+    stars = any(g["source"] == GRANT_PAYMENT and _grant_end(g, subs, grace=True) > now
+                for g in ordered)
+    apple = any(g["source"] == "apple" for g in covering)
+    paid = stars or apple
+    renewing = sum(1 for s in subs.values() if s and s.get("state") in _RENEWING_STATES
+                   and _aware(s["expires_at"]) + _GRACE > now)
     if not covering:
-        return {"active": False, "until": None, "source": None,
+        return {"active": False, "paid": paid, "renewing": renewing, "until": None, "source": None,
                 "subscription": latest_sub, "in_grace": False}
     best = max(covering, key=lambda g: _grant_end(g, subs, grace=False))
     until = _grant_end(best, subs, grace=False)
@@ -475,8 +506,11 @@ def premium_status(conn, user_id: int, now: datetime | None = None) -> dict:
             until = max(until, _grant_end(g, subs, grace=False))
     return {
         "active": True,
+        "paid": paid,
+        "renewing": renewing,
         "until": until,
         "source": best["source"],
+        "channel": ("both" if stars else "apple") if apple else ("stars" if stars else None),
         "subscription": latest_sub,
         "in_grace": now >= until,
     }
@@ -491,13 +525,11 @@ def is_premium(conn, user_id: int | None) -> bool:
     """True while the user has an active Premium period (paid, trial, gift
     or referral). Checked on every call by the end date — never by a cron.
 
-    Off (False, no query) while the ``billing`` flag is off for the user.
+    Sales flags never revoke existing entitlements.
     Fails closed on a database error (logged), so a broken read never hands
     out free Premium.
     """
     if user_id is None or conn is None:
-        return False
-    if not flags.is_enabled("billing", user_id):
         return False
     try:
         return bool(premium_status(conn, int(user_id))["active"])
@@ -521,7 +553,25 @@ def _stack_start(conn, user_id: int, now: datetime) -> datetime:
 # Payments
 # ---------------------------------------------------------------------------
 
-def record_successful_payment(conn, user_id: int, sp: dict,
+def _payment_transaction(conn, apply, *args):
+    store = _store_for(conn)
+    if not isinstance(conn, psycopg.Connection):
+        return apply(store, conn, *args)
+    # Keep the unique payment, subscription and grant in one transaction.
+    # A caller may already have started a transaction with a profile read.
+    store.deferred = True
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (int(args[0]),))
+        result = apply(store, conn, *args)
+    conn.commit()
+    return result
+
+
+def record_successful_payment(conn, user_id: int, sp: dict, now: datetime | None = None) -> dict:
+    return _payment_transaction(conn, _apply_payment, user_id, sp, now)
+
+
+def _apply_payment(store, conn, user_id: int, sp: dict,
                               now: datetime | None = None) -> dict:
     """Store a ``successful_payment`` and grant the period it pays for.
 
@@ -530,8 +580,9 @@ def record_successful_payment(conn, user_id: int, sp: dict,
     "renewal"}``.
     """
     now = now or _now()
-    store = _store_for(conn)
     charge_id = sp.get("telegram_payment_charge_id") or ""
+    if not charge_id:
+        raise ValueError("Missing payment reference")
     payload = sp.get("invoice_payload") or ""
     parsed = parse_payload(payload)
     plan = parsed["plan"] if parsed else "unknown"
@@ -604,14 +655,20 @@ def record_successful_payment(conn, user_id: int, sp: dict,
 
 def record_refunded_payment(conn, user_id: int, rp: dict, source: str = "telegram",
                             now: datetime | None = None) -> bool:
+    return _payment_transaction(conn, _apply_refund, user_id, rp, source, now)
+
+
+def _apply_refund(store, conn, user_id: int, rp: dict, source: str = "telegram",
+                            now: datetime | None = None) -> bool:
     """Mark a payment refunded and revoke its period. Idempotent: returns
     True only the first time."""
     now = now or _now()
-    store = _store_for(conn)
     charge_id = rp.get("telegram_payment_charge_id") or ""
+    payment = store.get_payment(charge_id)
+    if not payment or payment["user_id"] != int(user_id):
+        return False
     changed = store.mark_payment_refunded(charge_id, source, now)
     store.revoke_grant_for_charge(charge_id, now)
-    payment = store.get_payment(charge_id)
     if payment and payment.get("subscription_id"):
         sub = store.get_subscription(payment["subscription_id"])
         if sub and sub["state"] != STATE_REFUNDED:
@@ -655,6 +712,10 @@ def set_auto_renew(conn, user_id: int, enabled: bool,
     sub = store.latest_subscription(int(user_id))
     if not sub or sub["state"] == STATE_REFUNDED or _aware(sub["expires_at"]) <= now:
         return {"ok": False, "subscription": sub}
+    return change_renewal(store, user_id, sub, enabled, now)
+
+
+def change_renewal(store, user_id, sub, enabled, now):
     resp = tg_set_subscription_canceled(user_id, sub["first_charge_id"], not enabled)
     if not resp.get("ok") and sub["last_charge_id"] != sub["first_charge_id"]:
         # Unverified which charge id Telegram wants after renewals; try the latest.
@@ -713,13 +774,22 @@ def refund_payment(conn, user_id: int, charge_id: str, source: str,
         if "ALREADY_REFUNDED" not in desc.upper():
             error("billing_refund_failed", user_id=user_id, description=desc)
             return {"ok": False, "stars": payment["total_amount"], "description": desc}
+    cancel_pending = False
     if payment.get("subscription_id"):
         sub = store.get_subscription(payment["subscription_id"])
         if sub and sub["state"] not in (STATE_CANCELED, STATE_REFUNDED):
-            tg_set_subscription_canceled(user_id, sub["first_charge_id"], True)
+            result = tg_set_subscription_canceled(user_id, sub["first_charge_id"], True)
+            if not result.get("ok") and sub["last_charge_id"] != sub["first_charge_id"]:
+                result = tg_set_subscription_canceled(user_id, sub["last_charge_id"], True)
+            cancel_pending = not result.get("ok")
+        elif not sub:
+            cancel_pending = True
+    if cancel_pending:
+        error("billing_refund_cancel_unconfirmed", user_id=user_id)
     record_refunded_payment(conn, user_id, payment, source=source, now=now)
     info("billing_refunded", user_id=user_id, source=source, amount=payment["total_amount"])
-    return {"ok": True, "stars": payment["total_amount"], "description": ""}
+    return {"ok": True, "stars": payment["total_amount"], "description": "",
+            "cancel_pending": cancel_pending}
 
 
 # ---------------------------------------------------------------------------
@@ -734,21 +804,47 @@ def accept_terms(conn, user_id: int, now: datetime | None = None) -> None:
     _store_for(conn).accept_terms(int(user_id), TERMS_VERSION, now or _now())
 
 
-def trial_eligible(conn, user_id: int) -> bool:
-    """Once per person, only before any payment."""
+def trial_eligible(conn, user_id: int, now: datetime | None = None) -> bool:
+    """Before any payment, subject to account and retained trial history."""
+    from lib import age_policy
+    if age_policy.pilot(user_id):
+        from lib.database import get_profile
+        profile = get_profile(conn, user_id)
+        if age_policy.needs_age(profile, user_id) or age_policy.restricted(profile, user_id):
+            return False
+    from lib import stage_qa
+    if stage_qa.override(conn, user_id, now or _now()) is not None:
+        return False
+    if trial_retention.blocked(conn, user_id, now or _now()):
+        return False
     store = _store_for(conn)
-    return store.has_grant(int(user_id), GRANT_TRIAL) is None and not store.list_payments(int(user_id))
+    return (store.has_grant(int(user_id), GRANT_TRIAL) is None
+            and store.has_grant(int(user_id), "apple") is None
+            and not store.list_payments(int(user_id)))
+
+
+def trial_on_visit(conn, uid):
+    """First private Telegram interaction or authenticated Mini App visit.
+    No onboarding prerequisite. The trial index arbitrates concurrent opens.
+    """
+    if not uid or uid <= 0 or not flags.is_enabled("billing", uid):
+        return None
+    try:
+        return start_trial_if_eligible(conn, uid)
+    except Exception as exc:
+        conn.rollback()
+        error("trial_visit_failed", user_id=uid, exc=exc)
+        return None
 
 
 def start_trial_if_eligible(conn, user_id: int, now: datetime | None = None) -> datetime | None:
-    """Start the 7-day trial (N12). Meant to be called right after the
-    user's first saved meal (stream E's meal flow) and from the /premium
-    button. Idempotent (one trial per user, unique index). Returns the
+    """Start on first visit, with meal save and /premium as fallbacks.
+    Idempotent (one trial per user, unique index). Returns the
     trial end, or None when not started (flag off, already used, paid)."""
     if not flags.is_enabled("billing", user_id):
         return None
     now = now or _now()
-    if not trial_eligible(conn, user_id):
+    if not trial_eligible(conn, user_id, now):
         return None
     store = _store_for(conn)
     start = _stack_start(conn, int(user_id), now)
@@ -797,9 +893,11 @@ def half_price_eligible(conn, user_id: int, now: datetime | None = None) -> bool
     ``PRICE_HALF_STARS``) for someone whose trial ended and who never paid.
     A Stars subscription cannot have a cheaper first period, so this is a
     one-off invoice without auto-renew (PLATFORM_CHECKS.md §4)."""
+    if not plan_offered(PLAN_HALF):
+        return False
     now = now or _now()
     store = _store_for(conn)
-    if store.list_payments(int(user_id)):
+    if store.list_payments(int(user_id)) or store.has_grant(int(user_id), "apple"):
         return False
     trial = store.has_grant(int(user_id), GRANT_TRIAL)
     return bool(trial and _aware(trial["ends_at"]) <= now)

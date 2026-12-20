@@ -1,0 +1,7 @@
+{
+  "quota.blur": "The photo is too blurry. Try again or describe the food in words.",
+  "quota.grace_left": "One free retry remains today.",
+  "quota.grace_end": "No free retries left today. The next unclear or non-food photo will use your regular limit.",
+  "quota.duplicate": "Already processed or in progress. Refresh your diary.",
+  "quota.rate": "Too many attempts. Please wait one minute."
+}

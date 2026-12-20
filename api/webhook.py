@@ -200,7 +200,7 @@ from lib.health import (
     parse_csv as parse_health_csv,
     render_labels as render_health_labels,
 )
-from lib import i18n as i18n_mod, ui_sync
+from lib import i18n as i18n_mod, ui_sync, billing
 from lib.bot_commands import build_commands
 
 # Handlers live in lib/handlers/ (2.0 foundation); re-exported so
@@ -311,6 +311,7 @@ from lib.handlers.commands import (  # noqa: E402,F401
     handle_command,
 )
 # stream D: Telegram Stars payments (lib/handlers/payments.py)
+from lib import age_policy, quota_ledger  # noqa: E402
 from lib.handlers import payments as _payments  # noqa: E402
 # stream J: guest mode (N28), referrals (N14), share buttons (N27)
 from lib.handlers import guest as _guest  # noqa: E402
@@ -352,6 +353,21 @@ class handler(BaseHTTPRequestHandler):
             self._respond_ok()
             return
 
+        message = update.get("message") if isinstance(update, dict) else None
+        receipt = isinstance(message, dict) and (message.get("successful_payment") or message.get("refunded_payment"))
+        if receipt:
+            from lib import stage_qa
+            if stage_qa.active():
+                self._respond_ok()
+                return
+            try:
+                result = _payments.persist_receipt(message)
+            except Exception:
+                error("billing_receipt_not_committed")
+                self.send_response(503)
+                self.end_headers()
+                return
+
         # 2026-05: respond 200 to Telegram BEFORE running process_update.
         # Telegram's webhook timeout is ~60s; our process_update can run
         # 30–90s when OpenAI vision is slow on a meal photo (analyze_photo
@@ -371,7 +387,10 @@ class handler(BaseHTTPRequestHandler):
             pass  # already-closed write end isn't fatal — work continues
 
         try:
-            process_update(update)
+            if receipt:
+                _payments.notify_receipt(message, result)
+            else:
+                process_update(update)
         except Exception as exc:
             # process_update handles its own errors; this is the last net
             # (e.g. a bug in the failure path itself).
@@ -472,6 +491,9 @@ def _maybe_cleanup(conn, update: dict) -> None:
 # ---------- Main dispatcher ----------
 
 def process_update(update: dict) -> None:
+    from lib import stage_qa
+    if stage_qa.active() and not any(k in update for k in ("message", "callback_query")):
+        return
     # stream D: pre_checkout_query must be answered within 10 s, so it (and
     # BotSubscriptionUpdated) is handled before init_db and the cleanups.
     try:
@@ -490,9 +512,12 @@ def process_update(update: dict) -> None:
     if not is_private_chat(update):
         return
     conn = None
+    token = quota_ledger.begin("tg", update.get("update_id"))
     try:
         conn = get_conn()
         init_db(conn)
+        if stage_qa.active() and not stage_qa.admit(conn, update):
+            return
         if not _claim(conn, update):
             return  # redelivered update — already handled
         cleanup_stale_pending(conn, minutes=10)
@@ -515,7 +540,27 @@ def process_update(update: dict) -> None:
                 _reject_cb(update["callback_query"])
                 return
             cb_msg = update["callback_query"].get("message") or {}
-            ui_sync.begin(cb_user_id, (cb_msg.get("chat") or {}).get("id"))
+            cb_chat_id = (cb_msg.get("chat") or {}).get("id")
+            ui_sync.begin(cb_user_id, cb_chat_id)
+            cb_data = update["callback_query"].get("data") or ""
+            if cb_chat_id == cb_user_id and cb_user_id and privacy_handlers.privacy.is_enabled(cb_user_id):
+                privacy_handlers.privacy.touch_activity(conn, cb_user_id)
+            if (cb_user_id and not cb_data.startswith(("prv:del:", "pay:c", "pay:rf", "pay:w", "pay:x"))
+                    and age_policy.needs_age(get_profile(conn, cb_user_id), cb_user_id)):
+                answer_callback_query(update["callback_query"]["id"])
+                send_message(cb_chat_id, i18n_mod.t("age.prompt", locale=i18n_mod.normalize_lang(
+                    update["callback_query"]["from"].get("language_code"))))
+                return
+            if (cb_user_id and age_policy.pilot(cb_user_id)
+                    and age_policy.restricted(get_profile(conn, cb_user_id), cb_user_id)
+                    and not cb_data.startswith(("prv:", "pay:c", "pay:rf", "pay:w", "pay:x", "nudge:off"))):
+                answer_callback_query(update["callback_query"]["id"])
+                send_message(cb_chat_id, i18n_mod.t("age.restricted", locale=i18n_mod.normalize_lang(
+                    update["callback_query"]["from"].get("language_code"))))
+                return
+            if (cb_chat_id == cb_user_id and cb_data
+                    and not cb_data.startswith(("prv:", "nudge:off", "pay:w", "pay:rf", "pay:x", "pay:t"))):
+                _payments.visit_chat(conn, update["callback_query"]["from"], show_notice=cb_data != "pay:o")
             handle_callback(conn, update["callback_query"])
             return
 
@@ -603,6 +648,56 @@ def process_update(update: dict) -> None:
                                                   user.get("language_code"), login_challenge,
                                                   purpose=login_purpose)
             return
+        if user_id == chat_id and user_id:
+            if text.lower() == "/stopiphone" or (is_start and source in {"site_app_waitlist", "site_app_waitlist_uk"}):
+                from lib.launch_alert import set_alert
+                enabled = text.lower() != "/stopiphone"
+                locale = i18n_mod.locale_of(profile) if profile else ("uk" if source.endswith("_uk") else "en")
+                set_alert(conn, user_id, enabled)
+                key = "billing_d.ios_joined" if enabled else "billing_d.ios_left"
+                send_message(chat_id, i18n_mod.t(key, locale=locale))
+                return
+            cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+            if age_policy.needs_age(profile, user_id) and cmd not in (
+                    *privacy_handlers.COMMANDS, "/paysupport", "/stop", "/cancel", "/mute"):
+                locale = i18n_mod.locale_of(profile) if profile else i18n_mod.normalize_lang(user.get("language_code"))
+                if not text.isdecimal() or len(text) > 3 or not age_policy.valid(int(text)):
+                    send_message(chat_id, i18n_mod.t("age.prompt", locale=locale))
+                    return
+                ensure_profile_row(conn, user_id)
+                update_profile(conn, user_id, age=int(text))
+                if int(text) < 18:
+                    send_message(chat_id, i18n_mod.t("age.guidance", locale=locale))
+                    if age_policy.pilot(user_id):
+                        send_message(chat_id, i18n_mod.t("age.restricted", locale=locale))
+                        return
+                handle_start(conn, chat_id, user_id, first_name, get_profile(conn, user_id),
+                             language_code=user.get("language_code"))
+                return
+            if age_policy.restricted(profile, user_id) and cmd not in (
+                    *privacy_handlers.COMMANDS, "/paysupport", "/stop", "/cancel", "/mute"):
+                locale = i18n_mod.locale_of(profile)
+                if cmd in ("/today", "/meals", "/water"):
+                    from lib import app_api
+                    ctx = app_api.Ctx(conn, user, profile)
+                    status, result = app_api.act_day(ctx, {})
+                    if status == 200:
+                        totals = result["totals"]
+                        send_message(chat_id, i18n_mod.t("age.diary", locale=locale,
+                                     count=totals["meals"], kcal=totals["kcal"],
+                                     water=result["water_ml"]))
+                        return
+                send_message(chat_id, i18n_mod.t("age.restricted", locale=locale))
+                return
+            # Ignore Telegram service events, opt-outs, data and support requests.
+            if (not user.get("is_bot") and any(message.get(k) for k in (
+                    "text", "photo", "voice", "audio", "video", "document", "sticker", "video_note", "animation"))
+                    and cmd not in (*privacy_handlers.COMMANDS, "/paysupport", "/stop", "/cancel", "/mute")):
+                _payments.visit_chat(conn, user, profile, show_notice=cmd != "/premium")
+            if cmd in ("/premium", "/paysupport", "/terms", "/privacy"):
+                locale_profile = profile or {"lang": i18n_mod.normalize_lang(user.get("language_code"))}
+                if _payments.handle_command(conn, message, cmd, locale_profile):
+                    return
         # stream J: invite link /start ref_<code> (N14). Records the inviter
         # for a brand-new user only; onboarding (stream E) runs as usual.
         if is_start and user_id and source.startswith(_referrals.PREFIX):
@@ -955,6 +1050,12 @@ def process_update(update: dict) -> None:
             safe_rollback(conn)
         _notify_failure(conn, update)
     finally:
+        try:
+            quota_ledger.finish(conn, token)
+        except Exception:
+            error("quota_resolution_pending")
+            if conn is not None:
+                safe_rollback(conn)
         if conn is not None:
             _maybe_cleanup(conn, update)
             ui_sync.finish(conn)
@@ -1028,6 +1129,10 @@ def _dispatch_callback(conn, cb: dict) -> None:
     if data.startswith(routine_handlers.PREFIX):  # daily routine, reminder buttons (flag `routine`)
         routine_handlers.handle_callback(conn, cb)
         return
+    # Billing and payment support must also work before onboarding.
+    if data.startswith("pay:"):
+        _payments.handle_callback(conn, cb, get_profile(conn, cb["from"]["id"]))
+        return
     # Everything below requires a completed profile.
     user_id = cb["from"]["id"]
     profile = get_profile(conn, user_id)
@@ -1087,8 +1192,6 @@ def _dispatch_callback(conn, cb: dict) -> None:
         handle_ai_menu_callback(conn, cb, profile)
     elif data.startswith("rec:"):
         handle_recipes_callback(conn, cb, profile)
-    elif data.startswith("pay:"):  # stream D
-        _payments.handle_callback(conn, cb, profile)
     elif data.startswith("mem:"):  # stream H: /memory card, "remember?" buttons
         from lib.handlers.ask import handle_memory_callback
         handle_memory_callback(conn, cb, profile)

@@ -52,6 +52,13 @@ def main():
     init_db(conn)
     uid = e.UID
     e.text("/start")
+    pending = memory.propose_fact(conn, uid, "likes pears")
+    memory.add_fact(conn, uid, "Likes Pears")
+    ok("proposal after manual entry", pending and memory.confirm_fact(conn, uid, pending) == "gone")
+    expired = memory.propose_fact(conn, uid, "likes apples")
+    q(conn, "UPDATE user_memory_facts SET created_at = now() - interval '25 hours' WHERE id = %s RETURNING id", expired)
+    ok("expired proposal", expired and memory.confirm_fact(conn, uid, expired) == "gone")
+    memory.clear(conn, uid)
     base = m.serve(app_http)
     tma = "tma " + m.init_data(uid)
     call(base, tma, {"action": "settings_set", "quick_log": True})
@@ -131,6 +138,8 @@ def main():
     for err in e.ERRORS[:10]:
         print("  ", err)
     print("FAILED:", FAIL or "none")
+    if FAIL or e.ERRORS:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

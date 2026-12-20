@@ -1,0 +1,152 @@
+"""One reservation per user operation across application and diary requests."""
+from contextvars import ContextVar
+from dataclasses import dataclass
+import re
+from uuid import uuid4
+
+from lib import flags
+
+GRACE = 2
+GRACE_BUCKET = "photo_grace"
+DAILY_EDITS = 60
+PER_MINUTE = 12
+APP_ACTIONS = {"meal_add", "meal_fix", "ask", "plan_generate", "suggest_meal", "menu_read"}
+
+
+@dataclass
+class Request:
+    operation: str
+    channel: str
+    uid: int | None = None
+    bucket: str = ""
+    terminal: bool = False
+
+
+_current = ContextVar("quota_operation", default=None)
+
+
+def begin(channel, key=None):
+    key = str(key) if key is not None else uuid4().hex
+    if not re.fullmatch("[A-Za-z0-9_-]{1,80}", key):
+        raise ValueError("Invalid operation ID")
+    return _current.set(Request(channel + ":" + key, channel))
+
+
+def tracks(uid, action):
+    req = _current.get()
+    if req is None or not flags.is_enabled("quota_ledger", uid):
+        return False
+    if req.channel == "tg":
+        if action in ("ask", "plan_generate", "suggest", "menu_ocr", "routine_interview"):
+            return True
+        return (flags.is_enabled("diary_v2", uid)
+                and action in {"meal_analysis", "meal_photo", "voice_transcribe", "draft_fix"})
+    return req.channel in APP_ACTIONS
+
+
+def _increment(cur, uid, bucket, day, limit):
+    cur.execute("""INSERT INTO usage_quota(user_id,action,day,count) VALUES(%s,%s,%s,1)
+                   ON CONFLICT(user_id,action,day) DO UPDATE SET count=usage_quota.count+1
+                   WHERE usage_quota.count < %s RETURNING count""", (uid, bucket, day, limit))
+    row = cur.fetchone()
+    return row[0] if row else None
+
+
+def reserve(conn, uid, bucket, limit):
+    """One transaction locks one user. No lock is held during inference."""
+    from lib.database import _today_str
+    req = _current.get()
+    if req.uid is not None:
+        if (req.uid == uid and req.bucket == "voice_transcribe"
+                and bucket in ("meal_analysis", "draft_fix", "ask", "suggest", "plan_generate", "routine_interview")):
+            return "ok", None
+        return "duplicate", None
+    day = _today_str()
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (uid,))
+        cur.execute("SELECT 1 FROM quota_operations WHERE user_id=%s AND operation=%s",
+                    (uid, req.operation))
+        if cur.fetchone():
+            conn.rollback()
+            return "duplicate", None
+        cur.execute("SELECT count(*) FROM quota_operations WHERE user_id=%s "
+                    "AND created_at>now()-interval '1 minute'", (uid,))
+        if cur.fetchone()[0] >= PER_MINUTE:
+            conn.rollback()
+            return "rate", None
+        used = _increment(cur, uid, bucket, day, limit)
+        if used is None:
+            conn.rollback()
+            return "over", limit
+        cur.execute("INSERT INTO quota_operations(user_id,operation,day,bucket) VALUES(%s,%s,%s,%s)",
+                    (uid, req.operation, day, bucket))
+    conn.commit()
+    req.uid, req.bucket = uid, bucket
+    return "ok", used
+
+
+def _resolve(cur, uid, operation, outcome):
+    cur.execute("SELECT day,bucket FROM quota_operations WHERE user_id=%s AND operation=%s "
+                "AND state='reserved' FOR UPDATE", (uid, operation))
+    row = cur.fetchone()
+    if not row:
+        return None
+    day, bucket = row
+    remaining = None
+    state = "spent" if outcome == "success" else "returned"
+    if bucket == "meal_photo" and outcome in ("blur", "not_food"):
+        count = _increment(cur, uid, GRACE_BUCKET, day, GRACE)
+        remaining = max(0, GRACE - (count or GRACE))
+        state = "grace" if count else "spent"
+    if state != "spent":
+        cur.execute("UPDATE usage_quota SET count=count-1 WHERE user_id=%s AND action=%s "
+                    "AND day=%s AND count>0", (uid, bucket, day))
+        if cur.rowcount != 1:
+            raise RuntimeError("Reservation counter missing")
+    cur.execute("UPDATE quota_operations SET state=%s WHERE user_id=%s AND operation=%s",
+                (state, uid, operation))
+    return remaining
+
+
+def settle(conn, outcome, *, commit=True):
+    req = _current.get()
+    if not req or not req.uid or req.terminal:
+        return None
+    with conn.cursor() as cur:
+        left = _resolve(cur, req.uid, req.operation, outcome)
+    if commit:
+        conn.commit()
+        req.terminal = True
+    return left
+
+
+def finish(conn, token, ok=False):
+    try:
+        if conn is not None:
+            settle(conn, "success" if ok else "error")
+    finally:
+        _current.reset(token)
+
+
+def grace_left(conn, uid):
+    from lib.database import _today_str
+    with conn.cursor() as cur:
+        cur.execute("SELECT count FROM usage_quota WHERE user_id=%s AND action=%s AND day=%s",
+                    (uid, GRACE_BUCKET, _today_str()))
+        row = cur.fetchone()
+    return max(0, GRACE - (row[0] if row else 0))
+
+
+def recover(conn):
+    """Saved meals finalize in their own transaction. Recover abandoned work."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT user_id, operation FROM quota_operations WHERE state='reserved' "
+                    "AND created_at < now()-interval '15 minutes' ORDER BY created_at LIMIT 500 "
+                    "FOR UPDATE SKIP LOCKED")
+        rows = cur.fetchall()
+        for uid, operation in rows:
+            _resolve(cur, uid, operation, "error")
+        cur.execute("DELETE FROM quota_operations WHERE state!='reserved' "
+                    "AND created_at < now()-interval '7 days'")
+    conn.commit()
+    return len(rows)

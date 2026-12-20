@@ -89,7 +89,7 @@ Data is transferred encrypted. Only the bot's server and the administrator can a
 
 ## 8. Age
 
-KusWise is meant for people aged {min_age} and over.
+KusWise is meant for people aged {min_age} and over. If you are 13–17, we strongly recommend getting permission from a parent or guardian first.
 
 ## 9. Changes
 

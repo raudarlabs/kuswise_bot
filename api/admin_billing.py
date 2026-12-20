@@ -313,10 +313,12 @@ def run_action(conn, body: dict) -> tuple[int, dict]:
         if not uid or not charge:
             return 400, {"ok": False, "error": "user_id and charge_id required"}
         res = billing.refund_payment(conn, int(uid), str(charge), source="admin")
-        if res["ok"]:
-            profile = get_profile(conn, int(uid))
-            send_message(int(uid), i18n_mod.t("billing_d.paysupport_refunded",
-                                              locale=i18n_mod.locale_of(profile), stars=res["stars"]))
+        if res["ok"] and res["description"] != "already refunded":
+            locale = i18n_mod.locale_of(get_profile(conn, int(uid)))
+            text = i18n_mod.t("billing_d.paysupport_refunded", locale=locale, stars=res["stars"])
+            if res.get("cancel_pending"):
+                text += "\n\n" + i18n_mod.t("billing_d.check_renewal", locale=locale)
+            send_message(int(uid), text)
         return (200 if res["ok"] else 502), res
     if action == "gift":
         try:

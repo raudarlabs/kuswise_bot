@@ -22,5 +22,5 @@
   "training.tone_ask_height": "📏 For the direct tone I need your height in centimetres (e.g. 172). I ask once — to check the direct tone won't do you harm.",
   "training.tone_height_range": "Height is a number from 100 to 250 cm. Try again 🙂",
   "training.tone_ask_age": "🎂 For the direct tone I need your age. Send a number (e.g. 28).",
-  "training.tone_age_range": "Age is a number from 10 to 100. Try again 🙂"
+  "training.tone_age_range": "Age is a number from 13 to 100. Try again 🙂"
 }

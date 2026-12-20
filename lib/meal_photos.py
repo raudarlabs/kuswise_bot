@@ -35,7 +35,7 @@ def thumb(image: bytes) -> bytes | None:
         return None
 
 
-def save(conn, user_id: int, meal_id: int, image: bytes) -> bool:
+def save(conn, user_id: int, meal_id: int, image: bytes, *, commit: bool = True) -> bool:
     jpeg = thumb(image)
     if not jpeg:
         return False
@@ -46,9 +46,12 @@ def save(conn, user_id: int, meal_id: int, image: bytes) -> bool:
                 "VALUES (%s, %s, %s, %s) ON CONFLICT (meal_id) DO UPDATE SET jpeg = EXCLUDED.jpeg",
                 (meal_id, user_id, jpeg, datetime.now(timezone.utc).isoformat()),
             )
-        conn.commit()
+        if commit:
+            conn.commit()
         return True
     except Exception as exc:
+        if not commit:
+            raise
         from lib.log import error
         error("meal_photo_save_failed", exc=exc, user_id=user_id)
         try:

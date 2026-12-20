@@ -560,6 +560,11 @@ class handler(BaseHTTPRequestHandler):
         user_id = user["id"]
         first_name = user.get("first_name") or None
 
+        from lib import stage_qa
+        if stage_qa.active():
+            self._send_json(403, {"error": "unavailable"})
+            return
+        _profile_for_locale = None
         # Read the authoritative locale from the user's profile in DB.
         # Falls back to the URL-derived locale only when no profile row exists
         # yet (i.e. user has not started onboarding).
@@ -579,6 +584,12 @@ class handler(BaseHTTPRequestHandler):
         except Exception:
             print("dashboard locale error:", traceback.format_exc(), flush=True)
             locale = _locale_from_init_user(user, url_locale)
+
+        from lib import age_policy
+        if age_policy.pilot(user_id) and (age_policy.needs_age(_profile_for_locale, user_id)
+                                         or age_policy.restricted(_profile_for_locale, user_id)):
+            self._send_json(403, {"error": "unavailable"})
+            return
 
         # Stream J: growth actions (Premium, invoice, share, emoji status).
         if action.startswith("g_"):
@@ -1212,8 +1223,9 @@ def _premium_blob(conn, user_id: int, profile: dict, locale: str) -> dict | None
         if not resumable:
             plans.append({"plan": billing.PLAN_MONTH,
                           "label": L["btn_month"].format(stars=billing.PRICE_MONTH_STARS)})
-        plans.append({"plan": billing.PLAN_YEAR,
-                      "label": L["btn_year"].format(stars=billing.PRICE_YEAR_STARS)})
+        if billing.plan_offered(billing.PLAN_YEAR):
+            plans.append({"plan": billing.PLAN_YEAR,
+                          "label": L["btn_year"].format(stars=billing.PRICE_YEAR_STARS)})
         if billing.half_price_eligible(conn, user_id):
             plans.append({"plan": billing.PLAN_HALF,
                           "label": L["btn_half"].format(stars=billing.PRICE_HALF_STARS)})
@@ -1329,7 +1341,7 @@ def _invoice_action(conn, action: str, user_id: int, profile: dict, locale: str,
     if action == "g_terms":
         billing.accept_terms(conn, user_id)
         return 200, {"ok": True}
-    if plan not in billing.PLANS:
+    if not billing.plan_offered(plan):
         return 400, {"ok": False, "error": "bad_plan"}
     if not billing.terms_accepted(conn, user_id):
         return 200, {"ok": False, "error": "terms"}

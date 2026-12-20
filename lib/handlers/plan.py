@@ -351,6 +351,8 @@ def _build_and_send_plan(
         send_message(chat_id, _t("plan.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
 
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success")
     _send_plan_day(chat_id, plan_id, plan, day_idx=0, locale=i18n_mod.locale_of(profile))
 
 
@@ -545,10 +547,12 @@ def _run_suggest_meal(
     send_message(chat_id, _t("suggest.thinking", profile))
     recipe = suggest_text(conn, user_id, profile, pantry=pantry, extra_hint=extra_hint,
                           user_hint=user_hint)
-    if recipe is None:
+    if not (recipe or "").strip():
         send_message(chat_id, _t("suggest.failed", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
     # FIX_PLAN 1.5: model text is plain text; escape it for parse_mode=HTML.
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success")
     send_message(chat_id, _html.escape(recipe or "", quote=False),
                  reply_markup=suggest_followup_keyboard(locale=i18n_mod.locale_of(profile),
                                                         from_pantry=bool(pantry.strip())))

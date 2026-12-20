@@ -216,6 +216,9 @@ def _finish(conn, chat_id: int, user_id: int, profile: dict | None, state: dict)
         return
     # From here only the draft is kept: the raw answers are gone.
     rt.save(conn, user_id, interview={"draft": draft})
+    if model_data:
+        from lib import quota_ledger
+        quota_ledger.settle(conn, "success")
     lines = [_t("routine.summary_title", locale), ""]
     if draft["summary"]:
         lines += [rt.esc(draft["summary"]), ""]

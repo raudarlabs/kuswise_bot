@@ -34,7 +34,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from lib import billing, flags
+from lib import billing, flags, quota_ledger
 from lib import i18n as i18n_mod
 from lib import spend
 from lib.database import consume_quota, get_profile
@@ -131,7 +131,7 @@ def _overrides(raw: str | None) -> dict[tuple[str, str], int]:
 def tier_for(conn, user_id: int | None) -> str:
     """``legacy`` while billing is off for the user, else ``premium`` / ``free``."""
     if not flags.is_enabled("billing", user_id):
-        return "legacy"
+        return "premium" if conn is not None and billing.is_premium(conn, user_id) else "legacy"
     try:
         return "premium" if billing.is_premium(conn, user_id) else "free"
     except Exception as exc:  # a broken entitlement check must not open the gates
@@ -178,7 +178,10 @@ def consume(conn, user_id: int | None, action: str) -> QuotaResult:
     if not user_id:
         return QuotaResult(True, "unlimited", "legacy")
     tier = tier_for(conn, user_id)
-    limit = limit_in_tier(tier, action)
+    tracked = quota_ledger.tracks(user_id, action)
+    if action == "draft_fix" and not tracked:
+        action = "meal_analysis"
+    limit = quota_ledger.DAILY_EDITS if action == "draft_fix" else limit_in_tier(tier, action)
     if limit is None:
         return QuotaResult(True, "unlimited", tier)
     if limit <= 0:
@@ -186,6 +189,9 @@ def consume(conn, user_id: int | None, action: str) -> QuotaResult:
     if action not in _NO_OPENAI_ACTIONS and spend.cap_reached(conn):
         return QuotaResult(False, "spend_cap", tier, limit=limit)
     try:
+        if tracked:
+            reason, used = quota_ledger.reserve(conn, user_id, bucket_for(tier, action), limit)
+            return QuotaResult(reason == "ok", reason, tier, limit=limit, used=used)
         used = consume_quota(conn, user_id, bucket_for(tier, action))
     except Exception as exc:
         error("quota_check_failed", exc=exc, user_id=user_id, action=action)
@@ -193,7 +199,7 @@ def consume(conn, user_id: int | None, action: str) -> QuotaResult:
             conn.rollback()
         except Exception:
             pass
-        if action in EXPENSIVE_ACTIONS:
+        if tracked or action in EXPENSIVE_ACTIONS:
             return QuotaResult(False, "error", tier, limit=limit)
         return QuotaResult(True, "error", tier, limit=limit)
     if used > limit:
@@ -211,7 +217,9 @@ def rejection_text(result: QuotaResult, action: str, locale: str) -> str | None:
     """User-facing text for a refused ``consume`` result (None if allowed)."""
     if result.allowed:
         return None
-    label = action_label(action, locale)
+    if result.reason in ("duplicate", "rate"):
+        return i18n_mod.t("quota." + result.reason, locale=locale)
+    label = action_label("meal_analysis" if action == "draft_fix" else action, locale)
     if result.reason == "spend_cap":
         return i18n_mod.t("security_c.spend_cap_reached", locale=locale)
     if result.reason == "error":

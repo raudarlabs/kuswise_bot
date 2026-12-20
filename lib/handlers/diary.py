@@ -40,7 +40,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from lib import config as config_mod
-from lib import diary
+from lib import diary, quota_ledger
 from lib import hooks
 from lib import i18n as i18n_mod
 from lib import flags
@@ -420,12 +420,14 @@ def _answer_number(conn, chat_id: int, user_id: int, question: str, text: str,
                    profile: dict, locale: str) -> None:
     value = diary.parse_number(text)
     lo, hi = diary.NUMBER_RANGES[question]
-    if value is None or not (lo <= value <= hi):
+    if value is None or not (lo <= value <= hi) or (question == "age" and int(value) != value):
         send_message(chat_id, _t(f"diary_e.range_{question}", locale, lo=lo, hi=hi))
         return
     prefs = diary.get_prefs(conn, user_id)
     purpose = prefs.get("purpose")
     if question == "age":
+        if value < 18:
+            send_message(chat_id, _t("age.guidance", locale))
         update_profile(conn, user_id, age=int(value))
     elif question == "weight":
         update_profile(conn, user_id, weight_kg=value)
@@ -631,10 +633,10 @@ def _remember_card(conn, meal_id: int, user_id: int, resp) -> None:
             diary.set_meal_meta(conn, meal_id, user_id, card_message_id=message_id)
 
 
-def _after_save(conn, user_id: int, profile: dict, analysis: dict) -> None:
+def _after_save(conn, user_id: int, profile: dict, analysis: dict, *, day: str | None = None) -> None:
     """Side effects the legacy ✅ Accept path has (streak, usual portions)."""
     try:
-        update_streak_for_meal(conn, user_id, today_str_user(profile))
+        update_streak_for_meal(conn, user_id, day or today_str_user(profile))
     except Exception as exc:
         error("streak_update_failed", exc=exc, user_id=user_id)
     try:
@@ -725,6 +727,8 @@ def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
         return None, "", "security_c.analysis_invalid"
     analysis = checked
     if not diary.is_food(analysis):
+        if image is not None and analysis.get("recognition_status") == "blur":
+            return None, "", "quota.blur"
         return None, "", "diary_e.not_food"
     # A draft's questions (lib/meal_drafts.py), checked; none otherwise.
     from lib import meal_drafts
@@ -745,18 +749,27 @@ def analyse_meal(conn, user_id: int, profile: dict, *, image: bytes | None,
 
 
 def save_analysed(conn, user_id: int, profile: dict, analysis: dict, raw: str, *,
-                  note: str, file_id: str = "", meal_type: str | None = None) -> dict:
+                  note: str, file_id: str = "", meal_type: str | None = None,
+                  draft_time: datetime | None = None) -> dict:
     """Save a checked analysis the way every new meal is saved (daily log,
     eaten_at, streak, usual portions). Returns what the card needs:
     ``meal_id``, ``meal_type``, ``clock_type``, ``prev``, ``now``."""
-    now = _now_utc()
+    # Draft confirmation owns its transaction and runs _after_save after commit.
+    now = draft_time or _now_utc()
     clock_type = diary.meal_type_for_hour(diary.local_dt(profile, now).hour)
     meal_type = meal_type or diary.mentioned_meal_type(note) or clock_type
     prev = diary.last_meal(conn, user_id)
-    meal_id = save_meal(conn, user_id, meal_type, analysis, file_id or "", raw)
-    upsert_daily_log_from_meal(conn, user_id, analysis)
-    diary.set_meal_meta(conn, meal_id, user_id, eaten_at=now.isoformat())
-    _after_save(conn, user_id, profile, analysis)
+    deferred = draft_time is not None
+    opts = {"day": diary.local_dt(profile, now).date().isoformat(), "commit": False} if deferred else {}
+    if not deferred and quota_ledger.tracks(user_id, "meal_analysis"):
+        opts = {"commit": False}
+    meal_id = save_meal(conn, user_id, meal_type, analysis, file_id or "", raw, **opts)
+    upsert_daily_log_from_meal(conn, user_id, analysis, **opts)
+    if not deferred:
+        quota_ledger.settle(conn, "success", commit=False)
+    diary.set_meal_meta(conn, meal_id, user_id, eaten_at=now.isoformat(), commit=not deferred)
+    if not deferred:
+        _after_save(conn, user_id, profile, analysis)
     return {"meal_id": meal_id, "meal_type": meal_type, "clock_type": clock_type,
             "prev": prev, "now": now}
 
@@ -775,6 +788,15 @@ def card_asks(conn, user_id: int, profile: dict, analysis: dict, note: str, save
     if diary.is_late_entry(note, prev_at, saved["now"], clock_meal_type=saved["clock_type"]):
         asks.add("when")
     return asks
+
+
+def _analysis_failure(conn, err_key, locale):
+    text = _t(err_key, locale)
+    if err_key in ("diary_e.not_food", "quota.blur"):
+        left = quota_ledger.settle(conn, "blur" if err_key == "quota.blur" else "not_food")
+        if left is not None:
+            text += " " + _t("quota.grace_left" if left else "quota.grace_end", locale)
+    return text
 
 
 def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None = None,
@@ -811,7 +833,7 @@ def log_meal(conn, message: dict, profile: dict | None, *, file_id: str | None =
             return None
     analysis, raw, err_key = analyse_meal(conn, user_id, profile, image=image, note=note)
     if err_key:
-        draft.finish(_t(err_key, locale))
+        draft.finish(_analysis_failure(conn, err_key, locale))
         return None
 
     saved = save_analysed(conn, user_id, profile, analysis, raw, note=note, file_id=file_id or "")
@@ -924,6 +946,7 @@ def fix_meal(conn, chat_id: int, user_id: int, meal_id: int, correction: str,
     if err_key:
         draft.finish(_t(err_key, locale))
         return True
+    quota_ledger.settle(conn, "success")
     if meal.get("card_message_id"):
         edit_message_reply_markup(chat_id, meal["card_message_id"], {"inline_keyboard": []})
     _load_providers(CARD_PROVIDERS, user_id)
@@ -1255,7 +1278,7 @@ def log_draft(conn, message: dict, profile: dict, *, file_id: str | None, note: 
     analysis, raw, err_key = analyse_meal(conn, user_id, profile, image=image, note=note,
                                           asks=not prefs.get("hidden_cal_off"))
     if err_key:
-        stream.finish(_t(err_key, locale))
+        stream.finish(_analysis_failure(conn, err_key, locale))
         return None
     draft_id, _ = create_draft(conn, user_id, profile, analysis, raw, note=note,
                                         file_id=file_id or "", source="chat", chat_id=chat_id)
@@ -1309,7 +1332,7 @@ def fix_draft(conn, chat_id: int, user_id: int, draft_id: int, correction: str, 
             return fix_meal(conn, chat_id, user_id, int(draft["saved_meal_id"]), correction, profile)
         send_message(chat_id, _t("drafts.gone", locale))
         return True
-    if not _enforce_quota(conn, chat_id, user_id, "meal_analysis"):
+    if not _enforce_quota(conn, chat_id, user_id, "draft_fix"):
         return True
     stream = DraftStream(chat_id)
     stream.show(_t("diary_e.recalculating", locale))
@@ -1319,6 +1342,7 @@ def fix_draft(conn, chat_id: int, user_id: int, draft_id: int, correction: str, 
         return True
     new["asks"], new["asks_done"] = [], []
     meal_drafts.update(conn, user_id, draft_id, new, raw)
+    quota_ledger.settle(conn, "success")
     if draft.get("card_message_id"):
         edit_message_reply_markup(chat_id, draft["card_message_id"], {"inline_keyboard": []})
     draft = meal_drafts.get(conn, user_id, draft_id) or draft

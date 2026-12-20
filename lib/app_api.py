@@ -13,7 +13,7 @@ import json
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
-from lib import flags
+from lib import flags, quota_ledger
 
 FLAG = "app_ui"
 
@@ -70,7 +70,7 @@ def err(status: int, code: str, message: str | None = None) -> Result:
 def _int(v) -> int:
     try:
         return int(round(float(v or 0)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -107,7 +107,7 @@ def _settings(ctx: Ctx) -> dict:
     except Exception:
         ctx.conn.rollback()
     return {
-        "goal": _PURPOSE_TO_GOAL.get(purpose, "diary"),
+        "goal": "diary" if ctx.profile.get("_protected") else _PURPOSE_TO_GOAL.get(purpose, "diary"),
         "tone": t if t in TONES else "soft",
         "no_numbers": t == tone.NO_NUMBERS,
         # Meal drafts: True = saved at once, no draft (lib/meal_drafts.py).
@@ -227,11 +227,25 @@ def act_me(ctx: Ctx, body: dict) -> Result:
     from api.dashboard import _fiber_sugar_targets
     fiber, sugar = _fiber_sugar_targets(ctx.profile, int(day_t.get("calories") or 2000))
     streak = get_streak(ctx.conn, ctx.user_id) or {}
+    from lib.age_policy import needs_age
+    age_required = needs_age(ctx.profile, ctx.user_id)
+    if not age_required and not ctx.profile.get("_protected") and (ctx.via == "tma" or
+                             (ctx.via == "bearer" and ctx.profile.get("age") is not None)):
+        billing.trial_on_visit(ctx.conn, ctx.user_id)
     try:
         prem = billing.premium_status(ctx.conn, ctx.user_id)
     except Exception:
         ctx.conn.rollback()
         prem = {}
+    from lib import storekit
+    from lib.age_policy import valid
+    age = ctx.profile.get("age")
+    iap_restore = (ctx.via == "bearer" and flags.is_enabled("billing", ctx.user_id)
+                   and storekit.enabled(ctx.conn))
+    apple_renew = (storekit.renewal_state(ctx.conn, ctx.user_id)
+                   if prem.get("channel") in ("apple", "both") else None)
+    iap_sale = iap_restore and valid(age) and age >= 18 and bool(prem) and not (
+        prem.get("active") or prem.get("paid"))
     until = prem.get("until")
     max_days, lock_days = _history_policy(ctx)
     from lib.identity import has_telegram
@@ -242,6 +256,12 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         ctx.conn.rollback()
         apple = False
     return 200, {
+        "age_required": age_required,
+        "teen_mode": bool(ctx.profile.get("_protected") and not age_required),
+        "estimated_energy": ctx.profile.get("daily_calorie_target") if ctx.profile.get("_protected") else None,
+        "recover_operations": flags.is_enabled("quota_ledger", ctx.user_id),
+        "photo_grace_left": (quota_ledger.grace_left(ctx.conn, ctx.user_id)
+                             if flags.is_enabled("quota_ledger", ctx.user_id) else None),
         "user": {
             "id": ctx.user_id,
             "first_name": ctx.profile.get("first_name") or ctx.user.get("first_name") or "",
@@ -252,7 +272,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         },
         # The app's own onboarding (Apple-only accounts): until sex, age,
         # height, weight and goal are set (lib/apple_login.py).
-        "onboarding": (ctx.profile.get("onboarding_step") or "") != "done",
+        "onboarding": not ctx.profile.get("_protected") and (ctx.profile.get("onboarding_step") or "") != "done",
         "settings": _settings(ctx),
         "today": today,
         "targets": {
@@ -260,16 +280,22 @@ def act_me(ctx: Ctx, body: dict) -> Result:
             "protein": _int(day_t.get("protein")),
             "carbs": _int(day_t.get("carbs")),
             "fat": _int(day_t.get("fat")),
-            "fiber": fiber,
-            "sugar": sugar,
+            "fiber": 0 if ctx.profile.get("_protected") else fiber,
+            "sugar": 0 if ctx.profile.get("_protected") else sugar,
             "water_ml": int(get_water_target(ctx.conn, ctx.user_id) or 2000),
         },
         "training_today": bool(day_t.get("training")),
         "streak": {"days": int(streak.get("current_streak") or 0),
                    "freezes": int(streak.get("freeze_days_remaining") or 0)},
         "premium": {"active": bool(prem.get("active")),
+                    "iap_restore": iap_restore, "iap_sale": iap_sale,
+                    "apple_auto_renew": apple_renew,
+                    "paid": bool(prem.get("paid")), "source": prem.get("source"),
+                    "renewing": int(prem.get("renewing") or 0),
+                    "channel": prem.get("channel") or ("stars" if prem.get("paid") else None),
+                    "subscription_state": (prem.get("subscription") or {}).get("state"),
                     "until": until.date().isoformat() if hasattr(until, "date") else (str(until)[:10] if until else None),
-                    "trial": prem.get("source") == "trial"},
+                    "trial": prem.get("source") == "trial" and not prem.get("paid")},
         "history": {"max_days": max_days, "lock_days": lock_days},
         "features": {f: flags.is_enabled(f, ctx.user_id)
                      for f in ("wellbeing", "memory", "routine", "billing", "insights")},
@@ -305,7 +331,7 @@ def act_day(ctx: Ctx, body: dict) -> Result:
         d.pop("_date", None)
     return 200, {"date": day, "meals": items, "totals": totals,
                  "water_ml": int(get_water_for_date(ctx.conn, ctx.user_id, day) or 0),
-                 "summary": _day_summary(ctx, day)}
+                 "summary": None if ctx.profile.get("_protected") else _day_summary(ctx, day)}
 
 
 def _day_summary(ctx: Ctx, day: str) -> str | None:
@@ -417,12 +443,19 @@ def act_water_undo(ctx: Ctx, body: dict) -> Result:
     return 200, {"water_ml": total if total is not None else get_water_today(ctx.conn, ctx.user_id)}
 
 
-def _meal_id(body: dict) -> int | None:
-    try:
-        v = int(body.get("id"))
-        return v if v > 0 else None
-    except (TypeError, ValueError):
-        return None
+def _positive_id(body: dict) -> int | None:
+    value = _record_id(body.get("id"))
+    return value if value > 0 else None
+
+
+def _record_id(value: Any) -> int:
+    """Allow JSON integers and decimal strings, never truncate a record key."""
+    if isinstance(value, str) and value.removeprefix("-").isascii() and value.removeprefix("-").isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            return 0
+    return value if type(value) is int and abs(value) < 2**63 else 0
 
 
 def act_meal_delete(ctx: Ctx, body: dict) -> Result:
@@ -432,7 +465,7 @@ def act_meal_delete(ctx: Ctx, body: dict) -> Result:
         if not meal_drafts.discard(ctx.conn, ctx.user_id, _draft_target(body)):
             return err(404, "not_found")
         return 200, {"ok": True}
-    mid = _meal_id(body)
+    mid = _positive_id(body)
     if mid is None:
         return err(400, "bad_request")
     deleted = delete_meal(ctx.conn, mid, ctx.user_id)
@@ -444,10 +477,12 @@ def act_meal_delete(ctx: Ctx, body: dict) -> Result:
 
 def act_meal_favourite(ctx: Ctx, body: dict) -> Result:
     from lib.database import set_favorite
-    mid = _meal_id(body)
+    mid = _positive_id(body)
     if mid is None:
         return err(400, "bad_request")
-    on = bool(body.get("on"))
+    on = body.get("on")
+    if not isinstance(on, bool):
+        return err(400, "bad_request")
     if not set_favorite(ctx.conn, mid, ctx.user_id, on):
         return err(404, "not_found")
     return 200, {"favourite": on}
@@ -456,12 +491,17 @@ def act_meal_favourite(ctx: Ctx, body: dict) -> Result:
 def act_weight_add(ctx: Ctx, body: dict) -> Result:
     try:
         kg = round(float(body.get("kg")), 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return err(400, "bad_request")
     if not WEIGHT_MIN <= kg <= WEIGHT_MAX:
         return err(400, "bad_request")
     from lib.handlers.body import _apply_new_weight
     p = ctx.profile
+    if p.get("_protected"):
+        from lib.database import insert_weight, update_profile
+        insert_weight(ctx.conn, ctx.user_id, kg, source="app")
+        update_profile(ctx.conn, ctx.user_id, weight_kg=kg)
+        return 200, {"ok": True}
     _apply_new_weight(ctx.conn, ctx.user_id, kg, p.get("goal") or "maintain", "app",
                       p.get("target_weight_kg"), p.get("age"))
     ctx.conn.commit()
@@ -472,26 +512,15 @@ def act_weight_add(ctx: Ctx, body: dict) -> Result:
 def act_settings_set(ctx: Ctx, body: dict) -> Result:
     from lib import diary, tone
     from lib.database import get_profile, update_profile
-    lang = body.get("lang")
-    if lang is not None:
-        if lang not in LANGS:
-            return err(400, "bad_request")
-        update_profile(ctx.conn, ctx.user_id, lang=lang)
-    goal = body.get("goal")
-    if goal is not None:
-        if goal not in GOALS:
-            return err(400, "bad_request")
-        purpose = _GOAL_TO_PURPOSE[goal]
-        diary.set_prefs(ctx.conn, ctx.user_id, purpose=purpose)
-        if purpose in diary.PURPOSE_GOAL:
-            from lib import targets
-            update_profile(ctx.conn, ctx.user_id, goal=diary.PURPOSE_GOAL[purpose])
-            targets.recompute_norm(ctx.conn, ctx.user_id, get_profile(ctx.conn, ctx.user_id))
-    if "quick_log" in body:
-        if not isinstance(body["quick_log"], bool):
-            return err(400, "bad_request")
-        from lib import meal_drafts
-        meal_drafts.set_quick_log(ctx.conn, ctx.user_id, body["quick_log"])
+    # Helpers below commit independently. Reject the whole patch before any write.
+    lang, goal = body.get("lang"), body.get("goal")
+    new_tone, no_numbers = body.get("tone"), body.get("no_numbers")
+    if ((lang is not None and lang not in LANGS)
+            or (goal is not None and goal not in GOALS)
+            or (new_tone is not None and new_tone not in TONES)
+            or ("no_numbers" in body and not isinstance(no_numbers, bool))
+            or ("quick_log" in body and not isinstance(body["quick_log"], bool))):
+        return err(400, "bad_request")
     if "wellbeing_delay" in body:
         from lib import scheduler, wellbeing
         minutes = body["wellbeing_delay"]
@@ -499,19 +528,31 @@ def act_settings_set(ctx: Ctx, body: dict) -> Result:
             return err(400, "bad_request")
         if not wellbeing.is_active(ctx.user_id):
             return err(403, "unavailable")
-        wellbeing.set_delay(ctx.conn, ctx.user_id, int(minutes))
-        if minutes == 0:
-            scheduler.cancel(ctx.conn, wellbeing.JOB_KIND, user_id=ctx.user_id)
-    new_tone = body.get("tone")
-    no_numbers = body.get("no_numbers")
-    if new_tone is not None and new_tone not in TONES:
-        return err(400, "bad_request")
-    if new_tone is not None or no_numbers is not None:
+    change_tone = new_tone is not None or no_numbers is not None
+    if change_tone:
         current = _settings(ctx)
-        hide = current["no_numbers"] if no_numbers is None else bool(no_numbers)
+        hide = current["no_numbers"] if no_numbers is None else no_numbers
         chosen = new_tone or current["tone"]
         if chosen == tone.DIRECT and not tone.direct_offerable({**ctx.profile, "user_id": ctx.user_id}):
             return err(400, "bad_request", "direct")
+
+    if lang is not None:
+        update_profile(ctx.conn, ctx.user_id, lang=lang)
+    if goal is not None:
+        purpose = _GOAL_TO_PURPOSE[goal]
+        diary.set_prefs(ctx.conn, ctx.user_id, purpose=purpose)
+        if purpose in diary.PURPOSE_GOAL:
+            from lib import targets
+            update_profile(ctx.conn, ctx.user_id, goal=diary.PURPOSE_GOAL[purpose])
+            targets.recompute_norm(ctx.conn, ctx.user_id, get_profile(ctx.conn, ctx.user_id))
+    if "quick_log" in body:
+        from lib import meal_drafts
+        meal_drafts.set_quick_log(ctx.conn, ctx.user_id, body["quick_log"])
+    if "wellbeing_delay" in body:
+        wellbeing.set_delay(ctx.conn, ctx.user_id, int(minutes))
+        if minutes == 0:
+            scheduler.cancel(ctx.conn, wellbeing.JOB_KIND, user_id=ctx.user_id)
+    if change_tone:
         tone.set_tone(ctx.conn, ctx.user_id, tone.NO_NUMBERS if hide else chosen)
     ctx.conn.commit()
     ctx.profile = get_profile(ctx.conn, ctx.user_id) or ctx.profile
@@ -522,7 +563,7 @@ def act_memory_delete(ctx: Ctx, body: dict) -> Result:
     if not flags.is_enabled("memory", ctx.user_id):
         return err(403, "unavailable")
     from lib import memory
-    fid = _meal_id(body)
+    fid = _positive_id(body)
     if fid is None:
         return err(400, "bad_request")
     if not memory.delete_fact(ctx.conn, ctx.user_id, fid):
@@ -631,6 +672,10 @@ def _spend(ctx: Ctx, action: str) -> Result | None:
     text = quotas.rejection_text(q, action, ctx.lang) or ""
     from lib.telegram_helpers import html_to_plain
     text = html_to_plain(text)
+    if q.reason == "duplicate":
+        return err(409, "duplicate", text)
+    if q.reason == "rate":
+        return err(429, "rate", text)
     if q.reason == "premium_only":
         return err(403, "premium_required", text)
     if q.reason == "over":
@@ -641,7 +686,7 @@ def _spend(ctx: Ctx, action: str) -> Result | None:
 def _failed(ctx: Ctx, key: str) -> Result:
     """A model step did not work out: 422 for "not food / not understood",
     502 for a failed call. ``message`` is the bot's own wording."""
-    code = {"diary_e.not_food": "not_food", "diary_e.fix_not_understood": "not_understood",
+    code = {"quota.blur": "blur", "diary_e.not_food": "not_food", "diary_e.fix_not_understood": "not_understood",
             "voice.empty": "not_understood"}.get(key, "failed")
     return err(422 if code != "failed" else 502, code, _say(ctx, key))
 
@@ -740,7 +785,7 @@ def _meal_full(ctx: Ctx, meal: dict) -> dict:
 
 def _own_meal(ctx: Ctx, body: dict) -> tuple[dict | None, Result | None]:
     from lib import diary
-    mid = _meal_id(body)
+    mid = _positive_id(body)
     if mid is None:
         return None, err(400, "bad_request")
     meal = diary.get_meal(ctx.conn, mid, ctx.user_id)
@@ -756,10 +801,7 @@ def _own_meal(ctx: Ctx, body: dict) -> tuple[dict | None, Result | None]:
 
 def _draft_target(body: dict) -> int | None:
     """The draft id for a negative ``id``, else None."""
-    try:
-        v = int(body.get("id"))
-    except (TypeError, ValueError):
-        return None
+    v = _record_id(body.get("id"))
     return -v if v < 0 else None
 
 
@@ -884,6 +926,8 @@ def act_meal_add(ctx: Ctx, body: dict) -> Result:
     that meal_confirm saves."""
     from lib import diary, meal_drafts
     from lib.handlers import diary as dh
+    if "text" in body and not isinstance(body["text"], str):
+        return err(400, "bad_request")
     text = str(body.get("text") or "").strip()
     note = str(body.get("note") or "").strip()[:300]
     mtype = body.get("type")
@@ -997,7 +1041,7 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
             return refused
         if draft["status"] != "open":
             return err(409, "conflict")
-        refused = _spend(ctx, "meal_analysis")
+        refused = _spend(ctx, "draft_fix")
         if refused:
             return refused
         new, raw, key = dh.corrected_analysis(ctx.conn, ctx.user_id, ctx.profile, draft["analysis"], text)
@@ -1250,7 +1294,7 @@ def act_ask(ctx: Ctx, body: dict) -> Result:
     if refused:
         return refused
     result = ask_handlers.compute_answer(ctx.conn, ctx.user_id, question, ctx.profile)
-    if result is None:
+    if result is None or not (result.text or "").strip():
         return _failed(ctx, "ask.error")
     return 200, {"reply": result.text, "notes": [_say(ctx, k, **kw) for k, kw in result.notes],
                  "alarm": False}
@@ -1350,7 +1394,7 @@ def act_suggest_meal(ctx: Ctx, body: dict) -> Result:
     # The routine slot, interview facts, training day and health context are
     # added inside suggest_text, the same for the chat and the app.
     text = suggest_text(ctx.conn, ctx.user_id, ctx.profile, pantry=pantry)
-    if text is None:
+    if not (text or "").strip():
         return _failed(ctx, "suggest.failed")
     return 200, {"text": text}
 
@@ -1474,7 +1518,9 @@ def act_push_unregister(ctx: Ctx, body: dict) -> Result:
 
 def act_notify_opened(ctx: Ctx, body: dict) -> Result:
     from lib import notify
-    notify.opened(ctx.conn, ctx.user_id, body.get("id"))
+    log_id = _positive_id(body)
+    if log_id is not None:
+        notify.opened(ctx.conn, ctx.user_id, log_id)
     return 200, {"ok": True}
 
 
@@ -1490,7 +1536,7 @@ def _training_json(ctx: Ctx) -> dict:
         "days": sorted(days),
         "today": {"date": today, "scheduled": scheduled, "mark": mark,
                   "trained": mark if mark is not None else scheduled},
-        "bonus_kcal": targets.bonus(ctx.profile)["kcal"],
+        "bonus_kcal": 0 if ctx.profile.get("_protected") else targets.bonus(ctx.profile)["kcal"],
     }
 
 
@@ -1537,14 +1583,17 @@ def act_account_delete(ctx: Ctx, body: dict) -> Result:
     from lib import privacy
     if body.get("confirm") != "DELETE":
         return err(400, "bad_request")
-    text = _say(ctx, "privacy.delete_done")
-    privacy.delete_user_data(ctx.conn, ctx.user_id)
+    done = _say(ctx, "privacy.delete_done")
+    warning = _say(ctx, "privacy.delete_pending")
+    counts = privacy.delete_user_data(ctx.conn, ctx.user_id)
+    pending = bool(counts.get("cancel_pending"))
+    text = warning if pending else done
     try:
         from lib.telegram_helpers import send_message
         send_message(ctx.user_id, text, reply_markup={"remove_keyboard": True})
     except Exception:
         pass
-    return 200, {"ok": True}
+    return 200, {"ok": True, "cancel_pending": pending, "message": text}
 
 
 # ------------------------------------- parity: health, consent, wellbeing --
@@ -1705,13 +1754,16 @@ def _body_json(ctx: Ctx) -> dict:
         "age": int(p["age"]) if p.get("age") else None,
         "height_cm": int(p["height_cm"]) if p.get("height_cm") else None,
         "weight_kg": num(p.get("weight_kg")),
+        "teen_mode": bool(p.get("_protected")),
+        "activity_level": p.get("activity_level") if p.get("_protected") else None,
+        "estimated_energy": p.get("daily_calorie_target") if p.get("_protected") else None,
         "target_weight_kg": num(p.get("target_weight_kg")),
         "weekly_delta_kg": num(p.get("weekly_delta_kg")),
         "water_ml": water_ml,
         "water_overridden": bool(water.get("target_overridden")),
         "targets": {"kcal": _int(day_t.get("calories")), "protein": _int(day_t.get("protein")),
                     "carbs": _int(day_t.get("carbs")), "fat": _int(day_t.get("fat")),
-                    "fiber": fiber, "water_ml": water_ml},
+                    "fiber": 0 if p.get("_protected") else fiber, "water_ml": water_ml},
         "projection": ({"weeks": proj.weeks_to_goal, "date": proj.projected_date.isoformat()}
                        if proj.reason == "ok" and proj.projected_date else None),
     }
@@ -1733,10 +1785,21 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
     from lib.database import get_profile, set_water_target, update_profile
     from lib.datehelpers import is_valid_tz
     keys = ("timezone", "sex", "age", "height_cm", "target_weight_kg", "weekly_delta_kg", "water_ml", "goal")
-    if not any(k in body for k in keys):
-        return err(400, "bad_request")
     fields: dict[str, Any] = {}
     p = ctx.profile or {}
+    if "activity_level" in body:
+        from lib.teen_energy import ACTIVITIES
+        from lib.age_policy import pilot, teen
+        if (not pilot(ctx.user_id) or not teen(body.get("age", p.get("age")))
+                or body["activity_level"] not in ACTIVITIES):
+            return err(400, "bad_request")
+        fields["activity_level"] = body["activity_level"]
+        if "weight_kg" in body:
+            if not _num_in(body["weight_kg"], WEIGHT_MIN, WEIGHT_MAX):
+                return err(400, "bad_request")
+            fields["weight_kg"] = round(body["weight_kg"], 1)
+    if not fields and not any(k in body for k in keys):
+        return err(400, "bad_request")
     goal = p.get("goal") or "maintain"
     current = p.get("weight_kg")
     onboarding = (p.get("onboarding_step") or "") != "done"
@@ -1765,8 +1828,9 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
             return err(400, "bad_request")
         fields["sex"] = "male" if body["sex"] == "m" else "female"
     if "age" in body:
-        if not _num_in(body["age"], 12, 100):
-            return err(400, "bad_request")
+        from lib.age_policy import valid
+        if not valid(body["age"]):
+            return err(400, "bad_request", _say(ctx, "age.prompt"))
         fields["age"] = int(body["age"])
     if "height_cm" in body:
         if not _num_in(body["height_cm"], 100, 250):
@@ -1835,6 +1899,9 @@ def _finish_onboarding(ctx: Ctx) -> None:
     from lib.config import calorie_target_from_profile
     from lib.database import get_profile, update_profile
     p = get_profile(ctx.conn, ctx.user_id) or {}
+    if p.get("_protected"):
+        ctx.profile = p
+        return
     if (p.get("onboarding_step") != "done" and not p.get("goal")
             and p.get("weight_kg") and p.get("target_weight_kg")):
         # The weigh-in came after the target: the goal follows now.
@@ -1907,7 +1974,14 @@ def act_auth_telegram_link(ctx: Ctx, body: dict) -> Result:
     return 200, {"token": token, "expires_at": expires.isoformat(), "joined": "moved"}
 
 
+def act_iap(ctx: Ctx, body: dict) -> Result:
+    from lib.storekit import action
+    return action(ctx, body)
+
+
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
+    "iap_prepare": act_iap,
+    "iap_verify": act_iap,
     "me": act_me,
     "day": act_day,
     "month": act_month,
@@ -1981,12 +2055,56 @@ def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
     gate = "app_login" if via == "bearer" else FLAG
     if is_app_only(user["id"]):
         gate = "apple_login"        # an Apple-only account (lib/apple_login.py)
-    if not flags.is_enabled(gate, int(user["id"])):
+    if action not in ("account_export", "account_delete") and not flags.is_enabled(gate, int(user["id"])):
         return err(403, "unavailable")
     from lib.database import get_profile
     try:
         ctx = Ctx(conn, user, get_profile(conn, int(user["id"])), via)
-        return fn(ctx, body)
+        from lib.age_policy import needs_age, pilot, protected_profile
+        if not ctx.profile and pilot(ctx.user_id):
+            ctx.profile = protected_profile({"user_id": ctx.user_id})
+        if needs_age(ctx.profile, ctx.user_id):
+            if action == "profile_set" and "age" in body:
+                from lib.database import ensure_profile_row
+                from lib.age_policy import valid
+                if not valid(body["age"]):
+                    return err(400, "bad_request", _say(ctx, "age.prompt"))
+                ensure_profile_row(conn, ctx.user_id)
+            elif action not in ("me", "auth_logout", "account_export", "account_delete"):
+                return err(403, "age_required", _say(ctx, "age.prompt"))
+        from lib.age_policy import denied
+        if denied(ctx.profile, ctx.user_id, action, body):
+            return err(403, "unavailable", _say(ctx, "age.restricted"))
+        if action in quota_ledger.APP_ACTIONS and flags.is_enabled("quota_ledger", ctx.user_id):
+            try:
+                token = quota_ledger.begin(action, body.get("operation_id"))
+            except ValueError:
+                return err(400, "bad_request")
+            success = False
+            try:
+                result = fn(ctx, body)
+                success = result[0] < 400
+                if result[1].get("error") in ("not_food", "blur"):
+                    left = quota_ledger.settle(conn, result[1]["error"])
+                    if left is not None:
+                        result[1]["photo_grace_left"] = left
+                        result[1]["message"] += " " + _say(ctx, "quota.grace_left" if left else "quota.grace_end")
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                quota_ledger.finish(conn, token, success)
+        else:
+            result = fn(ctx, body)
+        if result[0] < 400 and action not in ("account_delete", "auth_telegram_link") and flags.is_enabled("privacy_cmds", ctx.user_id):
+            from lib.privacy import touch_activity
+            try:
+                touch_activity(conn, ctx.user_id)
+            except Exception:
+                from lib.log import error
+                conn.rollback()
+                error("privacy_touch_activity_failed")
+        return result
     except Exception as exc:
         from lib.log import error
         error("app_api_failed", exc=exc, action=action)

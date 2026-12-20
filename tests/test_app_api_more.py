@@ -90,7 +90,7 @@ def test_barcode_ean_is_checked_before_quota_and_db(on, ean):
         assert (code, out["error"]) == (400, "bad_request")
 
 
-@pytest.mark.parametrize("grams", [None, 0, 0.5, 2001, -5, "100", True, float("nan")])
+@pytest.mark.parametrize("grams", [None, 0, 0.5, 2001, -5, 10**400, "100", True, float("nan")])
 def test_barcode_grams_are_checked_before_quota_and_db(on, grams):
     code, out = _call("barcode_log", ean="4820000000001", grams=grams)
     assert (code, out["error"]) == (400, "bad_request")
@@ -137,7 +137,7 @@ def test_report_create_checks_input_before_db(on, body, status):
     assert _call("report_create", **body) == (200, {"status": status})
 
 
-@pytest.mark.parametrize("rid", [None, 0, -1, "x", True])
+@pytest.mark.parametrize("rid", [None, 0, -1, "x", True, 1.8, 2**63, float("inf")])
 def test_report_revoke_needs_an_id_before_db(on, rid):
     assert _call("report_revoke", id=rid)[0] == 400
 

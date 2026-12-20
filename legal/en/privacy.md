@@ -27,16 +27,16 @@ To keep your diary, count calories, answer questions about your history, warn yo
 We don't sell data or show ads.
 
 <b>How long we keep it</b>
-• Diary, profile and health data — while you use the bot. After {inactive_months} months of inactivity we warn you, then delete; never while Premium is active.
+• After {inactive_months} months of inactivity we send a warning. If you stay inactive for {inactive_grace_days} more days after delivery, we delete your diary, profile and health data. We keep them while Premium is active.
 • /ask conversation — 1 hour.
 • Manually saved conversations — until deleted.
 • Current in-app meal plan — until replaced or account deletion.
 • Full AI response for each meal — {ai_raw_days} days.
-• Payment records — {payments_years} years, as accounting requires; without your diary.
+• We keep payment records separately for refunds, disputes and accounting. Some records, including trial history, can remain after account deletion.
 
 <b>Your rights</b>
 /export — get all your data as a file.
-/delete — delete all your data for good.
+/delete — delete your account and diary.
 /privacy → "Withdraw consent" — delete health data, keep the diary.
 Fix your profile — /profile.
 

@@ -41,7 +41,7 @@ def test_flag_off_means_unavailable(monkeypatch):
     assert (code, body["error"]) == (403, "unavailable")
 
 
-@pytest.mark.parametrize("ml", [0, 49, 2001, "x", None])
+@pytest.mark.parametrize("ml", [0, 49, 2001, "x", None, "inf"])
 def test_water_amount_is_checked_before_db(on, ml):
     code, body = app_api.handle(_NoConn(), {"id": 5}, {"action": "water_add", "ml": ml})
     assert (code, body["error"]) == (400, "bad_request")
@@ -61,7 +61,7 @@ def test_settings_reject_unknown_values(on, patch, monkeypatch):
     assert code == 400
 
 
-@pytest.mark.parametrize("mid", [None, 0, "x"])
+@pytest.mark.parametrize("mid", [None, 0, "x", True, 1.8, -1.2, 2**63, "1_2"])
 def test_meal_id_is_checked(on, mid):
     for action in ("meal_delete", "meal_favourite"):
         code, _ = app_api.handle(_NoConn(), {"id": 5}, {"action": action, "id": mid})
@@ -481,3 +481,18 @@ def test_staging_dashboard_launch(monkeypatch, env, ref, mode, query, expected):
         assert html.index("history.replaceState") < html.index("/app/_expo/")
         assert 'id="root"' in html and "/app/_expo/static/js/web/entry-" in html
         req.end_headers.assert_called_once()
+
+
+@pytest.mark.parametrize("patch", [{"tone": "unknown"}, {"no_numbers": "false"},
+                                   {"quick_log": 1}, {"wellbeing_delay": True}])
+def test_invalid_patch_never_writes_language(on, patch, monkeypatch):
+    writes = []
+    monkeypatch.setattr("lib.database.update_profile", lambda *a, **kw: writes.append(kw))
+    assert _call("settings_set", lang="en", **patch)[0] == 400
+    assert not writes
+
+
+def test_ids_and_boolean_inputs(on):
+    assert app_api._positive_id({"id": "27"}) == 27
+    assert app_api._draft_target({"id": "-8"}) == 8
+    assert _call("meal_favourite", id=1, on="false")[0] == 400

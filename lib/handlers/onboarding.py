@@ -417,9 +417,12 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         if age is None:
             send_message(chat_id, _t("onboarding.invalid_number", profile))
             return
-        if not (10 <= age <= 100):
+        from lib.age_policy import valid
+        if not valid(age):
             send_message(chat_id, _t("onboarding.age_range", profile))
             return
+        if age < 18:
+            send_message(chat_id, _t("age.guidance", profile))
         # 2026-05: sex moved to Q1, so age (Q2) advances to weight (Q3).
         update_profile(conn, user_id, age=age, onboarding_step="awaiting_weight")
         send_message(chat_id, _t("onboarding.ask_weight", profile))

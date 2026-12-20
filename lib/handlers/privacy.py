@@ -1,4 +1,4 @@
-"""Privacy commands and buttons (stream G), behind the ``privacy_cmds`` flag.
+"""Privacy commands. Export and user deletion are independent of the pilot.
 
 Commands: ``/privacy``, ``/terms``, ``/delete`` (alias ``/delete_my_data``),
 ``/export``. Callback prefix: ``prv:``.
@@ -64,6 +64,11 @@ def _command(text: str) -> str:
 
 def on_message(conn, chat_id: int, user_id: int, text: str, profile: dict | None) -> bool:
     """Privacy part of every inbound message. True = handled, stop routing."""
+    cmd = _command(text)
+    if user_id and cmd in (*DELETE_COMMANDS, "/export"):
+        if chat_id == user_id:
+            handle_privacy_command(conn, chat_id, user_id, cmd, profile)
+        return True
     if not user_id or not privacy.is_enabled(user_id):
         return False
     try:
@@ -72,7 +77,6 @@ def on_message(conn, chat_id: int, user_id: int, text: str, profile: dict | None
         conn.rollback()
         error("privacy_touch_activity_failed", exc=exc)
 
-    cmd = _command(text)
     if cmd in COMMANDS:
         handle_privacy_command(conn, chat_id, user_id, cmd, profile)
         return True
@@ -104,7 +108,11 @@ def handle_privacy_command(conn, chat_id: int, user_id: int, cmd: str, profile) 
     if cmd == "/privacy":
         send_privacy(conn, chat_id, user_id, profile)
     elif cmd == "/terms":
-        send_message(chat_id, _t("terms.short", profile, **privacy.legal_values()))
+        from lib import billing
+        template = _t("terms.short", profile)
+        if not billing.plan_offered(billing.PLAN_YEAR):
+            template = "\n".join(line for line in template.splitlines() if "{price_year}" not in line)
+        send_message(chat_id, template.format(**privacy.legal_values()))
     elif cmd in DELETE_COMMANDS:
         ts = int(time.time())
         send_message(chat_id, _t("privacy.delete_confirm", profile), reply_markup={
@@ -208,7 +216,8 @@ def handle_privacy_callback(conn, cb: dict) -> None:
     chat_id = message.get("chat", {}).get("id")
     message_id = message.get("message_id")
     profile = get_profile(conn, user_id)
-    if not chat_id or not privacy.is_enabled(user_id):
+    deletion = data.startswith(PREFIX + "del:")
+    if not chat_id or (deletion and chat_id != user_id) or (not deletion and not privacy.is_enabled(user_id)):
         answer_callback_query(cb_id)
         return
 
@@ -230,14 +239,15 @@ def handle_privacy_callback(conn, cb: dict) -> None:
             send_message(chat_id, _t("privacy.delete_expired", profile))
             return
         try:
-            privacy.delete_user_data(conn, user_id)
+            counts = privacy.delete_user_data(conn, user_id)
         except Exception as exc:
             error("privacy_delete_failed", exc=exc)
             send_message(chat_id, _t("privacy.delete_failed", profile))
             return
         # The profile is gone; answer in the language they used, drop the
         # reply keyboard so the menu does not suggest a diary that is gone.
-        send_message(chat_id, _t("privacy.delete_done", profile),
+        key = "privacy.delete_pending" if counts.get("cancel_pending") else "privacy.delete_done"
+        send_message(chat_id, _t(key, profile),
                      reply_markup={"remove_keyboard": True})
         return
 

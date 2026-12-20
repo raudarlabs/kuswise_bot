@@ -23,6 +23,9 @@ import os
 # One flag per user-visible 2.0 feature area. Add yours here in the same
 # commit that first calls ``is_enabled`` with it.
 KNOWN_FLAGS: frozenset[str] = frozenset({
+    "quota_ledger",   # operation-based AI limits
+    "teen_mode",      # QA only, restricted energy estimates
+    "age_check",      # request missing age before the first diary action
     "diary_v2",       # stream E: new onboarding + one-step logging
     "wellbeing",      # stream F: wellbeing logs, delayed question, tone
     "memory",         # stream H: history questions, memory card

@@ -73,6 +73,12 @@ def main():
     check("water_add 5000 -> 400", call(base, auth, {"action": "water_add", "ml": 5000}), 400)
     check("water_undo", call(base, auth, {"action": "water_undo"}), pred=lambda b: b["water_ml"] == 0)
     mid = day["meals"][0]["id"] if day.get("meals") else 0
+    check("fractional meal id rejected", call(base, auth, {"action": "meal_delete", "id": mid + 0.8}), 400)
+    check("meal preserved", call(base, auth, {"action": "meal_get", "id": mid}))
+    check("invalid settings rejected", call(base, auth, {"action": "settings_set", "lang": "en",
+                                                        "tone": "bad"}), 400)
+    check("language preserved", call(base, auth, {"action": "me"}),
+          pred=lambda b: b["user"]["lang"] == me["user"]["lang"])
     check("meal_favourite on", call(base, auth, {"action": "meal_favourite", "id": mid, "on": True}),
           pred=lambda b: b["favourite"] is True)
     check("day shows favourite", call(base, auth, {"action": "day", "date": today}),
@@ -177,6 +183,30 @@ def main():
           pred=lambda b: b["reply"] and b["alarm"] is False)
     check("chat_history", call(base, auth, {"action": "chat_history"}),
           pred=lambda b: [x["role"] for x in b["messages"]][-2:] == ["user", "assistant"])
+    check("archive chat", call(base, auth, {"action": "chat_archive", "operation": "save"}),
+          pred=lambda b: b["messages"] == [])
+    saved = check("saved chats", call(base, auth, {"action": "saved_chats"}),
+                  pred=lambda b: len(b["chats"]) == 1)
+    chat_id = saved["chats"][0]["id"]
+    for op in ("open", "restore"):
+        check("archive " + op, call(base, auth, {"action": "chat_archive", "operation": op, "id": chat_id}),
+              pred=lambda b: len(b["messages"]) >= 2)
+    check("delete saved chat", call(base, auth, {"action": "chat_archive", "operation": "delete", "id": chat_id}))
+    check("deleted archive", call(base, auth, {"action": "chat_archive", "operation": "open", "id": chat_id}), 404)
+    for _ in range(2):
+        check("cook opener", call(base, auth, {"action": "cook_start"}),
+              pred=lambda b: b["message"]["role"] == "assistant")
+    check("one cook question", call(base, auth, {"action": "chat_history"}),
+          pred=lambda b: len(b["messages"]) == 3)
+
+    from unittest.mock import patch
+    check("empty planner", call(base, auth, {"action": "plan_get"}), pred=lambda b: b["plan"] is None)
+    check("invalid plan length", call(base, auth, {"action": "plan_generate", "days": 2}), 400)
+    model = {"days": [[["rice", "boil", 250]] * 4], "shopping": ["rice", "rice"]}
+    with patch("lib.app_plans.chat_completion", return_value=json.dumps(model)):
+        plan = check("generate plan", call(base, auth, {"action": "plan_generate", "days": 1}),
+                     pred=lambda b: len(b["plan"]["days"][0]["meals"]) == 4 and b["plan"]["shopping"] == ["rice"])
+    check("plan persisted", call(base, auth, {"action": "plan_get"}), pred=lambda b: b["plan"] == plan["plan"])
     check("chat_clear", call(base, auth, {"action": "chat_clear"}))
     check("chat_history empty", call(base, auth, {"action": "chat_history"}),
           pred=lambda b: b["messages"] == [])
@@ -238,6 +268,11 @@ def main():
           pred=lambda b: b["allergens"] == [] and b["consent"] == "declined")
     check("profile_get", call(base, auth, {"action": "profile_get"}),
           pred=lambda b: b["targets"]["kcal"] > 0 and b["timezone"])
+    for age in (12, 13.5, True, "17", None):
+        check("invalid age", call(base, auth, {"action": "profile_set", "age": age}), 400)
+    for age in (13, 17, 18):
+        check("valid age", call(base, auth, {"action": "profile_set", "age": age}),
+              pred=lambda b: b["age"] == age)
     check("profile_set body", call(base, auth, {"action": "profile_set", "age": 34, "height_cm": 178,
                                                 "sex": "m", "water_ml": 2600, "timezone": "Europe/Warsaw"}),
           pred=lambda b: b["age"] == 34 and b["height_cm"] == 178 and b["sex"] == "m"
@@ -263,6 +298,8 @@ def main():
     for err in e.ERRORS[:10]:
         print("  ", err["event"], (err.get("error") or "")[:200])
     print("FAILED:", FAIL or "none")
+    if FAIL or e.ERRORS:
+        raise SystemExit(1)
 
 
 def _login_button(n: int) -> str:

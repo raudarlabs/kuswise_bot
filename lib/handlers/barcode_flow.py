@@ -433,6 +433,8 @@ def handle_barcode_manual_input(
             photo_file_id=None, text_description=None,
             raw_response=json.dumps(product, ensure_ascii=False),
         )
+        from lib import quota_ledger
+        quota_ledger.settle(conn, "success")
     except Exception as e:
         error("barcode_save_pending_failed", exc=e, user_id=user_id)
         send_message(chat_id, _t("barcode.lookup_failed", profile))
@@ -581,6 +583,8 @@ def handle_barcode_photo(
             photo_file_id=None, text_description=None,
             raw_response=json.dumps(product, ensure_ascii=False),
         )
+        from lib import quota_ledger
+        quota_ledger.settle(conn, "success")
     except Exception as e:
         error("barcode_save_pending_failed", exc=e, user_id=user_id)
         send_message(chat_id, _t("barcode.lookup_failed", profile))

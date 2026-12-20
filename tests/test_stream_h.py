@@ -370,14 +370,14 @@ def test_add_fact_statuses():
     assert memory.add_fact(conn, UID, "diabetes type 2")[0] == "health"
     assert memory.add_fact(conn, UID, "I don't eat fish") == ("added", 1)
     assert not any("INSERT" in s and "diabetes" in str(p) for s, p in conn.executed)
-    full = _Conn(lambda s, p: {"one": (memory.MAX_FACTS,)} if "COUNT(*)" in s else {"one": None})
+    full = _Conn(lambda s, p: {"all": [(i, str(i)) for i in range(memory.MAX_FACTS)]})
     assert memory.add_fact(full, UID, "cooks at home")[0] == "full"
-    dup = _Conn(lambda s, p: {"one": (9,)})
+    dup = _Conn(lambda s, p: {"all": [(9, "Cooks at home")]})
     assert memory.add_fact(dup, UID, "cooks at home") == ("duplicate", 9)
 
 
 def test_fact_writes_are_scoped_to_owner():
-    conn = _Conn(lambda s, p: {"one": (0,)}, )
+    conn = _Conn(lambda s, p: {"one": ("likes salad",)}, )
     memory.confirm_fact(conn, UID, 5)
     memory.delete_fact(conn, UID, 5)
     for sql, params in conn.executed:
@@ -651,3 +651,16 @@ def test_wiring_is_minimal_and_marked():
 @pytest.mark.parametrize("text", ["скільки калорій у кров'янці?", "blood orange juice", "is blood sausage ok?"])  # noqa: i18n
 def test_food_words_are_not_alarms(text):
     assert not memory.alarm_symptoms(text)
+
+
+def test_casefolded_proposal_is_not_confirmed_twice():
+    conn = _Conn(lambda s, p: {"one": ("Likes salad",), "all": [(1, "likes SALAD")]})
+    assert memory.confirm_fact(conn, UID, 7) == "gone"
+    assert not any(sql.startswith("UPDATE") for sql, _ in conn.executed)
+
+
+def test_expired_proposal_cannot_be_confirmed():
+    conn = _Conn(lambda s, p: {"one": None})
+    assert memory.confirm_fact(conn, UID, 5) == "gone"
+    assert any("created_at >" in sql and memory.PROPOSAL_TTL_HOURS in params
+               for sql, params in conn.executed)

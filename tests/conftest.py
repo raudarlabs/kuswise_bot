@@ -15,8 +15,12 @@ if _ROOT not in sys.path:
 # Don't let an inherited DATABASE_URL accidentally point tests at a real DB.
 # Tests should never need it; failing imports loudly is better than silent
 # leaks against staging.
-os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["DATABASE_URL"] = "postgresql://test:test@localhost:5432/test"
+for _key in list(os.environ):
+    if _key.startswith(("ADMIN_", "SENTRY_", "TELEGRAM_", "OPENAI_")):
+        del os.environ[_key]
 os.environ.setdefault("OPENAI_API_KEY", "sk-test")
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-token")
-os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
-os.environ.setdefault("CRON_SECRET", "test-cron-secret")
+os.environ["WEBHOOK_SECRET"] = "test-secret"
+os.environ["CRON_SECRET"] = "test-cron-secret"

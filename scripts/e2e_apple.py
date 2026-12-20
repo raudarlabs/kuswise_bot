@@ -121,8 +121,14 @@ def main():
     # ---- an Apple ID on a Telegram account
     from tests import apple_fake as af
     nonce = secrets.token_hex(32)
+    from lib import apple_login, billing
+    unused = apple_login.create_app_only(conn, {"sub": "sub.tg"}, "", "en", None)
+    billing.grant_gift(conn, unused, 3, note="unused-diary")
     check("link Apple to Telegram", call(base, tma, {"action": "auth_apple_link", "nonce": nonce,
                                                      "identity_token": af.token("sub.tg", nonce)}))
+    assert not billing.premium_status(conn, unused)["active"]
+    assert conn.execute("SELECT 1 FROM billing_grants WHERE user_id=%s AND note='unused-diary'",
+                        (e.UID,)).fetchone()
     check("me: telegram + apple", call(base, tma, {"action": "me"}),
           pred=lambda b: b["user"]["telegram"] is True and b["user"]["apple"] is True and b["onboarding"] is False)
     n_before = len(e.SENT)
@@ -160,7 +166,20 @@ def main():
     # ---- an Apple-only account with meals joins a Telegram account with meals
     check("unlink Apple from the first Telegram account", call(base, tma, {"action": "auth_apple_unlink"}))
     three = check("another Apple-only account", apple(base, "sub.three"), pred=lambda b: b["created"])
+    def grant_both(token, telegram):
+        account = call(base, token, {"action": "me"})[1]["user"]["id"]
+        for owner in (account, telegram):
+            billing.grant_gift(conn, owner, 2, note="qa-link")
+        return account
+
+    def verify_rights(old, telegram):
+        assert conn.execute("SELECT count(*) FROM billing_grants WHERE user_id=%s AND note='qa-link'",
+                            (telegram,)).fetchone()[0] == 2
+        assert not billing.premium_status(conn, old)["active"]
+        assert billing.premium_status(conn, telegram)["active"]
+
     t3 = bearer(three.get("token", ""))
+    old3 = grant_both(t3, e.UID)
     call(base, t3, {"action": "meal_add", "text": "борщ з хлібом"})  # noqa: i18n
     code, ver = link_code(e.UID)
     check("both have meals -> 409 with counts",
@@ -169,11 +188,13 @@ def main():
     k = check("same code, keep telegram", call(base, t3, {"action": "auth_telegram_link", "code": code,
                                                           "verifier": ver, "keep": "telegram"}),
               pred=lambda b: b["joined"] == "moved")
+    verify_rights(old3, e.UID)
     check("telegram diary kept", call(base, bearer(k.get("token", "")), {"action": "me"}),
           pred=lambda b: b["user"]["id"] == e.UID and b["user"]["apple"] is True)
 
     five = check("one more Apple-only account", apple(base, "sub.five"), pred=lambda b: b["created"])
     t5 = bearer(five.get("token", ""))
+    old5 = grant_both(t5, NEW_TG)
     call(base, t5, {"action": "meal_add", "text": "омлет з двох яєць"})  # noqa: i18n
     code, ver = link_code(NEW_TG)
     check("Telegram side has another Apple ID -> 409",
@@ -186,6 +207,7 @@ def main():
     code, ver = link_code(NEW_TG)
     k5 = check("keep apple", call(base, t5, {"action": "auth_telegram_link", "code": code, "verifier": ver,
                                              "keep": "apple"}), pred=lambda b: b["joined"] == "moved")
+    verify_rights(old5, NEW_TG)
     day5 = call(base, bearer(k5.get("token", "")), {"action": "progress", "period": "week"})
     check("apple diary kept: one meal now", day5, pred=lambda b: b["days_logged"] == 1)
 
@@ -204,6 +226,8 @@ def main():
     for err in e.ERRORS[:10]:
         print("  ", err)
     print("FAILED:", FAIL or "none")
+    if FAIL or e.ERRORS:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

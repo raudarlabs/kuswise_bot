@@ -230,6 +230,8 @@ def create(conn, user_id: int, analysis: dict, raw: str, *, note: str = "", file
             (user_id, json.dumps(analysis, ensure_ascii=False), raw, note[:500], file_id or None, photo,
              meal_type, source, chat_id, tip_key, bool(late)))
         draft_id = int(cur.fetchone()[0])
+    from lib import quota_ledger
+    quota_ledger.settle(conn, "success", commit=False)
     conn.commit()
     schedule_autosave(conn, user_id, draft_id)
     return draft_id
@@ -355,55 +357,43 @@ def confirm(conn, user_id: int, draft_id: int, profile: dict | None = None) -> d
     from lib import diary
     from lib.database import get_profile
     from lib.handlers import diary as dh
-    draft = get(conn, user_id, draft_id)
-    if draft is None:
-        return None
-    if draft["status"] == "saved":
-        return {"meal_id": draft["saved_meal_id"], "draft": draft, "already": True,
-                "meal_type": draft.get("meal_type"), "prev": True}
-    # Claim it first: an auto-save and a tap at the same moment save once.
-    with conn.cursor() as cur:
-        cur.execute("UPDATE meal_drafts SET status = 'saving' WHERE id = %s AND user_id = %s "
-                    "AND status = 'open'", (draft_id, user_id))
-        claimed = (cur.rowcount or 0) > 0
-    conn.commit()
-    if not claimed:
-        again = get(conn, user_id, draft_id)
-        if again and again["status"] == "saved":
-            return {"meal_id": again["saved_meal_id"], "draft": again, "already": True,
-                    "meal_type": again.get("meal_type"), "prev": True}
-        return None
+    # Lock before reading the analysis. A concurrent save waits for the same
+    # result, and a disconnect rolls back the meal and releases the open draft.
     try:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT {', '.join(_COLS)} FROM meal_drafts "
+                        "WHERE id = %s AND user_id = %s FOR UPDATE", (draft_id, user_id))
+            row = cur.fetchone()
+        draft = _row(row) if row else None
+        if not draft or draft["status"] != "open":
+            conn.commit()
+            if draft and draft["status"] == "saved":
+                return {"meal_id": draft["saved_meal_id"], "draft": draft, "already": True,
+                        "meal_type": draft.get("meal_type"), "prev": True}
+            return None
         profile = profile or get_profile(conn, user_id) or {}
         analysis = dict(draft["analysis"] or {})
         for k in ("asks", "asks_done", "asks_answers"):
             analysis.pop(k, None)
         raw = draft.get("raw") or json.dumps(analysis, ensure_ascii=False)
+        created = (draft["created_at"] if isinstance(draft["created_at"], datetime)
+                   else diary.parse_iso(draft["created_at"]) or _now())
         saved = dh.save_analysed(conn, user_id, profile, analysis, raw, note=draft.get("note") or "",
-                                 file_id=draft.get("file_id") or "", meal_type=draft.get("meal_type"))
+                                 file_id=draft.get("file_id") or "", meal_type=draft.get("meal_type"),
+                                 draft_time=created)
         meal_id = int(saved["meal_id"])
-        created = draft["created_at"] if isinstance(draft["created_at"], datetime) \
-            else diary.parse_iso(draft["created_at"]) or _now()
-        meal = diary.get_meal(conn, meal_id, user_id) or {"id": meal_id, "date": ""}
-        if diary.local_dt(profile, created).date().isoformat() != str(meal.get("date"))[:10]:
-            diary.move_to_eaten_day(conn, meal, user_id, profile, created)
-        else:
-            diary.set_meal_meta(conn, meal_id, user_id, eaten_at=created.isoformat())
         photo = photo_of(conn, user_id, draft_id)
         if photo:
             from lib import meal_photos
-            meal_photos.save(conn, user_id, meal_id, photo)
+            meal_photos.save(conn, user_id, meal_id, photo, commit=False)
         with conn.cursor() as cur:
             cur.execute("UPDATE meal_drafts SET status = 'saved', saved_meal_id = %s, photo = NULL, "
                         "updated_at = now() WHERE id = %s AND user_id = %s", (meal_id, draft_id, user_id))
         conn.commit()
     except Exception:
         conn.rollback()
-        with conn.cursor() as cur:
-            cur.execute("UPDATE meal_drafts SET status = 'open' WHERE id = %s AND user_id = %s "
-                        "AND status = 'saving'", (draft_id, user_id))
-        conn.commit()
         raise
+    dh._after_save(conn, user_id, profile, analysis, day=diary.local_dt(profile, created).date().isoformat())
     try:
         scheduler.cancel(conn, AUTOSAVE_KIND, user_id, dedupe_key=_job_key(draft_id))
     except Exception:

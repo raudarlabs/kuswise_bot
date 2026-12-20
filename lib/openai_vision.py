@@ -171,6 +171,12 @@ def analyze_photo(
 
     # ``asks``: questions for a meal draft (lib/meal_drafts.py); never for a correction.
     system_prompt = analysis_system_prompt(language=language, asks=asks)
+    system_prompt += (
+        "\nIf the image is too blurry to identify food, include recognition_status='blur' "
+        "in the JSON. If there is no food, use recognition_status='not_food'. "
+        "In either case return empty ingredients and zero for every nutrition field. "
+        "Never invent food to fill the result."
+    )
     if health_addendum:
         system_prompt = f"{system_prompt}\n\n{health_addendum}"
     if personalization_addendum:

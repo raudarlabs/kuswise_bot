@@ -5,20 +5,23 @@ import hmac
 import json
 import os
 import time
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from urllib.parse import urlsplit
 
 HOST = "kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app"
 BOT = "food_djini_bot"
 
 
-def authorized(headers):
+def authorized(headers, action="readiness"):
     stamp = headers.get("X-QA-Time", "")
     key = os.getenv("WEBHOOK_SECRET", "")
     if not key or not stamp.isascii() or not stamp.isdecimal() or len(stamp) != 10:
         return False
     if abs(time.time() - int(stamp)) > 120:
         return False
-    expected = hmac.new(key.encode(), ("qa:readiness:" + stamp).encode(), hashlib.sha256).hexdigest()
+    expected = hmac.new(key.encode(), ("qa:" + action + ":" + stamp).encode(), hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected.encode(), headers.get("X-QA-Proof", "").encode())
 
 
@@ -62,19 +65,26 @@ def check():
                           and not host.startswith("ep-autumn-wind") and "," not in host
                           and not cfg.get("hostaddr") and not cfg.get("service"))
         if result["db_name"] and result["neon"]:
-            try:
-                with psycopg.connect(dsn, connect_timeout=5,
-                                     options="-c default_transaction_read_only=on -c statement_timeout=450") as test:
-                    result["checkout_options"] = test.execute("SHOW transaction_read_only").fetchone()[0] == "on"
-            except psycopg.Error as ex:
-                result["checkout_options"] = False
-                result["pool_option_error"] = any(t in str(ex).lower() for t in ("startup parameter", "unsupported", "options"))
+            from lib import database, stage_qa, config, flags
+            result["harness"] = stage_qa.active()
+            result["outbound_locked"] = not any((config.OPENAI_API_KEY, config.CRON_SECRET,
+                                                config.ADMIN_NOTIFY_CHAT_ID, os.getenv("QSTASH_TOKEN")))
+            result["qa_flags"] = all(flags.mode(f) == "on" for f in
+                                     ("age_check", "teen_mode", "quota_ledger", "app_ui", "billing"))
+            t = time.monotonic()
+            with database.get_checkout_conn() as reader:
+                result["checkout_readonly"] = reader.execute("SHOW transaction_read_only").fetchone()[0] == "on"
+                result["checkout_timeout"] = reader.execute("SHOW statement_timeout").fetchone()[0] == "450ms"
+            result["checkout_probe_ms"] = round((time.monotonic() - t) * 1000)
             with psycopg.connect(dsn, connect_timeout=10) as c:
                 c.execute("SET TRANSACTION READ ONLY")
                 c.execute("SET LOCAL statement_timeout='5s'")
                 result["db_verified"] = c.execute("SELECT current_database()='kuswise_staging', "
                                         "current_setting('transaction_read_only')='on'").fetchone() == (True, True)
                 result["has_schema"] = c.execute("SELECT to_regclass('schema_meta') IS NOT NULL").fetchone()[0]
+                result["schema_current"] = bool(c.execute("SELECT 1 FROM schema_meta WHERE key='schema_version' "
+                                                          "AND value=%s", (database.SCHEMA_VERSION,)).fetchone())
+                result["qa_access"] = c.execute("SELECT to_regclass('qa_access') IS NOT NULL").fetchone()[0]
                 result["profile_schema"] = c.execute("SELECT EXISTS(SELECT 1 FROM information_schema.columns "
                                              "WHERE table_name='user_profiles' AND column_name='activity_level')").fetchone()[0]
     except Exception as error:
@@ -88,6 +98,26 @@ def check():
 
 
 class handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        # Fixed, idempotent migration only. No SQL, user or connection selector in input.
+        if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers, "init-staging"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        status = check()
+        if not all(status.get(k) for k in ("preview", "staging", "branch_alias", "bot_verified",
+                   "webhook", "db_verified", "outbound_locked", "harness", "checkout_readonly")):
+            self.send_response(409)
+            self.end_headers()
+            return
+        from lib import database
+        with database.get_conn() as c:
+            if c.execute("SELECT current_database()").fetchone()[0] != "kuswise_staging":
+                raise RuntimeError("Unexpected target")
+            database.init_db(c)
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
         if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers):
             self.send_response(404)

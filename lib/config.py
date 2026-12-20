@@ -9,6 +9,9 @@ except ImportError:
     pass
 
 
+from lib import stage_qa  # noqa: E402
+
+stage_qa.configure()
 LOCAL_TZ = ZoneInfo("Europe/Kyiv")
 
 

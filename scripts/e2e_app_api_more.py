@@ -267,6 +267,7 @@ def main():
           call(base, auth, {"action": "report_create", "kind": "coach", "days": periods[0]}),
           pred=lambda b: b == {"status": "too_many"})
     lid = made.get("link", {}).get("id")
+    check("fractional report id rejected", call(base, auth, {"action": "report_revoke", "id": lid + 0.8}), 400)
     check("report_revoke", call(base, auth, {"action": "report_revoke", "id": lid}),
           pred=lambda b: b == {"ok": True})
     check("report_revoke again -> 404", call(base, auth, {"action": "report_revoke", "id": lid}), 404)
@@ -318,6 +319,8 @@ def main():
     for err in e.ERRORS[:10]:
         print("  ", err["event"], (err.get("error") or "")[:200])
     print("FAILED:", FAIL or "none")
+    if FAIL or e.ERRORS:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

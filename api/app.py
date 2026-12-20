@@ -212,6 +212,7 @@ class handler(BaseHTTPRequestHandler):
 
     def _run(self, conn, scheme: str, value: str, user: dict | None, action: str,
              body: dict) -> tuple[int, dict]:
+        from lib import stage_qa
         if action == "auth_exchange":
             return _exchange(conn, self.headers, body)
         if action == "auth_apple":
@@ -223,11 +224,15 @@ class handler(BaseHTTPRequestHandler):
             user = app_auth.user_for_token(conn, value)
             if user is None:
                 return 401, {"ok": False, "error": "unauthorized"}
+            if not stage_qa.member(conn, user["id"]):
+                return 403, {"ok": False, "error": "unavailable"}
             _touch(conn, user)
             return app_api.handle(conn, user, body, via="bearer")
         if user is None:
             return 401, {"ok": False, "error": "unauthorized"}
         if action == "auth_logout":
             return 400, {"ok": False, "error": "bad_request"}
+        if not stage_qa.member(conn, user["id"]):
+            return 403, {"ok": False, "error": "unavailable"}
         _touch(conn, user)
         return app_api.handle(conn, user, body)

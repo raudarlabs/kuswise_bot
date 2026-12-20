@@ -9,10 +9,8 @@ every text the bot sent for raw i18n keys, unfilled {placeholders} and None.
 NEVER point it at a real database: it creates and deletes users. Use a
 throwaway local Postgres, for example:
 
-    pip install pgserver   # Python 3.9-3.12, separate venv
-    python -c "import pgserver; print(pgserver.get_server('/tmp/pg').get_uri())"
-    createdb e2e ...
-    .venv/bin/python scripts/e2e_smoke.py "postgresql://postgres@/e2e?host=/tmp/pg"
+    python scripts/qa_local.py  # initdb, pg_ctl and other Postgres tools on PATH
+    python scripts/qa_local.py e2e_smoke empty legacy
 
 Env: E2E_FEATURES="" runs with every flag off (today's prod behaviour);
 E2E_SEED_LEGACY=1 seeds a user who finished the old onboarding.
@@ -29,6 +27,15 @@ import types
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 os.chdir(REPO)
+from qa_local import isolated_target, offline  # noqa: E402
+
+if len(sys.argv) != 2:
+    sys.exit("Use python scripts/qa_local.py")
+try:
+    isolated_target(sys.argv[1])
+except ValueError as exc:
+    sys.exit(str(exc))
+offline()
 os.environ.update({
     "TELEGRAM_BOT_TOKEN": "123456:TEST",
     "OPENAI_API_KEY": "sk-test",
@@ -41,8 +48,6 @@ os.environ.update({
     "VERCEL_URL": "kuswise-test.vercel.app",
     "TELEGRAM_BOT_USERNAME": "kuswise_test_bot",
 })
-if len(sys.argv) != 2 or "neon" in sys.argv[1] or "vercel" in sys.argv[1]:
-    sys.exit("usage: e2e_smoke.py <local throwaway DATABASE_URL>")
 os.environ["DATABASE_URL"] = sys.argv[1]
 if os.environ.get("E2E_FEATURES") is not None:
     os.environ["FEATURES"] = os.environ["E2E_FEATURES"]
@@ -372,10 +377,12 @@ def _check_db(label):
     c = gc()
     try:
         with c.cursor() as cur:
-            cur.execute("select count(*) from billing_payments")
+            cur.execute("select count(*) from billing_payments where user_id=%s", (UID,))
             pays = cur.fetchone()[0]
             cur.execute("select state, expires_at from billing_subscriptions where user_id=%s", (UID,))
             subs = cur.fetchall()
+        assert pays == 1 and len(subs) == 1 and billing.is_premium(c, UID)
+        assert subs[0][0] == ("active" if label == "after payment" else "canceled")
         print(f"[{label}] payments={pays} subs={subs} premium={billing.is_premium(c, UID)}")
     finally:
         c.close()
@@ -439,25 +446,37 @@ def main():
 
     # Stars payment: pre-checkout and successful payment.
     STEP[0] = "pre_checkout"
-    invoice_payloads = [s["payload"].get("payload") for s in SENT
-                        if s["method"] in ("sendInvoice", "createInvoiceLink")]
-    payload = next((p for p in invoice_payloads if p), "premium_month")
-    _run(_upd(pre_checkout_query={"id": "pcq1", "from": _from(), "currency": "XTR",
-                                  "total_amount": 150, "invoice_payload": payload}))
-    STEP[0] = "successful_payment"
-    _run(_upd(message={"message_id": 99999, "date": int(time.time()),
-                       "chat": {"id": UID, "type": "private"}, "from": _from(),
-                       "successful_payment": {"currency": "XTR", "total_amount": 150,
-                                              "invoice_payload": payload,
-                                              "telegram_payment_charge_id": "tgch1",
-                                              "provider_payment_charge_id": "",
-                                              "subscription_expiration_date": int(time.time()) + 30 * 86400,
-                                              "is_recurring": True, "is_first_recurring": True}}))
-    STEP[0] = "subscription_update"
-    _check_db("after payment")
-    _run(_upd(subscription={"user": _from(), "state": "canceled", "invoice_payload": payload,
-                            "telegram_payment_charge_id": "tgch1"}))
-    _check_db("after cancel")
+    from lib import billing, flags
+    offered = flags.is_enabled("billing", UID)
+    invoices = [s["payload"].get("payload") for s in SENT
+                if s["method"] in ("sendInvoice", "createInvoiceLink")]
+    payload = next((p for p in invoices if (billing.parse_payload(p) or {}).get("plan") == billing.PLAN_MONTH),
+                   None)
+    if offered:
+        assert payload, "The monthly checkout never opened"
+    else:
+        payload = billing.make_payload(billing.PLAN_MONTH, UID)
+    amount = billing.PRICE_MONTH_STARS
+    answers = _run(_upd(pre_checkout_query={"id": "pcq1", "from": _from(), "currency": "XTR",
+                                            "total_amount": amount, "invoice_payload": payload}))
+    replies = [s["payload"]["ok"] for s in answers if s["method"] == "answerPreCheckoutQuery"]
+    assert replies == [offered], replies
+    print(f"pre-checkout {amount} Stars accepted={offered}")
+    if offered:
+        STEP[0] = "successful_payment"
+        _run(_upd(message={"message_id": 99999, "date": int(time.time()),
+                           "chat": {"id": UID, "type": "private"}, "from": _from(),
+                           "successful_payment": {"currency": "XTR", "total_amount": amount,
+                                                  "invoice_payload": payload,
+                                                  "telegram_payment_charge_id": "tgch1",
+                                                  "provider_payment_charge_id": "",
+                                                  "subscription_expiration_date": int(time.time()) + 30 * 86400,
+                                                  "is_recurring": True, "is_first_recurring": True}}))
+        STEP[0] = "subscription_update"
+        _check_db("after payment")
+        _run(_upd(subscription={"user": _from(), "state": "canceled", "invoice_payload": payload,
+                                "telegram_payment_charge_id": "tgch1"}))
+        _check_db("after cancel")
     text("/premium")
     STEP[0] = "my_chat_member"
     _run(_upd(my_chat_member={"chat": {"id": UID, "type": "private"}, "from": _from(),
@@ -507,6 +526,7 @@ def main():
         left = cur.fetchone()[0]
     c.close()
     print(f"user rows after /delete: {left}")
+    assert left == 0
 
     print(f"\nupdates sent: {_uid_counter[0] - 9000}, bot API calls: {len(SENT)},"
           f" button clicks: {total} ({len(seen)} distinct), openai calls: {len(OPENAI_CALLS)}")
@@ -583,7 +603,10 @@ def scan_texts():
                and not re.search(r"[А-Яа-яІіЇїЄєҐґ]", s["payload"]["text"])]
     for t in sorted(set(en_only))[:15]:
         print("EN-ONLY", repr(t))
+    return len(seen)
 
 
 if __name__ == "__main__":
-    scan_texts()
+    issues = scan_texts()
+    if ERRORS or issues:
+        raise SystemExit(1)

@@ -38,7 +38,10 @@ def _number(v: Any) -> float | None:
     """A JSON number (not a bool, not a string), else None."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
@@ -63,17 +66,6 @@ def _ean(body: dict) -> str | None:
     if len(ean) == 14 and ean.startswith("0"):
         ean = ean[1:]
     return ean
-
-
-def _positive_id(body: dict) -> int | None:
-    v = body.get("id")
-    if isinstance(v, bool):
-        return None
-    try:
-        n = int(v)
-    except (TypeError, ValueError):
-        return None
-    return n if n > 0 else None
 
 
 def _today_date(ctx):
@@ -351,7 +343,7 @@ def act_report_create(ctx, body: dict) -> Result:
 
 def act_report_revoke(ctx, body: dict) -> Result:
     """``{id}`` -> ``{ok: true}``; 404 when it is not an active link of this user."""
-    from lib.app_api import err
+    from lib.app_api import _positive_id, err
     link_id = _positive_id(body)
     if link_id is None:
         return err(400, "bad_request")

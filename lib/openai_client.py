@@ -44,6 +44,9 @@ def get_client() -> OpenAI:
     is 600 s. ``max_retries`` is explicit because the SDK default (2) turns a
     45 s timeout into ~2.5 minutes of waiting.
     """
+    from lib import stage_qa
+    if stage_qa.active():
+        raise RuntimeError("External AI disabled on staging")
     global _client
     if _client is None:
         _client = OpenAI(
@@ -84,6 +87,19 @@ def chat_completion(
     ``max_output_tokens`` is the budget for the *visible* reply — the same
     number call sites used to pass as ``max_tokens``.
     """
+    from lib import stage_qa
+    if stage_qa.active():
+        import json
+        if response_format or "json" in str(messages)[:8000].lower():
+            return json.dumps({
+                "is_food": True, "meal_name": "QA sample soup", "description": "QA sample soup",
+                "nutrition": {"calories": 240, "protein_g": 10, "carbs_g": 32, "fat_g": 8,
+                              "fiber_g": 5, "sugar_g": 3},
+                "ingredients": [{"name": "QA sample soup", "estimated_grams": 300, "estimated_calories": 240}],
+                "confidence": "medium", "health_notes": "", "meal_type": "lunch",
+                "items": [], "facts": [], "route": "meal", "kind": "meal",
+            })
+        return "QA sample. External AI disabled."
     kwargs: dict = {
         "model": model,
         "messages": messages,

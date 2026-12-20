@@ -195,6 +195,8 @@ def run_midnight_reset() -> dict:
 
         step("premark_summaries", cohorts.premark_finished_days, "summaries_premarked")
         step("pending_photos", _delete_stale_pending_photos, "pending_photos_deleted")
+        from lib import quota_ledger
+        step("recover_quotas", quota_ledger.recover)
         step("quotas", lambda c: cleanup_old_quotas(c, keep_days=7), "quotas_pruned")
         step("menu_ocr", lambda c: cleanup_old_menu_ocr_results(c, max_age_hours=1),
              "menu_ocr_pruned")
@@ -204,6 +206,7 @@ def run_midnight_reset() -> dict:
         step("freezes", _refill_freezes, "freezes_refilled")
         step("tz_unstick", _unstick_tz_users)
         step("auto_quiet", _auto_quiet)
+        step("cancel_pending", privacy.retry_cancellations)
         step("privacy_purge", lambda c: privacy.purge_expired(c, warn=_privacy_warn),
              "privacy_purge")
         # stream J: referral rewards that came due, and emoji statuses

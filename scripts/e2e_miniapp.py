@@ -116,6 +116,8 @@ def main():
     for err in e.ERRORS[:10]:
         print("  ", err["event"], (err.get("error") or "")[:200])
     print("FAILED:", FAIL or "none")
+    if FAIL or e.ERRORS:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

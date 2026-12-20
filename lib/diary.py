@@ -22,7 +22,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from lib import flags
+from lib import age_policy, flags
 
 FLAG = "diary_v2"
 
@@ -51,7 +51,7 @@ QUESTIONS: dict[str, tuple[str, ...]] = {
 # awaiting_input_type value while a typed answer is expected.
 INPUT_PREFIX = "onb_"
 NUMBER_RANGES = {
-    "age": (10, 100),
+    "age": (age_policy.MIN_AGE, age_policy.MAX_AGE),
     "weight": (30, 300),
     "height": (100, 250),
     "target": (30, 300),
@@ -415,7 +415,8 @@ def shows_calorie_target(prefs: dict | None, profile: dict | None) -> bool:
 
 
 def set_meal_meta(conn, meal_id: int, user_id: int, *, eaten_at: str | None = None,
-                  card_message_id: int | None = None, meal_type: str | None = None) -> None:
+                  card_message_id: int | None = None, meal_type: str | None = None,
+                  commit: bool = True) -> None:
     sets, vals = [], []
     if eaten_at is not None:
         sets.append("eaten_at = %s")
@@ -433,7 +434,8 @@ def set_meal_meta(conn, meal_id: int, user_id: int, *, eaten_at: str | None = No
             f"UPDATE meals SET {', '.join(sets)} WHERE id = %s AND user_id = %s",
             [*vals, meal_id, user_id],
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def update_meal_analysis(conn, meal_id: int, user_id: int, analysis: dict,

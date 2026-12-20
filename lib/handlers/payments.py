@@ -1,7 +1,6 @@
 """Telegram Stars payments: /premium, /paysupport, invoices, payment updates.
 
-Stream D (WORKSTREAMS.md). Everything user-visible is behind the ``billing``
-flag; recording money Telegram already took is not.
+Stream D. Pausing new purchases keeps receipts and existing rights available.
 
 Entry points wired into the router (``api/webhook.py``, blocks marked
 ``# stream D``) and the command dispatcher (``lib/handlers/commands.py``):
@@ -36,12 +35,15 @@ Callback data (all under 64 bytes):
 from __future__ import annotations
 
 import html as _html
+import time
+
+import psycopg
 from datetime import datetime, timedelta, timezone
 
 from lib import billing, flags
 from lib import i18n as i18n_mod
 from lib.config import ADMIN_NOTIFY_CHAT_ID
-from lib.database import get_conn, get_profile, init_db, set_blocked
+from lib.database import get_checkout_conn, get_conn, get_profile, init_db, set_blocked
 from lib.datehelpers import user_tz
 from lib.log import error, info
 from lib.telegram_helpers import answer_callback_query, edit_message_text, is_blocked_response, send_message
@@ -104,36 +106,46 @@ def handle_early_update(update: dict) -> bool:
 
 
 def _checkout_db_reason(query: dict) -> str | None:
-    """The one check that needs the database: no second live subscription,
-    the half-price month only once. Best effort — on any database trouble
-    the checkout goes through (a refund is cheaper than a lost sale)."""
     parsed = billing.parse_payload(query.get("invoice_payload"))
-    if not parsed or parsed["plan"] not in (billing.PLAN_MONTH, billing.PLAN_HALF):
-        return None
-    conn = None
-    try:
-        conn = get_conn()
-        uid = parsed["user_id"]
-        if parsed["plan"] == billing.PLAN_MONTH:
+    if not parsed:
+        return "stale"
+    uid = parsed["user_id"]
+    deadline = time.monotonic() + 5.8
+    for attempt in range(3):
+        if deadline - time.monotonic() < 2.1:
+            break
+        conn = None
+        try:
+            conn = get_checkout_conn()
+            from lib import age_policy
+            if flags.is_enabled("age_check", uid) or age_policy.pilot(uid):
+                profile = get_profile(conn, uid)
+                if age_policy.needs_age(profile, uid) or age_policy.restricted(profile, uid):
+                    return "unavailable"
             st = billing.premium_status(conn, uid)
-            if _renewing(st):
-                return "already"
-        elif not billing.half_price_eligible(conn, uid):
-            return "half_used"
-    except Exception as exc:
-        error("billing_precheckout_db_failed", exc=exc)
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    return None
+            reason = "already" if st.get("paid") or _renewing(st) else None
+            if parsed["plan"] == billing.PLAN_HALF and not billing.half_price_eligible(conn, uid):
+                reason = "half_used"
+            if time.monotonic() <= deadline:
+                return reason
+            break
+        except (psycopg.OperationalError, TimeoutError):
+            if attempt < 2:
+                time.sleep(0.05 * (attempt + 1))
+        except Exception:
+            break
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    error("billing_precheckout_db_failed")
+    return "db_failed"
 
 
 def handle_pre_checkout(query: dict) -> None:
-    """Answer within Telegram's 10 s: static payload checks, then at most one
-    short read. Payment is granted only on ``successful_payment``."""
+    """Retry short reads only. Never approve an unverified checkout."""
     reason = billing.validate_checkout(query)
     if reason is None:
         reason = _checkout_db_reason(query)
@@ -200,11 +212,32 @@ def handle_payment_message(conn, message: dict) -> bool:
     return False
 
 
-def _on_successful_payment(conn, message: dict) -> None:
+def persist_receipt(message: dict):
+    """Commit before acknowledgement. Notifications can wait until after ACK."""
+    uid = message["from"]["id"]
+    with get_conn() as conn:
+        if message.get("successful_payment"):
+            return billing.record_successful_payment(conn, uid, message["successful_payment"])
+        refund = message["refunded_payment"]
+        if not billing._store_for(conn).get_payment(refund["telegram_payment_charge_id"]):
+            raise RuntimeError("Refund arrived before payment")
+        return billing.record_refunded_payment(conn, uid, refund)
+
+
+def notify_receipt(message, result):
+    with get_conn() as conn:
+        if message.get("successful_payment"):
+            _on_successful_payment(conn, message, result)
+        else:
+            _on_refunded_payment(conn, message, result)
+
+
+def _on_successful_payment(conn, message: dict, res=None) -> None:
     sp = message["successful_payment"]
     uid = message["from"]["id"]
     chat_id = (message.get("chat") or {}).get("id") or uid
-    res = billing.record_successful_payment(conn, uid, sp)
+    if res is None:
+        res = billing.record_successful_payment(conn, uid, sp)
     if res["status"] == "duplicate":
         return  # redelivery: already recorded, already thanked
     profile = get_profile(conn, uid)
@@ -219,15 +252,19 @@ def _on_successful_payment(conn, message: dict) -> None:
     else:
         text = _t("billing_d.paid_ok", profile, date=until)
         text += "\n\n" + _t("billing_d.telegram_cant_help", profile)
-        send_message(chat_id, text)
+        kb = None
+        if chat_id == uid and _can_refund(conn, uid, sp.get("telegram_payment_charge_id")):
+            kb = {"inline_keyboard": [[_btn(_t("billing_d.btn_refund_first", profile), "pay:rf")]]}
+        send_message(chat_id, text, reply_markup=kb)
     kind = "renewal" if res["renewal"] else "new"
     _notify_admin(f"⭐ Payment ({kind}): plan {res['plan']}, {stars}⭐, user {uid}")
 
 
-def _on_refunded_payment(conn, message: dict) -> None:
+def _on_refunded_payment(conn, message: dict, changed=None) -> None:
     rp = message["refunded_payment"]
     uid = message["from"]["id"]
-    changed = billing.record_refunded_payment(conn, uid, rp, source="telegram")
+    if changed is None:
+        changed = billing.record_refunded_payment(conn, uid, rp, source="telegram")
     if not changed:
         return  # we refunded it ourselves (already marked) or a redelivery
     profile = get_profile(conn, uid)
@@ -249,13 +286,37 @@ def _on_support_text(conn, message: dict) -> None:
 # /premium and /paysupport
 # ---------------------------------------------------------------------------
 
+def visit_chat(conn, user, profile=None, *, show_notice=True):
+    """Respond only to the private interaction that started a trial."""
+    uid = user.get("id")
+    end = billing.trial_on_visit(conn, uid)
+    if not end or not show_notice:
+        return
+    try:
+        profile = profile or get_profile(conn, uid) or {"lang": i18n_mod.normalize_lang(user.get("language_code"))}
+        send_message(uid, _t("billing_d.trial_started", profile, days=billing.TRIAL_DAYS, date=_date(end, profile)))
+    except Exception as exc:
+        conn.rollback()
+        error("trial_notice_failed", user_id=uid, exc=exc)
+
+
 def handle_command(conn, message: dict, cmd: str, profile: dict | None) -> bool:
     uid = (message.get("from") or {}).get("id")
     if not flags.is_enabled("billing", uid):
-        return False
+        if conn is None or cmd not in ("/premium", "/paysupport") or not billing.premium_status(conn, uid).get("paid"):
+            return False
     chat_id = message["chat"]["id"]
+    # Public payment terms must work independently of the privacy tools pilot.
+    if cmd == "/terms" and not billing.plan_offered(billing.PLAN_YEAR):
+        send_message(chat_id, _t("billing_d.public_terms", profile,
+                                 days=billing.TRIAL_DAYS, stars=billing.PRICE_MONTH_STARS,
+                                 refund_days=billing.REFUND_WINDOW_DAYS))
+        return True
+    if cmd == "/privacy" and not flags.is_enabled("privacy_cmds", uid):
+        send_message(chat_id, _t("billing_d.privacy_link", profile))
+        return True
     if cmd == "/premium":
-        text, kb = premium_screen(conn, uid, profile)
+        text, kb = premium_screen(conn, uid, profile, private_checkout=chat_id == uid)
         send_message(chat_id, text, reply_markup=kb)
         return True
     if cmd == "/paysupport":
@@ -284,7 +345,19 @@ def _resumable(st: dict) -> bool:
     return exp > billing._now()
 
 
-def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
+def _can_refund(conn, uid, charge_id=None):
+    if not billing.SELF_SERVE_REFUND:
+        return False
+    eligibility = billing.refund_eligibility(conn, uid)
+    return eligibility["status"] == "eligible" and (
+        charge_id is None or eligibility["payment"]["telegram_payment_charge_id"] == charge_id
+    )
+
+
+def premium_screen(conn, uid: int, profile, *, private_checkout: bool = False) -> tuple[str, dict]:
+    """Only combine consent and selection when the full offer is shown in private.
+    Other callers (e.g. the planner) reuse just the keyboard, without this text.
+    """
     st = billing.premium_status(conn, uid)
     sub = st.get("subscription")
     if st["active"] and _renewing(st):
@@ -306,19 +379,41 @@ def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
         _t("billing_d.screen_footer", profile),
     ])
 
+    if st.get("channel") in ("apple", "both"):
+        text += "\n\n" + _t("billing_d.apple_manage", profile)
+    if st.get("renewing", 0) > 1 or st.get("channel") == "both":
+        text += "\n\n" + _t("billing_d.overlap", profile)
+    if not st.get("paid") and not _renewing(st) and not _resumable(st) and billing.PRICE_MONTH_STARS < billing.BASE_MONTH_STARS:
+        text += "\n\n" + _t("billing_d.launch_offer", profile,
+                            base=billing.BASE_MONTH_STARS, stars=billing.PRICE_MONTH_STARS,
+                            saving=billing.BASE_MONTH_STARS - billing.PRICE_MONTH_STARS)
     rows: list[list[dict]] = []
     if _renewing(st):
         rows.append([_btn(_t("billing_d.btn_cancel_renew", profile), "pay:c")])
-    else:
-        if _resumable(st):
-            rows.append([_btn(_t("billing_d.btn_resume_renew", profile), "pay:r")])
+    elif _resumable(st):
+        rows.append([_btn(_t("billing_d.btn_resume_renew", profile), "pay:r")])
+    elif not st.get("paid") and flags.is_enabled("billing", uid):
+        if private_checkout and not billing.plan_offered(billing.PLAN_YEAR):
+            stars = billing.PRICE_MONTH_STARS
+            if not billing.terms_accepted(conn, uid):
+                text += "\n\n" + _t("billing_d.checkout_terms", profile, days=billing.REFUND_WINDOW_DAYS)
+                rows.append([_btn(_t("billing_d.btn_agree_month", profile, stars=stars), "pay:a:m")])
+            else:
+                button = _invoice_button(uid, billing.PLAN_MONTH, profile)
+                if not button:
+                    text += "\n\n" + _t("billing_d.invoice_failed", profile)
+                    button = _btn(_t("billing_d.btn_retry", profile), "pay:b:m")
+                rows.append([button])
         else:
             rows.append([_btn(_t("billing_d.btn_month", profile, stars=billing.PRICE_MONTH_STARS), "pay:b:m")])
-        rows.append([_btn(_t("billing_d.btn_year", profile, stars=billing.PRICE_YEAR_STARS), "pay:b:y")])
+        if billing.plan_offered(billing.PLAN_YEAR):
+            rows.append([_btn(_t("billing_d.btn_year", profile, stars=billing.PRICE_YEAR_STARS), "pay:b:y")])
         if billing.half_price_eligible(conn, uid):
             rows.append([_btn(_t("billing_d.btn_half", profile, stars=billing.PRICE_HALF_STARS), "pay:b:h")])
         if not st["active"] and billing.trial_eligible(conn, uid) and billing.has_meals(conn, uid):
             rows.append([_btn(_t("billing_d.btn_trial", profile, days=billing.TRIAL_DAYS), "pay:t")])
+    if _can_refund(conn, uid):
+        rows.append([_btn(_t("billing_d.btn_refund_first", profile), "pay:rf")])
     return text, {"inline_keyboard": rows}
 
 
@@ -342,7 +437,8 @@ def paysupport_screen(profile) -> tuple[str, dict]:
 def handle_callback(conn, cb: dict, profile: dict | None) -> None:
     uid = cb["from"]["id"]
     data = cb.get("data") or ""
-    if not flags.is_enabled("billing", uid):
+    if not flags.is_enabled("billing", uid) and data not in {
+            "pay:c", "pay:cy", "pay:rf", "pay:rfy", "pay:w", "pay:x"}:
         answer_callback_query(cb["id"], _t("billing_d.unavailable", profile))
         return
     msg = cb.get("message") or {}
@@ -362,11 +458,14 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
     plan = parts[2] if len(parts) > 2 else ""
 
     if action == "o":
-        text, kb = premium_screen(conn, uid, profile)
+        text, kb = premium_screen(conn, uid, profile, private_checkout=chat_id == uid)
         send_message(chat_id, text, reply_markup=kb)
     elif action == "x":
         show(_t("billing_d.closed", profile))
     elif action in ("b", "a") and plan in billing.PLANS:
+        if not billing.plan_offered(plan):
+            show(_t("billing_d.action_failed", profile))
+            return
         if action == "a":
             billing.accept_terms(conn, uid)
         if not billing.terms_accepted(conn, uid):
@@ -395,7 +494,7 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
         key = "billing_d.canceled_ok" if action == "cy" else "billing_d.resumed_ok"
         show(_t(key, profile, date=_date(sub["expires_at"], profile)))
     elif action == "t":
-        end = billing.start_trial_if_eligible(conn, uid)
+        end = billing.start_trial_if_eligible(conn, uid) if billing.has_meals(conn, uid) else None
         if end:
             show(_t("billing_d.trial_started", profile, days=billing.TRIAL_DAYS, date=_date(end, profile)))
         else:
@@ -414,6 +513,9 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
 
 
 def _terms_prompt(profile) -> str:
+    if not billing.plan_offered(billing.PLAN_YEAR):
+        return _t("billing_d.terms_month", profile, price_month=billing.PRICE_MONTH_STARS,
+                  refund_days=billing.REFUND_WINDOW_DAYS)
     return _t("billing_d.terms_accept_prompt", profile,
               price_month=billing.PRICE_MONTH_STARS,
               price_year=billing.PRICE_YEAR_STARS,
@@ -422,12 +524,23 @@ def _terms_prompt(profile) -> str:
 
 def _offer_invoice(conn, uid: int, plan: str, profile, show) -> None:
     st = billing.premium_status(conn, uid)
-    if plan == billing.PLAN_MONTH and _renewing(st):
+    if st.get("paid") or _renewing(st):
         show(_t("billing_d.precheckout_already", profile))
         return
     if plan == billing.PLAN_HALF and not billing.half_price_eligible(conn, uid):
         show(_t("billing_d.precheckout_half_used", profile))
         return
+    button = _invoice_button(uid, plan, profile)
+    if not button:
+        show(_t("billing_d.invoice_failed", profile), {"inline_keyboard": [
+            [_btn(_t("billing_d.btn_retry", profile), f"pay:b:{plan}")],
+        ]})
+        return
+    show(_t(f"billing_d.invoice_ready_{_PLAN_KEYS[plan]}", profile, stars=billing.PLANS[plan]["stars"]),
+         {"inline_keyboard": [[button]]})
+
+
+def _invoice_button(uid: int, plan: str, profile) -> dict | None:
     name = _PLAN_KEYS[plan]
     stars = billing.PLANS[plan]["stars"]
     link = billing.create_invoice_link(
@@ -437,11 +550,8 @@ def _offer_invoice(conn, uid: int, plan: str, profile, show) -> None:
         label=_t(f"billing_d.invoice_label_{name}", profile),
     )
     if not link:
-        show(_t("billing_d.invoice_failed", profile))
-        return
-    show(_t(f"billing_d.invoice_ready_{name}", profile, stars=stars), {"inline_keyboard": [
-        [{"text": _t("billing_d.btn_pay", profile, stars=stars), "url": link}],
-    ]})
+        return None
+    return {"text": _t("billing_d.btn_pay", profile, stars=stars), "url": link}
 
 
 def _refund_check(conn, uid: int, profile, show) -> None:
@@ -475,7 +585,11 @@ def _refund_do(conn, uid: int, profile, show) -> None:
         show(_t("billing_d.action_failed", profile))
         _notify_admin(f"⚠️ Self-serve refund failed for user {uid}: {res['description'][:200]}")
         return
-    show(_t("billing_d.paysupport_refunded", profile, stars=res["stars"]))
+    text = _t("billing_d.paysupport_refunded", profile, stars=res["stars"])
+    if res.get("cancel_pending"):
+        text += "\n\n" + _t("billing_d.check_renewal", profile)
+        _notify_admin(f"⚠️ Check Stars renewal after refund for user {uid}")
+    show(text)
     _notify_admin(f"↩️ Self-serve refund: {res['stars']}⭐, user {uid}")
 
 

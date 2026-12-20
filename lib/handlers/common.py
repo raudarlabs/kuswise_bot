@@ -445,6 +445,7 @@ def _send_analysis_preview(
         send_message(chat_id, _t("security_c.analysis_invalid", profile))
         return
     analysis = checked
+    from lib import quota_ledger
     candidates = normalize_candidates(analysis)
     if is_ambiguous(candidates):
         save_pending_analysis(
@@ -453,6 +454,7 @@ def _send_analysis_preview(
             candidates=candidates,
             replaces_meal_id=replaces_meal_id,
         )
+        quota_ledger.settle(conn, "success")
         resp = send_message(
             chat_id,
             format_alternates_intro(meal_type, candidates, locale=i18n_mod.locale_of(profile)),
@@ -465,6 +467,7 @@ def _send_analysis_preview(
         photo_file_id, text_description, raw,
         replaces_meal_id=replaces_meal_id,
     )
+    quota_ledger.settle(conn, "success")
     resp = send_message(
         chat_id,
         format_meal_preview(meal_type, analysis, locale=i18n_mod.locale_of(profile)),

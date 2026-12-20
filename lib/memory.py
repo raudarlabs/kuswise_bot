@@ -165,14 +165,21 @@ def list_facts(conn, user_id: int, status: str = STATUS_CONFIRMED,
     return [{"id": r[0], "text": r[1], "source": r[2], "created_at": r[3]} for r in rows]
 
 
-def _count_facts(cur, user_id: int) -> int:
-    cur.execute(
-        "SELECT COUNT(*) FROM user_memory_facts "
-        "WHERE user_id = %s AND status = %s AND kind = %s",
-        (user_id, STATUS_CONFIRMED, KIND_FACT),
-    )
-    row = cur.fetchone()
-    return int(row[0] or 0) if row else 0
+def _lock_facts(cur, user_id: int) -> None:
+    # One writer at a time, including when this user has no facts yet.
+    cur.execute("SELECT pg_advisory_xact_lock(%s)", (int(user_id),))
+
+
+def _facts(cur, user_id: int, *, confirmed_only: bool = True) -> list[tuple[int, str]]:
+    # PostgreSQL lower() under LC_CTYPE=C does not fold Ukrainian letters.
+    # At most MAX_FACTS confirmed texts. Proposals are pruned before lookup.
+    sql = "SELECT id, text FROM user_memory_facts WHERE user_id = %s AND kind = %s"
+    args = (user_id, KIND_FACT)
+    if confirmed_only:
+        sql += " AND status = %s"
+        args += (STATUS_CONFIRMED,)
+    cur.execute(sql + " ORDER BY id", args)
+    return [(fid, text.casefold()) for fid, text in cur.fetchall()]
 
 
 def add_fact(conn, user_id: int, text: str, source: str = "user") -> tuple[str, int | None]:
@@ -187,15 +194,14 @@ def add_fact(conn, user_id: int, text: str, source: str = "user") -> tuple[str, 
     if is_health_fact(fact):
         return "health", None
     with conn.cursor() as cur:
-        cur.execute(
-            """SELECT id FROM user_memory_facts
-               WHERE user_id = %s AND kind = %s AND status = %s AND lower(text) = lower(%s)""",
-            (user_id, KIND_FACT, STATUS_CONFIRMED, fact),
-        )
-        row = cur.fetchone()
-        if row:
-            return "duplicate", row[0]
-        if _count_facts(cur, user_id) >= MAX_FACTS:
+        _lock_facts(cur, user_id)
+        known = _facts(cur, user_id)
+        for fid, text_key in known:
+            if text_key == fact.casefold():
+                conn.commit()
+                return "duplicate", fid
+        if len(known) >= MAX_FACTS:
+            conn.commit()
             return "full", None
         cur.execute(
             """INSERT INTO user_memory_facts (user_id, kind, text, status, source, confirmed_at)
@@ -218,18 +224,14 @@ def propose_fact(conn, user_id: int, text: str) -> int | None:
     if len(fact) < FACT_MIN_CHARS or is_health_fact(fact):
         return None
     with conn.cursor() as cur:
+        _lock_facts(cur, user_id)
         cur.execute(
             f"""DELETE FROM user_memory_facts
                WHERE user_id = %s AND status = %s
                  AND created_at < now() - interval '{int(PROPOSAL_TTL_HOURS)} hours'""",
             (user_id, STATUS_PROPOSED),
         )
-        cur.execute(
-            """SELECT id FROM user_memory_facts
-               WHERE user_id = %s AND kind = %s AND lower(text) = lower(%s)""",
-            (user_id, KIND_FACT, fact),
-        )
-        if cur.fetchone():
+        if any(key == fact.casefold() for _, key in _facts(cur, user_id, confirmed_only=False)):
             conn.commit()
             return None
         cur.execute(
@@ -245,7 +247,25 @@ def propose_fact(conn, user_id: int, text: str) -> int | None:
 def confirm_fact(conn, user_id: int, fact_id: int) -> str:
     """``confirmed`` | ``gone`` (expired / not this user's) | ``full``."""
     with conn.cursor() as cur:
-        if _count_facts(cur, user_id) >= MAX_FACTS:
+        _lock_facts(cur, user_id)
+        cur.execute(
+            """SELECT text FROM user_memory_facts
+               WHERE id = %s AND user_id = %s AND kind = %s AND status = %s
+                 AND created_at > now() - %s * interval '1 hour' FOR UPDATE""",
+            (int(fact_id), user_id, KIND_FACT, STATUS_PROPOSED, PROPOSAL_TTL_HOURS),
+        )
+        proposal = cur.fetchone()
+        if not proposal:
+            conn.commit()
+            return "gone"
+        known = _facts(cur, user_id)
+        if any(key == proposal[0].casefold() for _, key in known):
+            cur.execute("DELETE FROM user_memory_facts WHERE id = %s AND user_id = %s AND status = %s",
+                        (int(fact_id), user_id, STATUS_PROPOSED))
+            conn.commit()
+            return "gone"
+        if len(known) >= MAX_FACTS:
+            conn.commit()
             return "full"
         cur.execute(
             """UPDATE user_memory_facts SET status = %s, confirmed_at = now()

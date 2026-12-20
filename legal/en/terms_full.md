@@ -7,7 +7,7 @@
 
 These terms are an agreement between you and {operator_name} ({operator_address}), owner of the Telegram bot @{bot_username} ("KusWise", "we").
 By using the bot you accept these terms and the [privacy policy](privacy_full.md). Before your first payment we ask you to confirm with a button.
-You must be at least {min_age} to use KusWise.
+You must be at least {min_age} to use KusWise. If you are 13–17, we strongly recommend getting permission from a parent or guardian first.
 
 ## 2. What KusWise is
 
@@ -41,7 +41,7 @@ A food diary in Telegram: logging food by photo, voice, text or barcode, calorie
 - We don't change the price of an active subscription. A new price may apply only to new sign-ups, with at least 14 days' notice.
 
 ### 4.2 Free trial and gifts
-- {trial_days} days of Premium free after your first logged meal, once per person (per Telegram account).
+- Eligible users receive one {trial_days}-day Premium trial on their first eligible visit. It is shared across devices on the same linked KusWise account.
 - The trial does not turn into a paid subscription automatically: you pay only if you choose Premium yourself.
 - Gifted Premium (for existing users, for inviting a friend, etc.) lasts the stated period and does not renew as a paid plan by itself.
 - We may end a trial or gift early if we see abuse (several accounts for one person).

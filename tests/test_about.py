@@ -16,7 +16,7 @@ class _NoConn:
 @pytest.fixture
 def on(monkeypatch):
     monkeypatch.setattr(app_api.flags, "is_enabled", lambda name, uid=None: True)
-    monkeypatch.setattr("lib.database.get_profile", lambda conn, uid: {"user_id": uid, "lang": "uk"})
+    monkeypatch.setattr("lib.database.get_profile", lambda conn, uid: {"user_id": uid, "lang": "uk", "age": 25})
 
 
 def _call(action, **body):

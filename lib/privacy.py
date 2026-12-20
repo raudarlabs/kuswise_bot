@@ -41,7 +41,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from lib import flags
+from lib import billing, flags, trial_retention
+from lib.trial_retention import trial_marker_until as trial_marker_until
 
 FLAG = "privacy_cmds"
 
@@ -52,7 +53,6 @@ FLAG = "privacy_cmds"
 AI_RAW_RETENTION_DAYS = 90        # meals.ai_raw_response -> NULL after this
 INACTIVE_MONTHS = 24              # idle this long -> warning
 INACTIVE_GRACE_DAYS = 30          # ... then deleted this long after the warning
-PAYMENTS_RETENTION_YEARS = 3      # promised in texts; purge belongs to stream D
 PURGE_BATCH = 200                 # users warned / deleted per purge run
 
 # Version of the health-consent text the user agreed to. Bump when the text
@@ -63,12 +63,13 @@ HEALTH_CONSENT_VERSION = "2026-12-16-draft"
 # AWAITING OWNER DECISION: entries marked TBD are not decided yet
 # (legal/README.md §2, §6). They render visibly so a tester notices.
 LEGAL_VALUES: dict[str, Any] = {
+    "min_age": 13,
     "inactive_months": INACTIVE_MONTHS,
     "ai_raw_days": AI_RAW_RETENTION_DAYS,
-    "payments_years": PAYMENTS_RETENTION_YEARS,
-    "price_month": 250,               # plan §11, not approved
-    "price_year": 1990,               # plan §11, not approved
-    "trial_days": 7,                  # plan §11, not approved
+    "inactive_grace_days": INACTIVE_GRACE_DAYS,
+    "price_month": billing.PRICE_MONTH_STARS,
+    "price_year": billing.PRICE_YEAR_STARS,
+    "trial_days": billing.TRIAL_DAYS,
     "operator_name": "[TBD operator_name]",
     "support_contact": "[TBD support_contact]",
     "governing_law": "[TBD governing_law]",
@@ -97,6 +98,7 @@ USER_TABLES: dict[str, str] = {
     "water_prefs": "user_id",
     "weight_history": "user_id",
     "usage_quota": "user_id",
+    "quota_operations": "user_id",
     "user_streaks": "user_id",
     "corrections": "user_id",
     "user_food_aliases": "user_id",
@@ -105,6 +107,7 @@ USER_TABLES: dict[str, str] = {
     "menu_ocr_results": "user_id",
     "meal_plans": "user_id",
     "saved_recipes": "user_id",
+    "qa_access": "user_id",
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
@@ -161,7 +164,9 @@ HEALTH_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
 # Stream D adds its payment tables, e.g.
 #   RETAINED_TABLES["star_payments"] = ("user_id", "accounting, refunds")
 RETAINED_TABLES: dict[str, tuple[str, str]] = {
-    # stream D (Telegram Stars), kept PAYMENTS_RETENTION_YEARS for accounting
+    "apple_purchase_accounts": ("user_id", "sandbox ownership during restore"),
+    "apple_transactions": ("user_id", "sandbox renewals and refunds"),
+    # Stars payment evidence is separate from the refund data deadline.
     "billing_payments": ("user_id", "accounting and refunds"),
     "billing_subscriptions": ("user_id", "accounting; renewals are billed by Telegram"),
     "billing_grants": ("user_id", "trial / gift is granted once per user"),
@@ -173,6 +178,8 @@ ROOT_TABLE = ("users", "user_id")
 
 # Tables with no per-user column, and how user ids inside them are handled.
 NON_USER_TABLES: dict[str, str] = {
+    "trial_markers": "pseudonymous trial only, no account id",
+    "trial_marker_config": "single global key check",
     "schema_meta": "schema version only",
     "cron_runs": "user ids inside result_json / error are scrubbed by delete_user_data",
     "processed_updates": "Telegram update_id only (stream A dedupe), pruned after 2 days",
@@ -425,11 +432,21 @@ def delete_user_data(conn, user_id: int) -> dict[str, int]:
     First stops auto-renewal of a Stars subscription (stream D): the
     subscription rows are retained, but Telegram would keep charging a user
     who deleted their account."""
-    counts: dict[str, int] = {}
-    _stop_auto_renew(conn, user_id)
+    uncertain = _stop_auto_renew(conn, user_id)
     _clear_emoji_status(conn, user_id)
+    return _erase(conn, user_id, uncertain)
+
+
+def _erase(conn, user_id, uncertain=None, *, now=None):
+    counts: dict[str, int] = {}
     try:
         with conn.cursor() as cur:
+            trial_retention.forget_trial(conn, user_id, now or _now())
+            if uncertain is not None and _table_exists(cur, "billing_subscriptions"):
+                cur.execute("UPDATE billing_subscriptions SET cancel_pending=TRUE WHERE user_id=%s "
+                            "AND state IN ('active','failed') AND expires_at > now()", (user_id,))
+                if uncertain or cur.rowcount:
+                    counts["cancel_pending"] = 1
             for table, col in deletable_tables():
                 if not _table_exists(cur, table):
                     continue
@@ -456,22 +473,44 @@ def _clear_emoji_status(conn, user_id: int) -> None:
             pass
 
 
-def _stop_auto_renew(conn, user_id: int) -> None:
-    """Best effort: a failure is logged and the deletion still happens (the
-    user asked to be deleted; the owner can cancel by hand from the log)."""
+def _stop_auto_renew(conn, user_id: int) -> bool:
+    """True means cancellation could not be confirmed."""
+    from lib import billing
     try:
-        from lib.billing import set_auto_renew
-        set_auto_renew(conn, user_id, False)
-    except Exception as exc:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
-        try:
-            from lib.log import error
-            error("delete_stop_auto_renew_failed", exc=exc, user_id=user_id)
-        except Exception:
-            pass
+        result = billing.set_auto_renew(conn, user_id, False)
+        sub = result.get("subscription")
+        if result.get("ok") or not sub or sub["state"] in (billing.STATE_CANCELED, billing.STATE_REFUNDED):
+            return False
+        return billing._aware(sub["expires_at"]) > _now()
+    except Exception:
+        conn.rollback()
+        return True
+
+
+def retry_cancellations(conn):
+    """Retry the exact retained subscriptions, never a later purchase."""
+    from lib import billing
+    store = billing.PgStore(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM billing_subscriptions WHERE cancel_pending ORDER BY updated_at LIMIT 4")
+        ids = [r[0] for r in cur.fetchall()]
+    conn.commit()
+    cleared = 0
+    for sid in ids:
+        sub = store.get_subscription(sid)
+        if not sub:
+            continue
+        now = _now()
+        done = (sub["state"] in (billing.STATE_CANCELED, billing.STATE_REFUNDED)
+                or billing._aware(sub["expires_at"]) <= now)
+        if not done:
+            done = billing.change_renewal(store, sub["user_id"], sub, False, now)["ok"]
+        with conn.cursor() as cur:
+            cur.execute("UPDATE billing_subscriptions SET cancel_pending=%s, updated_at=now() WHERE id=%s",
+                        (not done, sid))
+        conn.commit()
+        cleared += int(done)
+    return {"checked": len(ids), "cleared": cleared}
 
 
 # ---------- Export ----------
@@ -514,6 +553,63 @@ def export_json_bytes(data: dict[str, Any]) -> bytes:
 
 # ---------- Activity + retention ----------
 
+STARS_REFUND_DATA_DAYS = 14
+
+
+def _retention_utc(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("Retention timestamps must include a time zone")
+    return value.astimezone(timezone.utc)
+
+
+def stars_refund_data_until(*, period_end_or_one_off_payment: datetime,
+                            dispute_open: bool | None, resolved_at: datetime | None = None) -> datetime | None:
+    """Deadline for refund data only. Pass the payment time only for non-period purchases.
+
+    An unresolved or unknown dispute status blocks expiry. Independent accounting
+    records and pending subscription cancellations have separate lifecycles.
+    """
+    if dispute_open is not False:
+        return None
+    end = _retention_utc(period_end_or_one_off_payment) + timedelta(days=STARS_REFUND_DATA_DAYS)
+    return max(end, _retention_utc(resolved_at)) if resolved_at is not None else end
+
+
+def preview_stars_refunds(conn, *, disputes: dict, now: datetime) -> dict[str, int]:
+    """Read-only counts for QA. Never authorize deletion of the shared payment row.
+
+    disputes maps an internal payment id to (open, resolved_at). Missing evidence
+    blocks expiry. All current products, even non-renewing ones, have a period.
+    """
+    now = _retention_utc(now)
+    counts = dict(hold=0, unknown=0, within_window=0, due_for_review=0)
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT p.id, p.plan, p.created_at, g.ends_at, s.cancel_pending,
+                   p.subscription_id, p.subscription_expiration_date
+            FROM billing_payments p
+            LEFT JOIN billing_grants g ON g.charge_id=p.telegram_payment_charge_id
+                AND g.user_id=p.user_id AND g.source=%s
+            LEFT JOIN billing_subscriptions s ON s.id=p.subscription_id AND s.user_id=p.user_id
+            WHERE p.currency='XTR'
+        """, (billing.GRANT_PAYMENT,))
+        for pid, plan, paid, end, pending, sub, expires in cur:
+            opened, resolved = disputes.get(pid, (None, None))
+            if opened is True or pending:
+                counts["hold"] += 1
+                continue
+            if (opened is not False or plan not in billing.PLANS or not end or end <= paid
+                    or (sub is not None and pending is None)
+                    or (billing.PLANS[plan]["subscription"] and sub is None)
+                    or (expires and expires != end)):
+                counts["unknown"] += 1
+                continue
+            deadline = stars_refund_data_until(period_end_or_one_off_payment=end,
+                                               dispute_open=False, resolved_at=resolved)
+            counts["due_for_review" if deadline <= now else "within_window"] += 1
+    return counts
+
+
 def touch_activity(conn, user_id: int) -> None:
     """Refresh the user's last activity (at most one write per hour) and
     cancel a pending inactivity warning."""
@@ -540,7 +636,7 @@ def _default_warn(conn, user_id: int) -> str:
     text = i18n.t("privacy.inactive_warning", locale=i18n.locale_of(profile),
                   months=INACTIVE_MONTHS, days=INACTIVE_GRACE_DAYS)
     resp = send_message(user_id, text)
-    if isinstance(resp, dict) and resp.get("ok") is False:
+    if not isinstance(resp, dict) or resp.get("ok") is not True:
         if is_blocked_response(resp):
             try:
                 set_blocked(conn, user_id, True)
@@ -588,14 +684,18 @@ def purge_expired(conn, *, dry_run: bool = False,
                 "INSERT INTO user_activity (user_id, last_seen_at) "
                 "SELECT user_id, %s FROM users ON CONFLICT (user_id) DO NOTHING", (now,))
             result["activity_seeded"] = cur.rowcount
+        result["trial_markers_due"] = trial_retention.cleanup(conn, now, dry_run)
     conn.commit()
 
-    warn_before = now - _months(INACTIVE_MONTHS)
+    # Add calendar months to the original timestamp. Feb 29 clamps to
+    # Feb 28 in a non-leap target year, independent of the session timezone.
+    due = ("(last_seen_at AT TIME ZONE 'UTC') + make_interval(months => %s) "
+           "<= (%s::timestamptz AT TIME ZONE 'UTC')")
     with conn.cursor() as cur:
         cur.execute(
             "SELECT user_id FROM user_activity "
-            "WHERE inactive_warned_at IS NULL AND last_seen_at < %s "
-            "ORDER BY last_seen_at LIMIT %s", (warn_before, PURGE_BATCH))
+            "WHERE inactive_warned_at IS NULL AND " + due +
+            " ORDER BY last_seen_at LIMIT %s", (INACTIVE_MONTHS, now, PURGE_BATCH))
         to_warn = [r[0] for r in cur.fetchall()]
     # A paying user is never "inactive" (owner decision 2026-12-16: Premium
     # keeps the whole history), even if they have not logged for months.
@@ -609,12 +709,13 @@ def purge_expired(conn, *, dry_run: bool = False,
         except Exception:
             outcome = "failed"
         warned[outcome] = warned.get(outcome, 0) + 1
-        if outcome == "failed":
+        if outcome != "sent":
             continue  # retry tomorrow; the grace period starts only once warned
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE user_activity SET inactive_warned_at = %s WHERE user_id = %s",
-                (now, uid))
+                "UPDATE user_activity SET inactive_warned_at = %s WHERE user_id = %s "
+                "AND inactive_warned_at IS NULL AND " + due,
+                (now, uid, INACTIVE_MONTHS, now))
         conn.commit()
     result["inactive_to_warn"] = len(to_warn)
     result["inactive_warned"] = warned
@@ -623,7 +724,7 @@ def purge_expired(conn, *, dry_run: bool = False,
     with conn.cursor() as cur:
         cur.execute(
             "SELECT user_id FROM user_activity "
-            "WHERE inactive_warned_at IS NOT NULL AND inactive_warned_at < %s "
+            "WHERE inactive_warned_at IS NOT NULL AND inactive_warned_at <= %s "
             "AND last_seen_at < inactive_warned_at "
             "ORDER BY inactive_warned_at LIMIT %s", (delete_before, PURGE_BATCH))
         to_delete = [r[0] for r in cur.fetchall()]
@@ -633,9 +734,19 @@ def purge_expired(conn, *, dry_run: bool = False,
         if dry_run:
             continue
         try:
-            delete_user_data(conn, uid)
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (uid,))
+                cur.execute("SELECT 1 FROM user_activity WHERE user_id=%s AND inactive_warned_at <= %s "
+                            "AND last_seen_at < inactive_warned_at AND " + due + " FOR UPDATE",
+                            (uid, delete_before, INACTIVE_MONTHS, now))
+                eligible = bool(cur.fetchone())
+            if not eligible or _premium(conn, uid):
+                conn.rollback()
+                continue
+            _erase(conn, uid, now=now)
             deleted += 1
         except Exception:
+            conn.rollback()
             errors += 1
     result["inactive_to_delete"] = len(to_delete)
     result["inactive_deleted"] = deleted
@@ -648,19 +759,15 @@ def _premium(conn, user_id: int) -> bool:
     counts as Premium: wrongly keeping an account is recoverable, wrongly
     deleting a paying user's history is not."""
     try:
-        from lib.billing import is_premium
-        return bool(is_premium(conn, user_id))
+        from lib.billing import premium_status
+        status = premium_status(conn, user_id)
+        return bool(status["active"] or status["paid"])
     except Exception:
         try:
             conn.rollback()
         except Exception:
             pass
         return True
-
-
-def _months(n: int) -> timedelta:
-    # Retention is "about N months"; 30.44 days per month is precise enough.
-    return timedelta(days=round(n * 30.44))
 
 
 # ---------- Admin channel (FIX_PLAN 3.5) ----------
