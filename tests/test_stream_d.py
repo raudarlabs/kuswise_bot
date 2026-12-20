@@ -948,3 +948,41 @@ def test_launch_offer_and_stale_invoices(env, monkeypatch, locale):
     assert "100" in env.edits[-1][2]
     payments.handle_callback(env.conn, callback("pay:rfy"), profile)
     assert "100" in env.edits[-1][2]
+
+
+@pytest.mark.parametrize("locale", ["uk", "en"])
+def test_private_month_checkout_combines_plan_and_terms(env, monkeypatch, locale):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": locale}
+    payments.handle_command(env.conn, command("/premium"), "/premium", profile)
+    _, text, kb = env.sent[-1]
+    button = kb["inline_keyboard"][0][0]
+    assert "/terms" in text and "/premium" in text and "100" in button["text"]
+    assert button["callback_data"] == "pay:a:m"
+    assert UID not in env.store.terms and not env.tg.of("createInvoiceLink")
+    payments.handle_callback(env.conn, callback(button["callback_data"]), profile)
+    assert env.store.terms[UID] == billing.TERMS_VERSION
+    assert env.edits[-1][3]["inline_keyboard"][0][0]["url"].startswith("https://t.me/")
+    assert len(env.tg.of("createInvoiceLink")) == 1
+    payments.handle_callback(env.conn, callback("pay:o"), profile)
+    button = env.sent[-1][2]["inline_keyboard"][0][0]
+    assert button["url"].startswith("https://t.me/") and "100" in button["text"]
+    assert len(env.tg.of("createInvoiceLink")) == 2
+    assert not env.store.payments
+    first_sub_payment(env)
+    payments.handle_command(env.conn, command("/premium"), "/premium", profile)
+    assert "pay:c" in json.dumps(env.sent[-1][2])
+    assert len(env.tg.of("createInvoiceLink")) == 2
+
+
+def test_month_checkout_retry_and_keyboard_only(env, monkeypatch):
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    profile = {"lang": "uk"}
+    assert "pay:b:m" in json.dumps(payments.premium_screen(env.conn, UID, profile)[1])
+    billing.accept_terms(env.conn, UID)
+    env.tg.responses["createInvoiceLink"] = {"ok": False}
+    payments.handle_command(env.conn, command("/premium"), "/premium", profile)
+    assert "pay:b:m" in json.dumps(env.sent[-1][2])
+    del env.tg.responses["createInvoiceLink"]
+    payments.handle_callback(env.conn, callback("pay:b:m"), profile)
+    assert env.edits[-1][3]["inline_keyboard"][0][0]["url"].startswith("https://t.me/")

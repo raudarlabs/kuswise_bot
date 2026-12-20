@@ -258,7 +258,7 @@ def handle_command(conn, message: dict, cmd: str, profile: dict | None) -> bool:
         return False
     chat_id = message["chat"]["id"]
     if cmd == "/premium":
-        text, kb = premium_screen(conn, uid, profile)
+        text, kb = premium_screen(conn, uid, profile, private_checkout=chat_id == uid)
         send_message(chat_id, text, reply_markup=kb)
         return True
     if cmd == "/paysupport":
@@ -296,7 +296,10 @@ def _can_refund(conn, uid, charge_id=None):
     )
 
 
-def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
+def premium_screen(conn, uid: int, profile, *, private_checkout: bool = False) -> tuple[str, dict]:
+    """Only combine consent and selection when the full offer is shown in private.
+    Other callers (e.g. the planner) reuse just the keyboard, without this text.
+    """
     st = billing.premium_status(conn, uid)
     sub = st.get("subscription")
     if st["active"] and _renewing(st):
@@ -328,6 +331,17 @@ def premium_screen(conn, uid: int, profile) -> tuple[str, dict]:
     else:
         if _resumable(st):
             rows.append([_btn(_t("billing_d.btn_resume_renew", profile), "pay:r")])
+        elif private_checkout and not billing.plan_offered(billing.PLAN_YEAR):
+            stars = billing.PRICE_MONTH_STARS
+            if not billing.terms_accepted(conn, uid):
+                text += "\n\n" + _t("billing_d.checkout_terms", profile, days=billing.REFUND_WINDOW_DAYS)
+                rows.append([_btn(_t("billing_d.btn_agree_month", profile, stars=stars), "pay:a:m")])
+            else:
+                button = _invoice_button(uid, billing.PLAN_MONTH, profile)
+                if not button:
+                    text += "\n\n" + _t("billing_d.invoice_failed", profile)
+                    button = _btn(_t("billing_d.btn_retry", profile), "pay:b:m")
+                rows.append([button])
         else:
             rows.append([_btn(_t("billing_d.btn_month", profile, stars=billing.PRICE_MONTH_STARS), "pay:b:m")])
         if billing.plan_offered(billing.PLAN_YEAR):
@@ -381,7 +395,7 @@ def handle_callback(conn, cb: dict, profile: dict | None) -> None:
     plan = parts[2] if len(parts) > 2 else ""
 
     if action == "o":
-        text, kb = premium_screen(conn, uid, profile)
+        text, kb = premium_screen(conn, uid, profile, private_checkout=chat_id == uid)
         send_message(chat_id, text, reply_markup=kb)
     elif action == "x":
         show(_t("billing_d.closed", profile))
@@ -453,6 +467,17 @@ def _offer_invoice(conn, uid: int, plan: str, profile, show) -> None:
     if plan == billing.PLAN_HALF and not billing.half_price_eligible(conn, uid):
         show(_t("billing_d.precheckout_half_used", profile))
         return
+    button = _invoice_button(uid, plan, profile)
+    if not button:
+        show(_t("billing_d.invoice_failed", profile), {"inline_keyboard": [
+            [_btn(_t("billing_d.btn_retry", profile), f"pay:b:{plan}")],
+        ]})
+        return
+    show(_t(f"billing_d.invoice_ready_{_PLAN_KEYS[plan]}", profile, stars=billing.PLANS[plan]["stars"]),
+         {"inline_keyboard": [[button]]})
+
+
+def _invoice_button(uid: int, plan: str, profile) -> dict | None:
     name = _PLAN_KEYS[plan]
     stars = billing.PLANS[plan]["stars"]
     link = billing.create_invoice_link(
@@ -462,11 +487,8 @@ def _offer_invoice(conn, uid: int, plan: str, profile, show) -> None:
         label=_t(f"billing_d.invoice_label_{name}", profile),
     )
     if not link:
-        show(_t("billing_d.invoice_failed", profile))
-        return
-    show(_t(f"billing_d.invoice_ready_{name}", profile, stars=stars), {"inline_keyboard": [
-        [{"text": _t("billing_d.btn_pay", profile, stars=stars), "url": link}],
-    ]})
+        return None
+    return {"text": _t("billing_d.btn_pay", profile, stars=stars), "url": link}
 
 
 def _refund_check(conn, uid: int, profile, show) -> None:
