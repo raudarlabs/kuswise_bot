@@ -62,8 +62,16 @@ def check():
                           and not host.startswith("ep-autumn-wind") and "," not in host
                           and not cfg.get("hostaddr") and not cfg.get("service"))
         if result["db_name"] and result["neon"]:
-            with psycopg.connect(dsn, connect_timeout=5,
-                                 options="-c default_transaction_read_only=on -c statement_timeout=4000") as c:
+            try:
+                with psycopg.connect(dsn, connect_timeout=5,
+                                     options="-c default_transaction_read_only=on -c statement_timeout=450") as test:
+                    result["checkout_options"] = test.execute("SHOW transaction_read_only").fetchone()[0] == "on"
+            except psycopg.Error as ex:
+                result["checkout_options"] = False
+                result["pool_option_error"] = any(t in str(ex).lower() for t in ("startup parameter", "unsupported", "options"))
+            with psycopg.connect(dsn, connect_timeout=10) as c:
+                c.execute("SET TRANSACTION READ ONLY")
+                c.execute("SET LOCAL statement_timeout='5s'")
                 result["db_verified"] = c.execute("SELECT current_database()='kuswise_staging', "
                                         "current_setting('transaction_read_only')='on'").fetchone() == (True, True)
                 result["has_schema"] = c.execute("SELECT to_regclass('schema_meta') IS NOT NULL").fetchone()[0]
@@ -71,6 +79,11 @@ def check():
                                              "WHERE table_name='user_profiles' AND column_name='activity_level')").fetchone()[0]
     except Exception as error:
         result["db_error"] = type(error).__name__
+        for label, token in (("timeout", "timeout"), ("password", "authentication failed"),
+                             ("not_found", "does not exist"), ("dns", "translate host"),
+                             ("disabled", "disabled"), ("limit", "quota"), ("ssl", "ssl")):
+            if token in str(error).lower():
+                result["db_" + label] = True
     return result
 
 
