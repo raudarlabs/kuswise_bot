@@ -36,7 +36,10 @@ def handle_login_start(conn, chat_id: int, user_id: int, profile: dict | None,
     if not app_auth.enabled(user_id):
         send_message(chat_id, _t("app_login.unavailable", locale))
         return
-    if purpose == "login" and not profile_is_complete(profile):
+    # The isolated QA app has its own age gate and onboarding. The
+    # Telegram code still requires the original device verifier.
+    from lib import stage_qa
+    if purpose == "login" and not profile_is_complete(profile) and not stage_qa.active():
         send_message(chat_id, _t("app_login.need_profile", locale))
         return
     host = _resolve_host()

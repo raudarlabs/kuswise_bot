@@ -110,12 +110,18 @@ def _apple(conn, headers, body: dict) -> tuple[int, dict]:
     return 200, {"token": token, "expires_at": expires.isoformat(), "created": created}
 
 
-def _trace(action: str, status: int, started: float) -> None:
+def _trace(action: str, status: int, started: float, scheme: str, payload: dict) -> None:
     """Staging only: one line per call (action, status, ms; no user), so a
     client stuck in a loop shows which action it repeats."""
     if os.environ.get("VERCEL_ENV") != "preview":
         return
-    info("app_call", action=action[:40], status=status,
+    # Never log arbitrary client-provided strings, Telegram IDs, or token material.
+    action_name = action if action in app_api.ACTIONS or action in ANON_ACTIONS else "other"
+    reason = payload.get("error")
+    info("app_call", action=action_name, status=status,
+         auth=scheme if scheme in ("bearer", "tma") else "none",
+         result=reason if reason in ("unavailable", "unauthorized", "age_required", "premium_required",
+                                    "internal", "bad_request", "too_many_requests") else "other" if status >= 400 else "ok",
          ms=int((time.monotonic() - started) * 1000))
 
 
@@ -207,12 +213,11 @@ class handler(BaseHTTPRequestHandler):
                 conn.close()
             except Exception:
                 pass
-        _trace(action, status, started)
+        _trace(action, status, started, scheme, payload)
         self._send(status, payload)
 
     def _run(self, conn, scheme: str, value: str, user: dict | None, action: str,
              body: dict) -> tuple[int, dict]:
-        from lib import stage_qa
         if action == "auth_exchange":
             return _exchange(conn, self.headers, body)
         if action == "auth_apple":
@@ -224,15 +229,11 @@ class handler(BaseHTTPRequestHandler):
             user = app_auth.user_for_token(conn, value)
             if user is None:
                 return 401, {"ok": False, "error": "unauthorized"}
-            if not stage_qa.member(conn, user["id"]):
-                return 403, {"ok": False, "error": "unavailable"}
             _touch(conn, user)
             return app_api.handle(conn, user, body, via="bearer")
         if user is None:
             return 401, {"ok": False, "error": "unauthorized"}
         if action == "auth_logout":
             return 400, {"ok": False, "error": "bad_request"}
-        if not stage_qa.member(conn, user["id"]):
-            return 403, {"ok": False, "error": "unavailable"}
         _touch(conn, user)
         return app_api.handle(conn, user, body)

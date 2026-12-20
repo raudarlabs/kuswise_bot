@@ -1,13 +1,14 @@
 """Restricted staging preview. Never enable this harness on another branch."""
-import hashlib
-import hmac
 import os
-import time
+import secrets
 from datetime import timedelta
 from functools import lru_cache
 
 HOST = "kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app"
 BOT = "food_djini_bot"
+FEATURES = ("diary_v2=on,wellbeing=on,memory=on,billing=on,privacy_cmds=on,"
+            "growth=on,image_router=on,insights=on,routine=on,app_ui=on,"
+            "app_login=on,apple_login=on,ui_sync=on,age_check=on,teen_mode=on,quota_ledger=on")
 
 
 def active():
@@ -33,9 +34,10 @@ def configure():
                 "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY", "SENTRY_DSN",
                 "ADMIN_PASSWORD", "CRON_SECRET", "KUSWISE_APPLE_SANDBOX"):
         os.environ.pop(key, None)
-    os.environ["FEATURES"] = ("diary_v2=on,wellbeing=on,memory=on,billing=on,privacy_cmds=on,"
-                              "growth=on,image_router=on,insights=on,routine=on,app_ui=on,"
-                              "app_login=on,ui_sync=on,age_check=on,teen_mode=on,quota_ledger=on")
+    # This isolated preview accepts every authenticated tester. A stale
+    # beta list would fail Telegram verification before the app gets a say.
+    os.environ.pop("ALLOWED_USER_IDS", None)
+    os.environ["FEATURES"] = FEATURES
 
 
 @lru_cache(maxsize=1)
@@ -52,22 +54,7 @@ def verified_bot():
         raise RuntimeError("QA identity check unavailable") from None
 
 
-def invite_id(text):
-    # A signed invitation grants access only to the sender's own test profile.
-    key = os.getenv("WEBHOOK_SECRET", "")
-    if not key or not text.startswith("/start qa_"):
-        return None
-    expiry, _, proof = text[10:].partition("_")
-    if (len(expiry) != 10 or not expiry.isascii() or not expiry.isdecimal()
-            or not time.time() < int(expiry) <= time.time() + 7 * 86400):
-        return None
-    expected = hmac.new(key.encode(), ("qa:join:" + expiry).encode(), hashlib.sha256).hexdigest()[:32]
-    if hmac.compare_digest(proof.encode(), expected.encode()):
-        return hashlib.sha256(proof.encode()).digest()
-    return None
-
-
-def member(conn, uid):
+def has_test_settings(conn, uid):
     if not active():
         return True
     return bool(conn.execute("SELECT 1 FROM qa_access WHERE user_id=%s AND valid_until>now()",
@@ -91,23 +78,31 @@ def admit(conn, update):
     msg = update.get("message") or cb.get("message") or {}
     uid = ((cb or msg).get("from") or {}).get("id")
     chat = msg.get("chat") or {}
-    if not uid or chat.get("id") != uid or chat.get("type") != "private" or not verified_bot():
+    if (not active() or type(uid) is not int or uid <= 0 or chat.get("id") != uid
+            or chat.get("type") != "private" or not verified_bot()):
         return False
     text = "" if cb else (msg.get("text") or "").strip()
-    invitation = invite_id(text)
-    if invitation:
-        row = conn.execute("INSERT INTO qa_access(user_id,invite) VALUES (%s,%s) "
-                           "ON CONFLICT DO NOTHING RETURNING user_id", (uid, invitation)).fetchone()
+    # Telegram already authenticated the webhook. Never use a start
+    # parameter as identity. Keep old links working as an ordinary /start.
+    if text.startswith("/start qa_"):
+        msg["text"] = text = "/start"
+    # qa_access now only stores per-chat simulation settings. Expiry resets
+    # the simulated tier, never access to a verified user's own profile.
+    new = False
+    if not has_test_settings(conn, uid):
+        row = conn.execute("""
+            INSERT INTO qa_access(user_id,invite) VALUES (%s,%s)
+            ON CONFLICT (user_id) DO UPDATE SET tier='auto', changed_at=now(),
+                valid_until=now()+interval '30 days'
+            WHERE qa_access.valid_until<=now() RETURNING user_id""", (uid, secrets.token_bytes(32))).fetchone()
         conn.commit()
-        if row:
-            send_message(uid, "KusWise QA · Staging only. AI replies use sample data. No purchases. "
-                              "Use /qa_free, /qa_trial, /qa_premium or /qa_auto.")
-        # Never persist an invitation in signup attribution.
-        msg["text"] = "/start"
-    if not member(conn, uid):
-        return False
-    if msg.get("text") == "/start" and not cb:
-        install_menu(uid, (msg.get("from") or {}).get("language_code"))
+        new = bool(row)
+    if new or text == "/start":
+        from lib import i18n
+        lang = i18n.normalize_lang(((cb or msg).get("from") or {}).get("language_code"))
+        install_menu(uid, lang)
+        if new:
+            send_message(uid, i18n.t("qa.welcome", locale=lang))
     modes = {"/qa_free": "free", "/qa_trial": "trial", "/qa_premium": "premium", "/qa_auto": "auto"}
     if text in modes:
         conn.execute("UPDATE qa_access SET tier=%s,changed_at=now() WHERE user_id=%s", (modes[text], uid))

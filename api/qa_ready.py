@@ -72,7 +72,12 @@ def check():
                           and not cfg.get("hostaddr") and not cfg.get("service"))
         if result["db_name"] and result["neon"]:
             from lib import database, stage_qa, config, flags
+            from lib import apple_login
             result["harness"] = stage_qa.active()
+            result["apple_login"] = flags.mode("apple_login") == "on"
+            result["app_login"] = flags.mode("app_login") == "on"
+            result["apple_bundle"] = "app.kuswise.ios" in apple_login.bundle_ids()
+            result["legacy_restriction"] = bool(config.ALLOWED_USER_IDS)
             result["outbound_locked"] = not any((config.OPENAI_API_KEY, config.CRON_SECRET,
                                                 config.ADMIN_NOTIFY_CHAT_ID, os.getenv("QSTASH_TOKEN")))
             result["qa_flags"] = all(flags.mode(f) == "on" for f in
@@ -129,7 +134,7 @@ def enrollment(expiry, status, *, sync=False):
         uid = row[0]
         result = dict(checked=True, enrolled=True, automatic=row[2], started=row[3],
                       age_present=row[4], menu_stamped=row[5],
-                      api_admission=stage_qa.member(c, uid) and flags.is_enabled("app_ui", uid),
+                      api_admission=flags.is_enabled("app_ui", uid),
                       premium_read=isinstance(billing.premium_status(c, uid).get("active"), bool))
     with httpx.Client(timeout=5, trust_env=False) as client:
         base = "https://api.telegram.org/bot" + os.environ["TELEGRAM_BOT_TOKEN"]
