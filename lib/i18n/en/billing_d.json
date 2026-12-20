@@ -1,4 +1,6 @@
 {
+  "billing_d.public_terms": "<b>KusWise Premium on Telegram</b>\n\nYour one-time {days}-day trial starts on your first visit after the update. Send a message to the bot, tap a button in the chat or open the Mini App. The trial ends without a charge.\n\nIf you confirm a purchase in Telegram, you pay {stars} ⭐ immediately for 30 days. It renews at {stars} ⭐ every 30 days until cancelled. Turn off renewal in /premium to keep access until the end of the paid period.\n\nRequest a refund of your first payment within {refund_days} days via /paysupport. A refund ends the paid period. Contact us via /paysupport for payment help. Telegram support cannot assist with purchases in this bot.\n\n<a href=\"https://kuswise.com/terms\">KusWise terms of use</a> · /privacy",
+  "billing_d.privacy_link": "<a href=\"https://kuswise.com/privacy\">KusWise privacy policy</a>",
   "billing_d.launch_offer": "<b>Launch offer · over 60% off</b>\n<s>{base} ⭐</s>  <b>{stars} ⭐ for 30 days</b>\nSave {saving} ⭐ off the standard price. Subscribe before KusWise launches on iPhone to keep this rate. Renews at {stars} ⭐ every 30 days until cancelled.",
   "billing_d.ios_joined": "You’re on the list. I’ll send one message when KusWise launches on iPhone. Send /stopiphone to opt out.",
   "billing_d.ios_left": "Your iPhone launch alert is off.",

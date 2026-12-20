@@ -54,7 +54,7 @@ GRACE_HOURS = 24              # after a renewal is due / failed
 REFUND_WINDOW_DAYS = 7        # first Premium payment, no questions (terms §4)
 SELF_SERVE_REFUND = True      # refund the first payment from /paysupport without the owner
 SUPPORT_RESPONSE_DAYS = 2     # legal {support_response_days}
-TERMS_VERSION = "2026-12-20-launch-100"  # bump when legal/*/terms.md changes
+TERMS_VERSION = "2026-12-20-public-100"  # bump when legal/*/terms.md changes
 
 SUBSCRIPTION_PERIOD_S = 2592000  # the only period Telegram allows (30 days)
 SUBSCRIPTION_MAX_STARS = 10000   # Telegram limit for a subscription price
@@ -763,16 +763,13 @@ def trial_eligible(conn, user_id: int) -> bool:
     return store.has_grant(int(user_id), GRANT_TRIAL) is None and not store.list_payments(int(user_id))
 
 
-def trial_on_visit(conn, uid, profile=None):
-    """A returning Telegram user activates a trial only by interacting."""
+def trial_on_visit(conn, uid):
+    """First private Telegram interaction or authenticated Mini App visit.
+    No onboarding prerequisite. The trial index arbitrates concurrent opens.
+    """
     if not uid or uid <= 0 or not flags.is_enabled("billing", uid):
         return None
-    from lib.database import get_profile, profile_is_complete
     try:
-        if profile is None:
-            profile = get_profile(conn, uid)
-        if not profile_is_complete(profile):
-            return None
         return start_trial_if_eligible(conn, uid)
     except Exception as exc:
         conn.rollback()
@@ -781,9 +778,8 @@ def trial_on_visit(conn, uid, profile=None):
 
 
 def start_trial_if_eligible(conn, user_id: int, now: datetime | None = None) -> datetime | None:
-    """Start the 7-day trial (N12). Meant to be called right after the
-    user's first saved meal (stream E's meal flow) and from the /premium
-    button. Idempotent (one trial per user, unique index). Returns the
+    """Start on first visit, with meal save and /premium as fallbacks.
+    Idempotent (one trial per user, unique index). Returns the
     trial end, or None when not started (flag off, already used, paid)."""
     if not flags.is_enabled("billing", user_id):
         return None

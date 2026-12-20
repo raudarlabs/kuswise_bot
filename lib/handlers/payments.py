@@ -252,11 +252,34 @@ def _on_support_text(conn, message: dict) -> None:
 # /premium and /paysupport
 # ---------------------------------------------------------------------------
 
+def visit_chat(conn, user, profile=None, *, show_notice=True):
+    """Respond only to the private interaction that started a trial."""
+    uid = user.get("id")
+    end = billing.trial_on_visit(conn, uid)
+    if not end or not show_notice:
+        return
+    try:
+        profile = profile or get_profile(conn, uid) or {"lang": i18n_mod.normalize_lang(user.get("language_code"))}
+        send_message(uid, _t("billing_d.trial_started", profile, days=billing.TRIAL_DAYS, date=_date(end, profile)))
+    except Exception as exc:
+        conn.rollback()
+        error("trial_notice_failed", user_id=uid, exc=exc)
+
+
 def handle_command(conn, message: dict, cmd: str, profile: dict | None) -> bool:
     uid = (message.get("from") or {}).get("id")
     if not flags.is_enabled("billing", uid):
         return False
     chat_id = message["chat"]["id"]
+    # Public payment terms must work independently of the privacy tools pilot.
+    if cmd == "/terms" and not billing.plan_offered(billing.PLAN_YEAR):
+        send_message(chat_id, _t("billing_d.public_terms", profile,
+                                 days=billing.TRIAL_DAYS, stars=billing.PRICE_MONTH_STARS,
+                                 refund_days=billing.REFUND_WINDOW_DAYS))
+        return True
+    if cmd == "/privacy" and not flags.is_enabled("privacy_cmds", uid):
+        send_message(chat_id, _t("billing_d.privacy_link", profile))
+        return True
     if cmd == "/premium":
         text, kb = premium_screen(conn, uid, profile, private_checkout=chat_id == uid)
         send_message(chat_id, text, reply_markup=kb)

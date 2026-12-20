@@ -228,7 +228,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
     fiber, sugar = _fiber_sugar_targets(ctx.profile, int(day_t.get("calories") or 2000))
     streak = get_streak(ctx.conn, ctx.user_id) or {}
     if ctx.via == "tma":
-        billing.trial_on_visit(ctx.conn, ctx.user_id, ctx.profile)
+        billing.trial_on_visit(ctx.conn, ctx.user_id)
     try:
         prem = billing.premium_status(ctx.conn, ctx.user_id)
     except Exception:

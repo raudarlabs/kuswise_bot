@@ -517,8 +517,10 @@ def process_update(update: dict) -> None:
             cb_msg = update["callback_query"].get("message") or {}
             cb_chat_id = (cb_msg.get("chat") or {}).get("id")
             ui_sync.begin(cb_user_id, cb_chat_id)
-            if cb_chat_id == cb_user_id and not (update["callback_query"].get("data") or "").startswith("prv:"):
-                billing.trial_on_visit(conn, cb_user_id)
+            cb_data = update["callback_query"].get("data") or ""
+            if (cb_chat_id == cb_user_id and cb_data
+                    and not cb_data.startswith(("prv:", "nudge:off", "pay:w", "pay:rf", "pay:x", "pay:t"))):
+                _payments.visit_chat(conn, update["callback_query"]["from"], show_notice=cb_data != "pay:o")
             handle_callback(conn, update["callback_query"])
             return
 
@@ -615,8 +617,16 @@ def process_update(update: dict) -> None:
                 key = "billing_d.ios_joined" if enabled else "billing_d.ios_left"
                 send_message(chat_id, i18n_mod.t(key, locale=locale))
                 return
-            if not text.lower().startswith(("/delete", "/privacy", "/terms", "/export", "/paysupport")):
-                billing.trial_on_visit(conn, user_id, profile)
+            cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+            # Ignore Telegram service events, opt-outs, data and support requests.
+            if (not user.get("is_bot") and any(message.get(k) for k in (
+                    "text", "photo", "voice", "audio", "video", "document", "sticker", "video_note", "animation"))
+                    and cmd not in (*privacy_handlers.COMMANDS, "/paysupport", "/stop", "/cancel", "/mute")):
+                _payments.visit_chat(conn, user, profile, show_notice=cmd != "/premium")
+            if cmd in ("/premium", "/paysupport", "/terms", "/privacy"):
+                locale_profile = profile or {"lang": i18n_mod.normalize_lang(user.get("language_code"))}
+                if _payments.handle_command(conn, message, cmd, locale_profile):
+                    return
         # stream J: invite link /start ref_<code> (N14). Records the inviter
         # for a brand-new user only; onboarding (stream E) runs as usual.
         if is_start and user_id and source.startswith(_referrals.PREFIX):
@@ -1042,6 +1052,10 @@ def _dispatch_callback(conn, cb: dict) -> None:
     if data.startswith(routine_handlers.PREFIX):  # daily routine, reminder buttons (flag `routine`)
         routine_handlers.handle_callback(conn, cb)
         return
+    # Billing and payment support must also work before onboarding.
+    if data.startswith("pay:"):
+        _payments.handle_callback(conn, cb, get_profile(conn, cb["from"]["id"]))
+        return
     # Everything below requires a completed profile.
     user_id = cb["from"]["id"]
     profile = get_profile(conn, user_id)
@@ -1101,8 +1115,6 @@ def _dispatch_callback(conn, cb: dict) -> None:
         handle_ai_menu_callback(conn, cb, profile)
     elif data.startswith("rec:"):
         handle_recipes_callback(conn, cb, profile)
-    elif data.startswith("pay:"):  # stream D
-        _payments.handle_callback(conn, cb, profile)
     elif data.startswith("mem:"):  # stream H: /memory card, "remember?" buttons
         from lib.handlers.ask import handle_memory_callback
         handle_memory_callback(conn, cb, profile)

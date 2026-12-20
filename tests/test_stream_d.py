@@ -917,19 +917,17 @@ def test_wrong_refund_event_owner_cannot_revoke_grant(env):
     assert billing.is_premium(env.conn, UID)
 
 
-def test_trial_starts_on_first_visit_only_for_enabled_returning_users(env, monkeypatch):
+def test_trial_starts_on_first_visit_only_for_enabled_users(env, monkeypatch):
     monkeypatch.setenv("FEATURE_TESTERS", str(UID))
-    profile = {"onboarding_step": "done", "daily_calorie_target": 2200}
-    assert not billing.trial_on_visit(env.conn, OTHER, profile)
-    assert not billing.trial_on_visit(env.conn, UID, {})
-    assert not billing.trial_on_visit(env.conn, -1, profile)
-    assert billing.trial_on_visit(env.conn, UID, profile) == T0 + timedelta(days=7)
-    assert not billing.trial_on_visit(env.conn, UID, profile)
+    assert not billing.trial_on_visit(env.conn, OTHER)
+    assert not billing.trial_on_visit(env.conn, -1)
+    assert billing.trial_on_visit(env.conn, UID) == T0 + timedelta(days=7)
+    assert not billing.trial_on_visit(env.conn, UID)
     env.clock.advance(days=8)
-    assert not billing.trial_on_visit(env.conn, UID, profile)
+    assert not billing.trial_on_visit(env.conn, UID)
     assert not billing.is_premium(env.conn, UID)
     monkeypatch.setenv("FEATURE_TESTERS", str(OTHER))
-    assert billing.trial_on_visit(env.conn, OTHER, profile) == T0 + timedelta(days=15)
+    assert billing.trial_on_visit(env.conn, OTHER) == T0 + timedelta(days=15)
 
 
 @pytest.mark.parametrize("locale", ["uk", "en"])
@@ -986,3 +984,66 @@ def test_month_checkout_retry_and_keyboard_only(env, monkeypatch):
     del env.tg.responses["createInvoiceLink"]
     payments.handle_callback(env.conn, callback("pay:b:m"), profile)
     assert env.edits[-1][3]["inline_keyboard"][0][0]["url"].startswith("https://t.me/")
+
+
+@pytest.fixture
+def public_bot(env, monkeypatch):
+    import api.webhook as wh
+    monkeypatch.setenv("FEATURES", "billing=on,privacy_cmds=testers,app_ui=on,diary_v2=on")
+    monkeypatch.setenv("FEATURE_TESTERS", "999999")
+    monkeypatch.setenv("BILLING_MONTH_ONLY", "1")
+    monkeypatch.setattr(wh, "get_conn", lambda: env.conn)
+    monkeypatch.setattr(wh, "_is_allowed", lambda uid: True)
+    monkeypatch.setattr(wh, "_claim", lambda *a: True)
+    monkeypatch.setattr(wh, "_reject_cb", lambda *a: pytest.fail("unexpected rejection"))
+    for name in ("init_db", "cleanup_stale_pending", "cleanup_stale_analyses", "cleanup_stale_chat",
+                 "upsert_user", "get_profile", "handle_start"):
+        monkeypatch.setattr(wh, name, lambda *a, **kw: None)
+    monkeypatch.setattr(wh._notify, "touch_active", lambda *a: None)
+    monkeypatch.setattr(wh, "send_message", lambda *a, **kw: pytest.fail("unexpected Telegram send"))
+    return wh
+
+
+def test_public_bot_first_contact_before_profile_and_repeat_visit(env, public_bot):
+    for cmd in ("/terms", "/privacy", "/paysupport"):
+        public_bot.process_update({"message": command(cmd)})
+        assert "TBD" not in env.sent[-1][1]
+    assert "kuswise.com/terms" in env.sent[0][1] and "100" in env.sent[0][1]
+    assert "kuswise.com/privacy" in env.sent[1][1]
+    assert not env.store.grants
+    public_bot.process_update({"message": command("/start")})
+    assert billing.premium_until(env.conn, UID) == T0 + timedelta(days=7)
+    assert not billing.is_premium(env.conn, OTHER)
+    assert uk("billing_d.trial_started", days=7, date="08.02.2027") in env.sent[-1][1]
+    env.clock.advance(days=2)
+    public_bot.process_update({"message": command("/premium")})
+    assert billing.premium_until(env.conn, UID) == T0 + timedelta(days=7)
+    assert "pay:a:m" in json.dumps(env.sent[-1][2])
+    public_bot.process_update({"callback_query": callback("pay:a:m")})
+    assert env.tg.of("createInvoiceLink")[0]["prices"][0]["amount"] == 100
+    assert not env.store.payments
+    public_bot.process_update({"callback_query": callback("pay:o", OTHER)})
+    assert billing.premium_until(env.conn, OTHER) == T0 + timedelta(days=9)
+    env.clock.advance(days=8)
+    public_bot.process_update({"message": command("/start")})
+    assert not billing.is_premium(env.conn, UID)
+    assert len(env.store.grants) == 2
+
+
+def test_miniapp_first_visit_shares_trial_with_chat(env, public_bot, monkeypatch):
+    from lib import app_api, targets, database
+    monkeypatch.setattr(targets, "for_day", lambda *a: {})
+    monkeypatch.setattr(database, "get_streak", lambda *a: {})
+    monkeypatch.setattr(database, "get_water_target", lambda *a: 2000)
+    monkeypatch.setattr(app_api, "_settings", lambda ctx: {})
+    monkeypatch.setattr(app_api, "_history_policy", lambda ctx: (14, 0))
+    user = {"id": UID}
+    assert not app_api.act_me(app_api.Ctx(env.conn, user, {}, via="bearer"), {})[1]["premium"]["active"]
+    ctx = app_api.Ctx(env.conn, user, {}, via="tma")
+    _, me = app_api.act_me(ctx, {})
+    assert me["premium"]["trial"] and me["features"]["billing"]
+    env.clock.advance(days=1)
+    assert app_api.act_me(ctx, {})[1]["premium"] == me["premium"]
+    public_bot.process_update({"message": command("/premium")})
+    assert len(env.store.grants) == 1
+    assert billing.premium_until(env.conn, UID) == T0 + timedelta(days=7)
