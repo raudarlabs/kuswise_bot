@@ -74,6 +74,17 @@ def member(conn, uid):
                              (uid,)).fetchone())
 
 
+def install_menu(uid, language="en"):
+    """The age gate can return before the ordinary profile menu sync."""
+    from lib import telegram_helpers as tg
+    if not active() or not verified_bot() or not isinstance(uid, int) or uid <= 0:
+        return False
+    locale = "uk" if language == "uk" else "en"
+    if not tg._dashboard_url(locale, uid).startswith("https://" + HOST + "/app/?"):
+        return False
+    return bool(tg.set_chat_menu_button(uid, locale=locale, timeout=4).get("ok"))
+
+
 def admit(conn, update):
     from lib.telegram_helpers import send_message
     cb = update.get("callback_query") or {}
@@ -95,6 +106,8 @@ def admit(conn, update):
         msg["text"] = "/start"
     if not member(conn, uid):
         return False
+    if msg.get("text") == "/start" and not cb:
+        install_menu(uid, (msg.get("from") or {}).get("language_code"))
     modes = {"/qa_free": "free", "/qa_trial": "trial", "/qa_premium": "premium", "/qa_auto": "auto"}
     if text in modes:
         conn.execute("UPDATE qa_access SET tier=%s,changed_at=now() WHERE user_id=%s", (modes[text], uid))

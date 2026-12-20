@@ -26,6 +26,11 @@ def authorized(headers, action="readiness"):
     return hmac.compare_digest(expected.encode(), headers.get("X-QA-Proof", "").encode())
 
 
+def app_menu(menu):
+    url = urlsplit(menu.get("web_app", {}).get("url", ""))
+    return menu.get("type") == "web_app" and (url.scheme, url.netloc, url.path) == ("https", HOST, "/app/")
+
+
 def check():
     import httpx
     import psycopg
@@ -54,7 +59,7 @@ def check():
                     hook = tg("getWebhookInfo")
                     result.update(webhook=hook.get("url") == "https://" + HOST + "/api/webhook",
                                   pending=hook.get("pending_update_count", 0),
-                                  menu=urlsplit(tg("getChatMenuButton").get("web_app", {}).get("url","")).hostname == HOST)
+                                  menu=app_menu(tg("getChatMenuButton")))
         except Exception:
             result["telegram_error"] = True
     try:
@@ -98,8 +103,8 @@ def check():
     return result
 
 
-def enrollment(expiry, status):
-    """Read-only test of one issued invitation. Return checks, never chat IDs or profile contents."""
+def enrollment(expiry, status, *, sync=False):
+    """Only an independently signed POST can sync the menu of this invitation."""
     from lib import database, stage_qa, billing, flags
     import httpx
     required = ("db_verified", "bot_verified", "webhook", "outbound_locked", "qa_access", "schema_current")
@@ -115,7 +120,7 @@ def enrollment(expiry, status):
         if c.execute("SELECT current_database()").fetchone()[0] != STAGING_DB:
             return {"checked": False}
         row = c.execute("""SELECT q.user_id, q.valid_until>now(), q.tier='auto',
-                              u.user_id IS NOT NULL, p.age IS NOT NULL, p.tg_menu_rev IS NOT NULL
+                              u.user_id IS NOT NULL, p.age IS NOT NULL, p.tg_menu_rev IS NOT NULL, p.lang
                            FROM qa_access q LEFT JOIN users u ON u.user_id=q.user_id
                            LEFT JOIN user_profiles p ON p.user_id=q.user_id
                            WHERE q.invite=%s""", (fingerprint,)).fetchone()
@@ -132,17 +137,26 @@ def enrollment(expiry, status):
         if bot.get("username") != BOT:
             return {"checked": False}
         result["public_bot_id"] = bot.get("id")
-        menu = client.post(base + "/getChatMenuButton", json={"chat_id": uid}).json().get("result") or {}
+
+        def current_menu():
+            menu = client.post(base + "/getChatMenuButton", json={"chat_id": uid}).json().get("result") or {}
+            if menu.get("type") == "default":
+                return client.get(base + "/getChatMenuButton").json().get("result") or {}
+            return menu
+
+        menu = current_menu()
         result["private_menu_read"] = bool(menu)
-        if menu.get("type") == "default":
-            menu = client.get(base + "/getChatMenuButton").json().get("result") or {}
-        url = urlsplit(menu.get("web_app", {}).get("url", ""))
-        result["private_menu_correct"] = (url.scheme == "https" and url.netloc == HOST and url.path == "/app/")
+        if sync and menu and not app_menu(menu) and result["api_admission"] and result["started"]:
+            result["sync_ok"] = stage_qa.install_menu(uid, row[6])
+            menu = current_menu()
+        result["private_menu_correct"] = app_menu(menu)
     return result
 
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        if self.headers.get("X-QA-Invite-Expiry"):
+            return self._report(sync=True)
         # Fixed, idempotent migration only. No SQL, user or connection selector in input.
         if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers, "init-staging"):
             self.send_response(404)
@@ -163,8 +177,11 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        self._report(sync=False)
+
+    def _report(self, *, sync):
         expiry = self.headers.get("X-QA-Invite-Expiry", "")
-        action = "enrollment:" + expiry if expiry else "readiness"
+        action = ("sync-menu:" if sync else "enrollment:") + expiry if expiry else "readiness"
         if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers, action):
             self.send_response(404)
             self.end_headers()
@@ -172,7 +189,7 @@ class handler(BaseHTTPRequestHandler):
         status = check()
         if expiry:
             try:
-                status = enrollment(expiry, status)
+                status = enrollment(expiry, status, sync=sync)
             except Exception:
                 status = {"checked": False}
         body = json.dumps(status).encode()

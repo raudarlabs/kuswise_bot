@@ -38,7 +38,9 @@ def main():
         e.text(command(-10))
         assert not stage_qa.member(conn, uid)
         invite = command(300)
-        e.text(invite)
+        with patch("lib.telegram_helpers.set_chat_menu_button", return_value={"ok": True}) as set_menu:
+            e.text(invite)
+            assert set_menu.call_count == 1 and set_menu.call_args.args == (uid,)
         assert stage_qa.member(conn, uid)
         stamp = invite.split("_")[1]
         status = dict.fromkeys(("db_verified", "bot_verified", "webhook", "outbound_locked", "qa_access",
@@ -57,6 +59,20 @@ def main():
             checked = qa_ready.enrollment(stamp, status)
         assert checked["enrolled"] and checked["private_menu_correct"] and checked["api_admission"]
         assert all(type(v) is bool for k, v in checked.items() if k != "public_bot_id")
+        from lib import telegram_helpers
+        with patch("httpx.Client") as client, patch.object(
+                telegram_helpers, "set_chat_menu_button", return_value={"ok": True}) as set_menu:
+            client.return_value.__enter__.return_value = mock
+            wrong = MagicMock()
+            wrong.json.return_value = {"result": {"type": "commands"}}
+            good = mock.post.return_value
+            mock.post.side_effect = [wrong, wrong, good, good]
+            assert not qa_ready.enrollment(stamp, status)["private_menu_correct"]
+            set_menu.assert_not_called()
+            assert qa_ready.enrollment(stamp, status, sync=True)["private_menu_correct"]
+            assert qa_ready.enrollment(stamp, status, sync=True)["private_menu_correct"]
+            mock_locale = "uk" if (database.get_profile(conn, uid) or {}).get("lang") == "uk" else "en"
+            set_menu.assert_called_once_with(uid, locale=mock_locale, timeout=4)
         print("ok scoped enrollment and private menu")
         e.text(invite, uid=uid + 1)
         assert not stage_qa.member(conn, uid + 1)
