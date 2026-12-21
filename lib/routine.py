@@ -350,7 +350,10 @@ def plan(conn, user_id: int, profile: dict | None, prefs: Prefs | None = None,
     today = now.astimezone(tz).date()
     pending = {j.dedupe_key for j in scheduler.pending(conn, user_id, JOB_KIND)}
     added = 0
+    from lib import stage_qa
     for slot in prefs.slots():
+        if stage_qa.active() and not slot.startswith("m:"):
+            continue
         hh, mm = map(int, slot[2:].split(":"))
         for offset in (0, 1, 2):
             d = today + timedelta(days=offset)
@@ -476,6 +479,10 @@ def _deliver(conn, job, profile: dict) -> str:
     slot = str(payload.get("slot") or "")
     snoozed = bool(payload.get("snooze"))
     kind = slot[:1]
+    from lib import stage_qa
+    if stage_qa.active() and (kind != "m" or profile.get("onboarding_step") != "done"
+                              or (profile.get("age") or 0) < 18):
+        return "off"
     if prefs.paused_at or not valid_time(slot[2:]) or kind not in ("m", "w"):
         return "off"
     if (kind == "m" and not prefs.meals_on) or (kind == "w" and not prefs.water_on):
@@ -495,6 +502,8 @@ def _deliver(conn, job, profile: dict) -> str:
         unanswered = 0
     if unanswered >= PAUSE_AFTER:
         pause(conn, uid)
+        if stage_qa.active():
+            return "paused"
         try:
             send_message(uid, _t("routine.paused_auto", locale), reply_markup={"inline_keyboard": [[
                 _btn(_t("routine.btn_resume", locale), f"{PREFIX}resume")]]})
@@ -521,8 +530,13 @@ def _deliver(conn, job, profile: dict) -> str:
     save(conn, uid, unanswered=unanswered + 1, last_sent_at=now)
 
     try:
-        status, resp = notify.send(conn, uid, notify_kind, profile=profile, text=text,
-                                   telegram=lambda: send_message(uid, text, reply_markup=markup))
+        def telegram():
+            return send_message(uid, text, reply_markup=markup)
+        if stage_qa.active():
+            from lib import stage_meals
+            status, resp = stage_meals.deliver(conn, uid, profile, text, telegram)
+        else:
+            status, resp = notify.send(conn, uid, notify_kind, profile=profile, text=text, telegram=telegram)
         if status != "sent":
             return status
         if is_blocked_response(resp):

@@ -165,6 +165,52 @@ def main():
                 pred=lambda b: b["premium"]["active"] and not b["premium"]["trial"])
         a.check("Premium by default", a.call(base, session, {"action": "me"}),
                 pred=lambda b: b["premium"]["active"] and not b["premium"]["trial"])
+        from datetime import datetime, timedelta, timezone
+        from lib import push, routine, scheduler, stage_meals
+        from unittest.mock import Mock
+        device = "ExpoPushToken[DisposableTestPhone]"
+        a.check("register staging iOS", a.call(base, session, {
+            "action": "push_register", "token": device, "platform": "ios"}))
+        push.register(conn, other, "ExpoPushToken[LoggedOutPhone]", "ios", login_hash="missing")
+        assert push.tokens(conn, other) == [device]
+        assert scheduler.wake_url() == stage_qa.MEAL_URL
+        with patch.object(stage_meals, "DATABASE", conn.info.dbname), \
+                patch.object(scheduler, "qstash_enabled", return_value=True), \
+                patch.object(scheduler, "publish_wakeup", return_value=True) as publish, \
+                patch.object(routine, "is_night", return_value=False), \
+                patch("lib.telegram_helpers.send_message", return_value={"ok": True}) as tg_send, \
+                patch("lib.telegram_helpers._http") as transport:
+            transport.return_value.post.return_value.json.return_value = {"data": [{"status":"ok", "id":"test-ticket"}]}
+            routine.save(conn, other, meals_on=True, meals=[{"time":"12:05", "type":"lunch"}])
+            now = datetime.now(timezone.utc)
+            args = {"expires_at":now + timedelta(minutes=5)}
+            due = now - timedelta(seconds=1)
+            water = scheduler.schedule(conn, routine.JOB_KIND, other, due, {"slot":"w:12:05"}, **args)
+            assert not publish.called
+            job = scheduler.schedule(conn, routine.JOB_KIND, other, due, {"slot":"m:12:05"}, **args)
+            assert publish.call_count == 1
+            assert stage_meals.tick(conn, water)["claimed"] == 0
+            assert stage_meals.tick(conn, job)["done"] == 1
+            assert stage_meals.tick(conn, job)["claimed"] == 0
+            assert tg_send.call_count == 1 and tg_send.call_args.args[0] == other
+            post = transport.return_value.post
+            assert post.call_count == 1 and post.call_args.args[0] == push.SEND_URL
+            assert [item["to"] for item in post.call_args.kwargs["json"]] == [device]
+            assert sorted(conn.execute("SELECT channel,status FROM notify_log WHERE user_id=%s AND "
+                                      "kind='meal_reminder'", (other,)).fetchall()) == [
+                                      ("push", "pushed"), ("telegram", "sent")]
+            assert not push.send(conn, other, "test", "test", {"kind":"other"}, 10, "other")
+            assert post.call_count == 1
+            routine.save(conn, other, meals_on=False)
+            other_job = scheduler.schedule(conn, routine.JOB_KIND, other, due, {"slot":"m:13:05"}, **args)
+            assert stage_meals.tick(conn, other_job)["done"] == 1
+            assert post.call_count == tg_send.call_count == 1
+            assert not push.tokens(conn, uid)
+            assert not push.tokens(conn, apple_uid)
+            fallback = Mock(return_value={"ok": True})
+            assert stage_meals.deliver(conn, apple_uid, {}, "test", fallback)[0] == "dropped"
+            fallback.assert_not_called()
+        print("ok meal-only staging queue, private Telegram plus signed-in iOS, duplicate and opt-out")
         # Local DB and fake SDK responses only. Exercise real request construction and accounting.
         with patch.object(staging_ai, "DB", conn.info.dbname), patch.object(config, "OPENAI_MAX_RETRIES", 0), \
                 patch.object(config, "OPENAI_API_KEY", "offline"), \

@@ -57,8 +57,15 @@ def drop_for_user(conn, user_id: int) -> None:
 def tokens(conn, user_id: int) -> list[str]:
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT token FROM push_devices WHERE user_id = %s ORDER BY created_at DESC",
-                        (user_id,))
+            from lib import stage_qa
+            if stage_qa.active():
+                cur.execute("""SELECT d.token FROM push_devices d JOIN app_tokens a
+                    ON a.token_hash=d.login_hash AND a.user_id=d.user_id
+                    WHERE d.user_id=%s AND d.platform='ios' AND a.revoked_at IS NULL
+                    AND a.expires_at>now() ORDER BY d.created_at DESC""", (user_id,))
+            else:
+                cur.execute("SELECT token FROM push_devices WHERE user_id = %s ORDER BY created_at DESC",
+                            (user_id,))
             return [r[0] for r in cur.fetchall() or []]
     except Exception:
         try:
@@ -74,8 +81,11 @@ def has_device(conn, user_id: int) -> bool:
 
 def _post(url: str, payload) -> dict | None:
     from lib import stage_qa
-    if stage_qa.active():
-        return None
+    if stage_qa.active() and url != RECEIPTS_URL:
+        if (url != SEND_URL or not isinstance(payload, list) or not payload
+                or any(m.get("data", {}).get("kind") != "meal_reminder" for m in payload)
+                or not stage_qa.verified_bot()):
+            return None
     try:
         from lib.telegram_helpers import _http
         resp = _http().post(url, json=payload, timeout=15,

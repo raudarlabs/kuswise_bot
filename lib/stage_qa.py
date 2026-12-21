@@ -6,6 +6,7 @@ from functools import lru_cache
 
 HOST = "kuswise-bot-git-staging-vicgorlenko-6241s-projects.vercel.app"
 BOT = "food_djini_bot"
+MEAL_URL = "https://" + HOST + "/api/cron_scheduler"
 FEATURES = ("diary_v2=on,wellbeing=on,memory=on,billing=on,privacy_cmds=on,"
             "growth=on,image_router=on,insights=on,routine=on,app_ui=on,"
             "app_login=on,apple_login=on,ui_sync=on,age_check=on,teen_mode=on,quota_ledger=on")
@@ -32,8 +33,8 @@ def configure():
         raise RuntimeError("wrong QA database")
     # Branch-scoped preview credential only. Never use a custom provider URL or retry a paid call.
     os.environ["OPENAI_MAX_RETRIES"] = "0"
-    for key in ("POSTGRES_URL", "OPENAI_BASE_URL", "ADMIN_NOTIFY_CHAT_ID", "QSTASH_TOKEN",
-                "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY", "SENTRY_DSN",
+    os.environ["SCHEDULER_WAKE_URL"] = MEAL_URL
+    for key in ("POSTGRES_URL", "OPENAI_BASE_URL", "ADMIN_NOTIFY_CHAT_ID", "SENTRY_DSN",
                 "ADMIN_PASSWORD", "CRON_SECRET", "KUSWISE_APPLE_SANDBOX"):
         os.environ.pop(key, None)
     # This isolated preview accepts every authenticated tester. A stale

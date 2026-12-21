@@ -326,7 +326,9 @@ def schedule(conn, kind: str, user_id: Optional[int], due: datetime | timedelta,
         cur.execute(_SQL_INSERT, params)
         job_id = int(cur.fetchone()[0])
     conn.commit()
-    publish_wakeup(job_id, due_at)
+    from lib import stage_qa
+    if not stage_qa.active() or (kind == "routine.remind" and str((payload or {}).get("slot", "")).startswith("m:")):
+        publish_wakeup(job_id, due_at)
     return job_id
 
 
@@ -484,6 +486,9 @@ def qstash_enabled() -> bool:
 
 
 def wake_url() -> str:
+    from lib import stage_qa
+    if stage_qa.active():
+        return stage_qa.MEAL_URL
     url = (os.environ.get("SCHEDULER_WAKE_URL") or "").strip()
     if url:
         return url
@@ -502,6 +507,8 @@ def publish_wakeup(job_id: int, due_at: datetime, *, poster=None) -> bool:
             import httpx
             poster = httpx.post
         base = (os.environ.get("QSTASH_URL") or "https://qstash.upstash.io").rstrip("/")
+        from lib import stage_qa
+        namespace = "kw-stage-meal" if stage_qa.active() else "kw-job"
         not_before = int(_utc(due_at).timestamp()) + 2
         resp = poster(
             f"{base}/v2/publish/{wake_url()}",
@@ -509,7 +516,7 @@ def publish_wakeup(job_id: int, due_at: datetime, *, poster=None) -> bool:
                 "Authorization": f"Bearer {os.environ['QSTASH_TOKEN']}",
                 "Content-Type": "application/json",
                 "Upstash-Not-Before": str(not_before),
-                "Upstash-Deduplication-Id": f"kw-job-{job_id}-{not_before}",
+                "Upstash-Deduplication-Id": f"{namespace}-{job_id}-{not_before}",
                 "Upstash-Retries": "3",
             },
             content=json.dumps({"job_id": job_id}),

@@ -82,7 +82,11 @@ class handler(BaseHTTPRequestHandler):
             self._reply(401, {"ok": False})
             return
         try:
-            result = run_scheduler(source="qstash")
+            from lib import stage_qa
+            if stage_qa.active():
+                result = run_scheduler(source="qstash", job_id=json.loads(body)["job_id"])
+            else:
+                result = run_scheduler(source="qstash")
             code = 200
         except Exception as exc:
             error("cron_scheduler_wake_failed", exc=exc)
@@ -97,7 +101,7 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(payload, default=str).encode())
 
 
-def run_scheduler(source: str = "cron") -> dict:
+def run_scheduler(source: str = "cron", job_id=None) -> dict:
     """Run due jobs; ``source`` is ``cron`` (hourly sweep) or ``qstash``."""
     name = "cron_scheduler" if source == "cron" else "cron_scheduler_wake"
     conn = get_conn()
@@ -108,6 +112,13 @@ def run_scheduler(source: str = "cron") -> dict:
     result: dict = {"ok": True}
     try:
         init_db(conn)
+        from lib import stage_qa
+        if stage_qa.active():
+            from lib import stage_meals
+            if source != "qstash":
+                raise RuntimeError("No general sweep on staging")
+            result = {"ok": True, "source": "staging_meals", **stage_meals.tick(conn, job_id)}
+            return result
         counters = scheduler.run_due(
             conn,
             budget=TimeBudget(),

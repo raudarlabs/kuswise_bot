@@ -79,8 +79,10 @@ def check():
             result["apple_bundle"] = "app.kuswise.ios" in apple_login.bundle_ids()
             result["legacy_restriction"] = bool(config.ALLOWED_USER_IDS)
             result["ai_configured"] = bool(config.OPENAI_API_KEY and config.OPENAI_MAX_RETRIES == 0)
-            result["outbound_locked"] = not any((config.CRON_SECRET,
-                                                config.ADMIN_NOTIFY_CHAT_ID, os.getenv("QSTASH_TOKEN")))
+            from lib import scheduler
+            result["meal_queue"] = (stage_qa.active() and scheduler.wake_url() == stage_qa.MEAL_URL
+                                    and result["queue_keys"] and scheduler.qstash_enabled())
+            result["outbound_locked"] = not any((config.CRON_SECRET, config.ADMIN_NOTIFY_CHAT_ID))
             result["qa_flags"] = all(flags.mode(f) == "on" for f in
                                      ("age_check", "teen_mode", "quota_ledger", "app_ui", "billing"))
             t = time.monotonic()
@@ -163,6 +165,17 @@ class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.headers.get("X-QA-Invite-Expiry"):
             return self._report(sync=True)
+        if os.getenv("VERCEL_ENV") == "preview" and authorized(self.headers, "arm-meals"):
+            from lib import scheduler
+            from datetime import datetime, timezone, timedelta
+            status = check()
+            safe = all(status.get(k) for k in ("meal_queue", "staging", "branch_alias", "bot_verified",
+                       "webhook", "db_verified", "schema_current", "outbound_locked"))
+            # Silent end-to-end callback. No caller-provided recipient, time or content.
+            ok = safe and scheduler.publish_wakeup(0, datetime.now(timezone.utc) + timedelta(seconds=8))
+            self.send_response(202 if ok else 503)
+            self.end_headers()
+            return
         # Fixed, idempotent migration only. No SQL, user or connection selector in input.
         if os.getenv("VERCEL_ENV") != "preview" or not authorized(self.headers, "init-staging"):
             self.send_response(404)
