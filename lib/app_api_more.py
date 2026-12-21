@@ -140,7 +140,12 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
     if refused:
         return None, refused
     try:
-        product = off_mod.lookup_product(ean)
+        product = off_mod.lookup_product(ean, strict=True)
+    except off_mod.LookupUnavailable:
+        return None, _failed(ctx, "barcode.lookup_failed")
+    except off_mod.IncompleteProduct:
+        status, body = err(404, "not_found", _say(ctx, "barcode.incomplete"))
+        return None, (status, {**body, "reason": "incomplete"})
     except Exception as exc:
         from lib.log import error
         error("off_lookup_failed", exc=exc, ean=ean, user_id=ctx.user_id)

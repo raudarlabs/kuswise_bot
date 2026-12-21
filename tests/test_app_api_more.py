@@ -168,7 +168,7 @@ def test_refused_quota_stops_before_off_and_the_model(on, monkeypatch, reason, s
         return quotas.QuotaResult(False, reason, "free", limit=0)
     monkeypatch.setattr(quotas, "consume", consume)
     monkeypatch.setattr(quotas, "rejection_text", lambda *a: "<b>limit</b>")
-    monkeypatch.setattr("lib.off.lookup_product", lambda ean: pytest.fail("OFF called"))
+    monkeypatch.setattr("lib.off.lookup_product", lambda ean, **kw: pytest.fail("OFF called"))
     monkeypatch.setattr("lib.openai_vision.analyze_menu", lambda *a, **k: pytest.fail("model called"))
     for action, body in (("barcode_lookup", {"ean": "4820000000001"}),
                          ("barcode_log", {"ean": "4820000000001", "grams": 140}),
@@ -183,7 +183,7 @@ def test_refused_quota_stops_before_off_and_the_model(on, monkeypatch, reason, s
 def test_barcode_lookup_shape(on, monkeypatch):
     spent = []
     _allow(monkeypatch, spent)
-    monkeypatch.setattr("lib.off.lookup_product", lambda ean: dict(PRODUCT, ean=ean))
+    monkeypatch.setattr("lib.off.lookup_product", lambda ean, **kw: dict(PRODUCT, ean=ean))
     code, out = _call("barcode_lookup", ean="04820000000001")       # GTIN-14 -> EAN-13
     assert code == 200 and spent == ["barcode"]
     assert out == {"product": {"ean": "4820000000001", "name": "Greek yogurt 2%", "brand": "Halychyna",
@@ -194,14 +194,14 @@ def test_barcode_lookup_shape(on, monkeypatch):
 def test_barcode_lookup_without_brand_or_serving(on, monkeypatch):
     _allow(monkeypatch)
     monkeypatch.setattr("lib.off.lookup_product",
-                        lambda ean: dict(PRODUCT, brand="", serving_size_g=None))
+                        lambda ean, **kw: dict(PRODUCT, brand="", serving_size_g=None))
     _, out = _call("barcode_lookup", ean="4820000000001")
     assert out["product"]["brand"] is None and out["product"]["serving_g"] is None
 
 
 def test_barcode_not_found(on, monkeypatch):
     _allow(monkeypatch)
-    monkeypatch.setattr("lib.off.lookup_product", lambda ean: None)
+    monkeypatch.setattr("lib.off.lookup_product", lambda ean, **kw: None)
     code, out = _call("barcode_lookup", ean="4820000000001")
     assert (code, out["error"]) == (404, "not_found") and out["message"]
 
@@ -224,7 +224,7 @@ def saved(monkeypatch):
 def test_barcode_log_saves_the_chats_analysis(on, monkeypatch, saved):
     spent = []
     _allow(monkeypatch, spent)
-    monkeypatch.setattr("lib.off.lookup_product", lambda ean: dict(PRODUCT))
+    monkeypatch.setattr("lib.off.lookup_product", lambda ean, **kw: dict(PRODUCT))
     code, out = _call("barcode_log", ean="4820000000001", grams=140)
     assert (code, out) == (200, {"id": 77, "full": True})          # a bare FullMeal, as the app reads it
     a = saved["analysis"]
@@ -240,7 +240,7 @@ def test_barcode_log_refuses_a_portion_over_the_meal_bounds(on, monkeypatch, sav
     _allow(monkeypatch)
     oil = dict(PRODUCT, per_100g={"calories": 900, "protein_g": 0, "carbs_g": 0, "fat_g": 100,
                                   "fiber_g": 0, "sugar_g": 0})
-    monkeypatch.setattr("lib.off.lookup_product", lambda ean: oil)
+    monkeypatch.setattr("lib.off.lookup_product", lambda ean, **kw: oil)
     code, out = _call("barcode_log", ean="4820000000001", grams=2000)
     assert (code, out["error"]) == (400, "bad_request") and out["message"]
     assert not saved
@@ -368,3 +368,39 @@ def test_referral_shape(on, monkeypatch):
     assert _call("referral_get") == (200, {
         "link": "https://t.me/kuswise_bot?start=ref_abcdefgh", "invited": 2, "rewarded": 1,
         "pending": 1, "bonus_days": 7, "min_days": 2})
+
+@pytest.mark.parametrize("http_status, data, expected, reason", [
+    (404, {}, 404, None),
+    (200, {"status": 0}, 404, None),
+    (429, {}, 502, None),
+    (503, {}, 502, None),
+    (200, {}, 502, None),
+    (200, {"status": 1, "product": {"product_name": "Milk"}}, 404, "incomplete"),
+    (200, {"status": 1, "product": {"product_name": "Milk",
+        "nutriments": {"energy-kcal_100g": 60}}}, 404, "incomplete"),
+])
+def test_barcode_misses(on, monkeypatch, http_status, data, expected, reason):
+    import httpx
+    from lib import off
+    _allow(monkeypatch)
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(http_status, json=data))
+    for action in ("barcode_lookup", "barcode_log"):
+        code, out = _call(action, ean="4820000000001", grams=100)
+        assert (code, out.get("reason")) == (expected, reason)
+        assert out["message"] and out["error"] == ("failed" if expected == 502 else "not_found")
+    if expected == 502:
+        assert off.lookup_product("4820000000001") is None
+
+
+def test_barcode_ukrainian_name_real_zeros_and_timeout(on, monkeypatch):
+    import httpx
+    _allow(monkeypatch)
+    def timeout(*args, **kwargs):
+        raise httpx.ReadTimeout("offline")
+    monkeypatch.setattr(httpx, "get", timeout)
+    assert _call("barcode_lookup", ean="4820000000001")[0] == 502
+    product = {"product_name_uk": "Вода", "nutriments": {
+        "energy-kcal_100g": 0, "proteins_100g": 0, "fat_100g": 0, "carbohydrates_100g": 0}}
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json={"status": 1, "product": product}))
+    code, out = _call("barcode_lookup", ean="4820000000001")
+    assert code == 200 and out["product"]["name"] == "Вода" and out["product"]["kcal_100g"] == 0

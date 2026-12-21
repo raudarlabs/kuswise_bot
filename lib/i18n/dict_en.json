@@ -113,6 +113,7 @@
   "barcode.scan_intro": "📷 <b>Barcode scanner</b>\nTap «Open scanner» to launch the camera inside Telegram. Aim at a barcode — I'll find the product on Open Food Facts (3M+ items).\n\n<i>Camera not opening? Tap «Type digits» and just type the digits below the barcode (8-13 digits).</i>",
   "barcode.found_header": "✓ Found: <b>{name}</b>\nBrand: {brand}\nPer 100g: <b>{kcal} kcal</b> · P{p} F{f} C{c}\n\nHow many grams?",
   "barcode.not_found": "🤷 Didn't find barcode <code>{ean}</code> in the database.\n\nTry typing the product (e.g. «plain yogurt 150g»), or just photograph it — I'll analyze visually.",
+  "barcode.incomplete": "Incomplete product details. Check the name and nutrition on the label.",
   "barcode.lookup_failed": "❌ Couldn't reach the product database. Try again or type the product manually.",
   "barcode.grams_prompt": "✏️ <b>How many grams?</b>\nWrite a number (e.g. <code>180</code>):",
   "barcode.grams_invalid": "Amount should be a number between 1 and 2000 g. Try again 🙂",

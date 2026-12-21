@@ -170,34 +170,61 @@ def _parse_serving_size_grams(serving_size: str) -> Optional[float]:
     return None
 
 
-def lookup_product(ean: str) -> Optional[dict]:
-    """Fetch + normalize an OFF product. Returns None on any failure."""
+class LookupUnavailable(Exception):
+    """A temporary failure is not evidence that a barcode is absent."""
+
+
+class IncompleteProduct(Exception):
+    """The barcode exists, but its nutrition or name is unusable."""
+
+
+def lookup_product(ean: str, *, strict: bool = False) -> Optional[dict]:
+    """Return None on a miss. Legacy chat callers also expect None on errors."""
     if not looks_like_ean(ean):
         return None
+    try:
+        return _fetch(ean.strip(), strict)
+    except (LookupUnavailable, IncompleteProduct):
+        if strict:
+            raise
+        return None
 
-    url = _OFF_URL_TEMPLATE.format(ean=ean.strip())
+
+def _fetch(ean: str, strict: bool) -> Optional[dict]:
+    url = _OFF_URL_TEMPLATE.format(ean=ean)
     try:
         resp = httpx.get(
             url,
             timeout=_HTTP_TIMEOUT,
             headers={"User-Agent": _USER_AGENT, "Accept": "application/json"},
+            params={"fields": "product_name,product_name_uk,product_name_ru,product_name_en,"
+                              "generic_name,brands,serving_size,nutriments,image_url,image_front_url"},
         )
-    except (httpx.HTTPError, httpx.TimeoutException):
-        return None
-
-    if resp.status_code != 200 or len(resp.content) > _MAX_RESPONSE_BYTES:
-        return None
-
-    try:
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200 or len(resp.content) > _MAX_RESPONSE_BYTES:
+            raise LookupUnavailable
         data = resp.json()
-    except (ValueError, KeyError):
-        return None
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        raise LookupUnavailable from exc
 
-    # OFF returns {"status":1, "product":{...}} on hit, {"status":0} on miss.
-    if not isinstance(data, dict) or data.get("status") != 1:
+    if not isinstance(data, dict) or data.get("status") not in (0, 1):
+        raise LookupUnavailable
+    if data["status"] == 0:
         return None
-
-    return _normalize(data.get("product") or {}, ean.strip())
+    raw = data.get("product")
+    if not isinstance(raw, dict):
+        raise LookupUnavailable
+    product = _normalize(raw, ean)
+    if product is None:
+        raise IncompleteProduct
+    if strict:
+        # Do not silently present unknown macros as real zeroes.
+        for key in ("proteins_100g", "carbohydrates_100g", "fat_100g"):
+            value = _to_float(raw["nutriments"].get(key))
+            if value is None or not 0 <= value <= _MAX_G_100G:
+                raise IncompleteProduct
+    return product
 
 
 def found_header_fields(product: dict) -> dict:
