@@ -1,0 +1,34 @@
+# Staging food entry
+
+The adult Mini App and staging iOS client filter the account library on device.
+Only explicit text analysis and recipe replies can spend AI quota. The picker
+uses meal IDs scoped to the authenticated user or stable catalogue codes.
+Mass and nutrition are recomputed on the server. A batch of up to six
+items is written in one transaction, including daily totals and photos.
+
+History uses the latest 500 entries plus favourites. An exact group of
+foods eaten within 45 minutes on at least two distinct days among the
+previous 14 local calendar days qualifies within two hours of its usual
+time. The score weights recency, proximity and the weekday/weekend split.
+The last matching portions are editable. Suggestions are suppressed after
+logging that meal type today, after explicit dismissal for this account,
+and for alcoholic beer. Deletion/export follows diary_prefs.
+
+## Data provenance
+
+Each food_catalog.json entry holds Ukrainian and English names, search
+aliases, kcal, protein, fat, carbohydrates, fibre and sugar per 100 g.
+Zero in the last two columns can mean missing. Product source keys are stable.
+
+* fdc + FoodData Central ID from USDA SR Legacy (April 2018 download,
+  https://fdc.nal.usda.gov/download-datasets/). Nutrient fields 1008, 1003,
+  1004, 1005, 1079 and 2000. Names translated for the picker.
+* rud- + product slug from https://rud.ua/products/frozen-semis/ .
+  Use the manufacturer's per-100-g values. Omit ambiguous variants.
+* stella-ua and stella-free use approximate volume equivalents of the
+  per-100-g entries below, assuming 1 g/ml. The picker prompts users to
+  check the label. Country and ABV can change the values.
+  https://silpo.ua/product/pyvo-stella-artois-z-b-64712
+  https://silpo.ua/product/pyvo-stella-artois-svitle-bezalkogolne-911493
+
+New products require a verified data source and a unique key.

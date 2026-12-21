@@ -1,0 +1,231 @@
+"""Private meal shortcuts, keyed by the authenticated profile. No model calls."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
+
+from lib import diary, meal_photos
+from lib.personalization import _portion_grams_from_analysis
+
+NUTRIENTS = ("calories", "protein_g", "fat_g", "carbs_g", "fiber_g", "sugar_g")
+
+
+@lru_cache(maxsize=1)
+def catalog():
+    return json.loads(Path(__file__).with_name("food_catalog.json").read_text(encoding="utf-8"))
+
+
+def product(code, lang):
+    uk, en, aliases, kcal, protein, fat, carbs, *_ = catalog()[code]
+    drink = code.startswith("stella-")
+    return dict(code=code, name=en if lang == "en" else uk, aliases=" ".join((uk, en, aliases)),
+                grams=100, unit="ml" if drink else "g", kcal=kcal, protein=protein, fat=fat, carbs=carbs)
+
+
+def identity(item):
+    return item.get("product") or " ".join(re.findall(r"\w+", item["name"].casefold()))
+
+
+def distance(x, y):
+    d = abs(x - y)
+    return min(d, 1440 - d)
+
+
+def suggestion(rows, now, hidden=()):
+    """Rank actual co-occurrences, not combinations of unrelated popular foods."""
+    today = now.date()
+    minute = now.hour * 60 + now.minute
+    logged = set()
+    sessions = defaultdict(list)
+    for row in rows:
+        day = date.fromisoformat(row["date"])
+        if day == today:
+            logged.add(row["type"])
+        elif today - timedelta(days=14) <= day < today and row["minute"] is not None:
+            sessions[day, row["type"]].append(row)
+    groups = defaultdict(dict)
+    for (day, kind), items in sessions.items():
+        if kind in logged:
+            continue
+        batches = []
+        for item in sorted(items, key=lambda r: r["minute"]):
+            if not batches or item["minute"] - batches[-1][0]["minute"] > 45:
+                batches.append([])
+            batches[-1].append(item)
+        for batch in batches:
+            names = tuple(sorted(identity(r) for r in batch))
+            if len(batch) > 6 or len(names) != len(set(names)) or any(r.get("product") == "stella-ua" for r in batch):
+                continue
+            groups[kind, names][day] = batch
+    best, top = None, 0
+    for (kind, names), by_day in groups.items():
+        if len(by_day) < 2:
+            continue
+        digest = hashlib.sha256(json.dumps([kind, names]).encode()).hexdigest()
+        if digest in hidden:
+            continue
+        nearby = {d: items for d, items in by_day.items()
+                  if distance(items[0]["minute"], minute) <= 120}
+        if len(nearby) < 2:
+            continue
+        score = sum((1.5 if (d.weekday() < 5) == (today.weekday() < 5) else 1)
+                    * (1 - (today - d).days / 28)
+                    * (1 - distance(items[0]["minute"], minute) / 240)
+                    for d, items in nearby.items())
+        if score > top:
+            top = score
+            best = dict(key=digest, type=kind, days=len(nearby),
+                        items=[public(r) for r in nearby[max(nearby)]])
+    return best
+
+
+def public(item):
+    return {k: v for k, v in item.items() if k not in ("minute", "date")}
+
+
+def _rows(ctx):
+    from lib.app_api import _meal_name, _meal_time, MEAL_TYPES
+    fields = ("id", "date", "meal_type", "description", "ai_raw_response", "ingredients",
+              "created_at", "eaten_at", "calories", "protein_g", "fat_g", "carbs_g", "is_favorite", "photo_file_id")
+    with ctx.conn.cursor() as cur:
+        cur.execute(f"SELECT {', '.join(fields)} FROM meals WHERE user_id=%s AND date<=%s "
+                    "AND (is_favorite=1 OR id IN (SELECT id FROM meals WHERE user_id=%s AND date<=%s "
+                    "ORDER BY date DESC, id DESC LIMIT 500)) ORDER BY date DESC, id DESC",
+                    (ctx.user_id, ctx.today(), ctx.user_id, ctx.today()))
+        rows = [dict(zip(fields, r)) for r in cur.fetchall()]
+        cur.execute("SELECT hidden_food_sets FROM diary_prefs WHERE user_id=%s", (ctx.user_id,))
+        hidden = (cur.fetchone() or [None])[0] or []
+    photos = meal_photos.stored_ids(ctx.conn, ctx.user_id, [r["id"] for r in rows])
+    out = []
+    for m in rows:
+        name = _meal_name(m)
+        if not name:
+            continue
+        try:
+            m["ingredients"] = json.loads(m["ingredients"] or "[]")
+            date.fromisoformat(m["date"])
+        except (TypeError, ValueError):
+            continue
+        a = diary.analysis_of_meal(m)
+        code = a.get("catalog_id")
+        clock = _meal_time(ctx, m)
+        kind = str(m["meal_type"] or "").lower()
+        if kind not in MEAL_TYPES:
+            kind = diary.meal_type_for_hour(int(clock[:2])) if clock else "snack"
+        out.append(dict(id=m["id"], name=name[:160], date=m["date"], type=kind,
+                        minute=int(clock[:2])*60+int(clock[3:]) if clock else None,
+                        grams=round(_portion_grams_from_analysis(a) or 0),
+                        unit="ml" if a.get("portion_unit") == "ml" else "g",
+                        product=code if isinstance(code, str) and code in catalog() else None,
+                        has_photo=m["id"] in photos or bool(m["photo_file_id"]),
+                        favourite=bool(m["is_favorite"]), kcal=round(m["calories"] or 0, 2),
+                        protein=round(m["protein_g"] or 0, 2), fat=round(m["fat_g"] or 0, 2),
+                        carbs=round(m["carbs_g"] or 0, 2)))
+    return out, hidden
+
+
+def library(ctx, body):
+    now = diary.local_dt(ctx.profile)
+    rows, hidden = _rows(ctx)
+    usual = suggestion(rows, now, hidden)
+    recent, favourites = {}, {}
+    for r in rows:
+        key = identity(r)
+        item = recent.setdefault(key, dict(public(r), count=0))
+        item["count"] += 1
+        if r["favourite"]:
+            favourites.setdefault(key, public(r))
+    return 200, dict(history=list(recent.values()), favourites=list(favourites.values()),
+                     usual=usual, type=diary.meal_type_for_hour(now.hour),
+                     catalog=[product(code, ctx.lang) for code in catalog()])
+
+
+def hide(ctx, body):
+    from lib.app_api import err
+    key = body.get("key")
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
+        return err(400, "bad_request")
+    rows, hidden = _rows(ctx)
+    current = suggestion(rows, diary.local_dt(ctx.profile), hidden)
+    if not current or current["key"] != key:
+        return err(404, "not_found")
+    with ctx.conn.cursor() as cur:
+        cur.execute("INSERT INTO diary_prefs(user_id, hidden_food_sets) VALUES (%s,ARRAY[%s]::text[]) "
+                    "ON CONFLICT(user_id) DO UPDATE SET hidden_food_sets="
+                    "array_append(diary_prefs.hidden_food_sets, %s)", (ctx.user_id, key, key))
+    ctx.conn.commit()
+    return 200, {"hidden": True}
+
+
+def _prepare(ctx, item):
+    from lib.app_api import _meal_name
+    if not isinstance(item, dict):
+        return None
+    amount = item.get("grams")
+    if type(amount) is not int or not 0 <= amount <= 5000:
+        return None
+    code, mid = item.get("code"), item.get("id")
+    if code is not None:
+        if mid is not None or not isinstance(code, str) or code not in catalog() or not amount:
+            return None
+        p = product(code, ctx.lang)
+        nutrition = {k: round(v * amount / 100, 2) for k, v in zip(NUTRIENTS, catalog()[code][3:])}
+        return dict(dish_name=p["name"], description=p["name"], catalog_id=code,
+                    portion_unit=p["unit"], estimated_portion=f"{amount} {p['unit']}",
+                    ingredients=[dict(name=p["name"], estimated_grams=amount,
+                                      estimated_calories=nutrition["calories"])], nutrition=nutrition), ""
+    if type(mid) is not int or not 0 < mid < 2**63:
+        return None
+    m = diary.get_meal(ctx.conn, mid, ctx.user_id)
+    if not m:
+        return None
+    a = diary.analysis_of_meal(m)
+    a["dish_name"] = _meal_name(m)
+    base = round(_portion_grams_from_analysis(a) or 0)
+    if amount != base:
+        if not base or not amount:
+            return None
+        factor = amount / base
+        for ing in a.get("ingredients") or []:
+            if isinstance(ing, dict):
+                for k in ("estimated_grams", "estimated_calories"):
+                    if ing.get(k):
+                        ing[k] = round(float(ing[k]) * factor, 2)
+        a["estimated_portion"] = f"{amount} " + ("ml" if a.get("portion_unit") == "ml" else "g")
+        a["nutrition"] = {k: round(float(m[k]) * factor, 2) for k in NUTRIENTS}
+    return a, m.get("photo_file_id") or ""
+
+
+def save(ctx, body):
+    """Validate all inputs before writing. One commit for meals, totals and photos."""
+    from lib.app_api import err, MEAL_TYPES
+    from lib.handlers import diary as handler
+    from lib import wellbeing
+    items, kind = body.get("items"), body.get("type")
+    if not isinstance(items, list) or not 1 <= len(items) <= 6 or kind not in MEAL_TYPES:
+        return err(400, "bad_request")
+    ready = [_prepare(ctx, v) for v in items]
+    if None in ready:
+        return err(400, "bad_request")
+    now = datetime.now(timezone.utc)
+    ids = []
+    for (analysis, file_id), row in zip(ready, items):
+        saved = handler.save_analysed(ctx.conn, ctx.user_id, ctx.profile, analysis,
+                                      json.dumps(analysis, ensure_ascii=False), note="", file_id=file_id,
+                                      meal_type=kind, draft_time=now)
+        ids.append(saved["meal_id"])
+        if row.get("id"):
+            with ctx.conn.cursor() as cur:
+                cur.execute("INSERT INTO meal_photos (meal_id,user_id,jpeg,created_at) "
+                            "SELECT %s,user_id,jpeg,%s FROM meal_photos WHERE meal_id=%s AND user_id=%s",
+                            (ids[-1], now.isoformat(), row["id"], ctx.user_id))
+    ctx.conn.commit()
+    for a, _ in ready:
+        handler._after_save(ctx.conn, ctx.user_id, ctx.profile, a)
+    wellbeing.plan_after_app_save(ctx.conn, ctx.user_id, ids[-1])
+    return 200, {"ids": ids}

@@ -2144,3 +2144,7 @@ def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
 from lib import app_api_more as _more  # noqa: E402
 
 ACTIONS.update(_more.ACTIONS)
+
+from lib import food_library as _food  # noqa: E402
+
+ACTIONS.update({"food_library": _food.library, "food_save": _food.save, "food_hide": _food.hide})

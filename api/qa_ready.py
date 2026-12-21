@@ -98,6 +98,12 @@ def check():
                 result["has_schema"] = c.execute("SELECT to_regclass('schema_meta') IS NOT NULL").fetchone()[0]
                 result["schema_current"] = bool(c.execute("SELECT 1 FROM schema_meta WHERE key='schema_version' "
                                                           "AND value=%s", (database.SCHEMA_VERSION,)).fetchone())
+                from lib import food_library
+                result["food_catalog_size"] = len(food_library.catalog())
+                result["food_preferences"] = c.execute(
+                    "SELECT EXISTS(SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema='public' AND table_name='diary_prefs' "
+                    "AND column_name='hidden_food_sets')").fetchone()[0]
                 result["qa_access"] = c.execute("SELECT to_regclass('qa_access') IS NOT NULL").fetchone()[0]
                 result["profile_schema"] = c.execute("SELECT EXISTS(SELECT 1 FROM information_schema.columns "
                                              "WHERE table_name='user_profiles' AND column_name='activity_level')").fetchone()[0]
