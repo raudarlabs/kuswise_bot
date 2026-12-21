@@ -597,6 +597,7 @@ No fluff. Minimal emojis."""
 # gpt-transcribe ($0.0045/min) real costs should be far lower — re-measure from
 # the OpenAI usage dashboard before trusting the admin cost panel.
 COST_RATES = {
+    "label_ocr": 0.005,
     "meal_analysis":    0.005,   # vision photo (legacy tier: photo + text)
     "meal_photo":       0.005,   # vision photo (2.0 tiers count photos apart)
     "pantry_photo":     0.005,   # fridge / pantry photo (vision)

@@ -32,6 +32,7 @@ class _NoConn:
 def on(monkeypatch):
     monkeypatch.setenv("FEATURES", "app_ui=on,insights=on,growth=on")
     monkeypatch.setattr("lib.database.get_profile", lambda conn, uid: {"user_id": uid, "lang": "en"})
+    monkeypatch.setattr("lib.product_labels.personal", lambda ctx, ean: None)
     for name, fn in app_api_more.ACTIONS.items():
         monkeypatch.setitem(app_api.ACTIONS, name, fn)
 
@@ -188,7 +189,7 @@ def test_barcode_lookup_shape(on, monkeypatch):
     assert code == 200 and spent == ["barcode"]
     assert out == {"product": {"ean": "4820000000001", "name": "Greek yogurt 2%", "brand": "Halychyna",
                                "kcal_100g": 66, "protein_100g": 8.5, "carbs_100g": 3.9,
-                               "fat_100g": 2, "serving_g": 140}}
+                               "fat_100g": 2, "serving_g": 140, "unit": "g", "source": "off"}}
 
 
 def test_barcode_lookup_without_brand_or_serving(on, monkeypatch):

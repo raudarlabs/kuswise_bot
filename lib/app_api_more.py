@@ -127,6 +127,8 @@ def _product_json(product: dict) -> dict:
         "carbs_100g": _plain_num(per.get("carbs_g")),
         "fat_100g": _plain_num(per.get("fat_g")),
         "serving_g": _plain_num(serving) if serving else None,
+        "unit": product.get("unit", "g"),
+        "source": product.get("source", "off"),
     }
 
 
@@ -134,16 +136,19 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
     """One ``barcode`` quota unit, then Open Food Facts (as api/barcode.py)."""
     from lib import off as off_mod
     from lib.app_api import _failed, _say, _spend, err
-    if not off_mod.looks_like_ean(ean):
+    from lib.product_labels import valid_ean
+    if not off_mod.looks_like_ean(ean) and not valid_ean(ean):
         return None, err(404, "not_found", _say(ctx, "barcode.not_found_404"))
     refused = _spend(ctx, "barcode")
     if refused:
         return None, refused
     try:
-        product = off_mod.lookup_product(ean, strict=True)
+        from lib.open_food import local_lookup, gap
+        product = local_lookup(ctx, ean) or off_mod.lookup_product(ean, strict=True)
     except off_mod.LookupUnavailable:
         return None, _failed(ctx, "barcode.lookup_failed")
     except off_mod.IncompleteProduct:
+        gap(ctx, ean, "incomplete")
         status, body = err(404, "not_found", _say(ctx, "barcode.incomplete"))
         return None, (status, {**body, "reason": "incomplete"})
     except Exception as exc:
@@ -151,6 +156,7 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
         error("off_lookup_failed", exc=exc, ean=ean, user_id=ctx.user_id)
         return None, _failed(ctx, "barcode.lookup_failed")
     if product is None:
+        gap(ctx, ean, "absent")
         return None, err(404, "not_found", _say(ctx, "barcode.not_found_404"))
     return product, None
 
@@ -182,9 +188,15 @@ def act_barcode_log(ctx, body: dict) -> Result:
     product, refused = _lookup(ctx, ean)
     if refused:
         return refused
+    if "expected" in body and body["expected"] != _product_json(product):
+        return 409, {"error": "bad_request", "reason": "product_changed", "product": _product_json(product)}
     analysis = validate_analysis(off_mod.product_to_analysis(product, grams, locale=ctx.lang))
     if analysis is None:
         return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
+    if product.get("unit") == "ml":
+        analysis["portion_unit"] = "ml"
+        analysis["estimated_portion"] = f"{round(grams)} ml"
+        analysis["description"] = analysis["dish_name"]
     return 200, _saved_meal(ctx, analysis)
 
 

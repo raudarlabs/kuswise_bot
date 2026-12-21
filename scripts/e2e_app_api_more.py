@@ -159,7 +159,7 @@ def main():
     check("barcode_lookup", call(base, auth, {"action": "barcode_lookup", "ean": EAN}),
           pred=lambda b: b["product"] == {"ean": EAN, "name": "Greek yogurt 2%", "brand": "Halychyna",
                                           "kcal_100g": 66, "protein_100g": 8.5, "carbs_100g": 3.9,
-                                          "fat_100g": 2, "serving_g": 140})
+                                          "fat_100g": 2, "serving_g": 140, "unit": "g", "source": "off"})
     check("barcode_lookup GTIN-14", call(base, auth, {"action": "barcode_lookup", "ean": "0" + EAN}),
           pred=lambda b: b["product"]["ean"] == EAN)
     check("barcode_lookup unknown -> 404", call(base, auth, {"action": "barcode_lookup", "ean": "4820000000000"}),

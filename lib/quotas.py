@@ -50,6 +50,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "voice_transcribe": 30,
         "ask":              50,  # /ask chat
         "suggest":          20,  # /suggest_meal recipe generator
+        "label_ocr":         10,
         "menu_ocr":          5,  # /menu restaurant menu scan (vision)
         "plan_generate":     3,  # /plan 3-day meal plan
         "pantry_photo":     10,  # fridge / pantry photo (vision) — FIX_PLAN 2.1
@@ -66,6 +67,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "voice_transcribe":  3,
         "ask":               3,
         "suggest":           3,
+        "label_ocr":         10,
         "menu_ocr":          0,  # Premium only
         "plan_generate":     0,  # Premium only
         "pantry_photo":      3,
@@ -83,6 +85,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "voice_transcribe": 40,
         "ask":              40,
         "suggest":          20,
+        "label_ocr":         10,
         "menu_ocr":          5,
         "plan_generate":     3,
         "pantry_photo":     10,
@@ -106,7 +109,7 @@ _LEGACY_BUCKETS: dict[str, str] = {
 
 # Refused when the quota table is unreachable (FIX_PLAN 2.2).
 EXPENSIVE_ACTIONS: frozenset[str] = frozenset({
-    "meal_photo", "voice_transcribe", "menu_ocr", "plan_generate",
+    "meal_photo", "voice_transcribe", "menu_ocr", "label_ocr", "plan_generate",
     "pantry_photo", "share_recap", "guest_query",
 })
 

@@ -680,6 +680,7 @@
   "quota.kind_voice_transcribe": "голосове повідомлення",
   "quota.kind_ask":              "запит до ШІ",
   "quota.kind_suggest":          "ідея страви",
+  "quota.kind_label_ocr":        "розпізнавання етикеток",
   "quota.kind_menu_ocr":         "сканер меню",
   "quota.kind_plan_generate":    "3-денний план",
   "quota.daily_limit_message":   "⏳ На сьогодні твій ліміт для «{action}» вичерпано ({limit}/день). Спробуй завтра або напиши страву текстом, якщо це фото.",

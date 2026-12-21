@@ -190,7 +190,7 @@ def _rud_product(ean: str) -> dict:
     name, _, _, *values = catalog()[code]
     title, brand = name.rsplit(" · ", 1)
     return {
-        "ean": ean, "name": title, "brand": brand,
+        "ean": ean, "name": title, "brand": brand, "source": "official",
         "image_url": "", "serving_size_g": None,
         "product_url": f"https://rud.ua/products/frozen-semis/{code[4:]}/",
         "per_100g": dict(zip(NUTRIENTS, values, strict=True)),
@@ -228,7 +228,8 @@ def _fetch(ean: str, strict: bool) -> Optional[dict]:
             timeout=_HTTP_TIMEOUT,
             headers={"User-Agent": _USER_AGENT, "Accept": "application/json"},
             params={"fields": "product_name,product_name_uk,product_name_ru,product_name_en,"
-                              "generic_name,brands,serving_size,nutriments,image_url,image_front_url"},
+                              "generic_name,brands,serving_size,nutriments,image_url,image_front_url,"
+                              "product_quantity_unit,nutrition_data_per"},
         )
         if resp.status_code == 404:
             return None
@@ -254,6 +255,14 @@ def _fetch(ean: str, strict: bool) -> Optional[dict]:
             value = _to_float(raw["nutriments"].get(key))
             if value is None or not 0 <= value <= _MAX_G_100G:
                 raise IncompleteProduct
+        from lib.product_labels import automatic
+        per = product["per_100g"]
+        if not automatic(ean, dict(name=product["name"], unit="g", kcal=per["calories"],
+                                   protein=per["protein_g"], carbs=per["carbs_g"], fat=per["fat_g"])):
+            raise IncompleteProduct
+    if (str(raw.get("product_quantity_unit")).lower() in ("ml", "cl", "dl", "l")
+            or raw.get("nutrition_data_per") == "100ml"):
+        product["unit"] = "ml"
     return product
 
 

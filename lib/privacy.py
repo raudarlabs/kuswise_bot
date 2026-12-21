@@ -111,6 +111,7 @@ USER_TABLES: dict[str, str] = {
     "user_profiles": "user_id",
     "user_consents": "user_id",
     "user_activity": "user_id",
+    "product_labels": "user_id",
     "diary_prefs": "user_id",  # stream E (migration 200)
     "scheduled_jobs": "user_id",      # stream B: delayed messages (lib/scheduler.py)
     "billing_stamps": "user_id",      # stream D: once-per-user billing reminders
@@ -179,6 +180,8 @@ ROOT_TABLE = ("users", "user_id")
 
 # Tables with no per-user column, and how user ids inside them are handled.
 NON_USER_TABLES: dict[str, str] = {
+    "product_gaps": "daily barcode miss counts, no account identifiers",
+    "agreed_products": "confirmed package facts only, no photos, user IDs or votes",
     "trial_markers": "pseudonymous trial only, no account id",
     "trial_marker_config": "single global key check",
     "schema_meta": "schema version only",

@@ -32,3 +32,27 @@ Zero in the last two columns can mean missing. Product source keys are stable.
   https://silpo.ua/product/pyvo-stella-artois-svitle-bezalkogolne-911493
 
 New products require a verified data source and a unique key.
+
+## Extended search and label corrections (staging)
+
+The bundled picker stays small. After 320 ms, authenticated adult searches
+merge hits from two independently replaceable indexes, private labels and
+confirmed product facts. Rebuild with PYTHONPATH=. python scripts/build_open_food.py
+SR.zip food.parquet (pyarrow installed only in an offline build environment).
+Use USDA SR Legacy April 2018 and the official openfoodfacts/product-database
+food parquet from Hugging Face. The separate OFF derivative and attribution
+are downloadable under /data/open-food.html. A 482 prefix is a search
+heuristic, not evidence of country of origin. Compare releases using a
+staging audit before replacing a snapshot. No government registry imported.
+
+Private overrides win for the owner. Only explicit opt-ins can count. One
+vote per account and barcode, two distinct photos within 90 days, matching
+name, brand, unit and values. Unedited nutrition fields need a server receipt
+valid for 30 minutes. Manual submissions and corrections to manufacturer
+cards require separate review and do not auto-publish. No photos stored.
+A new revision needs fresh votes. Published product facts are independent of
+user votes. Re-saving privately withdraws a pending vote. Account deletion
+removes that user's labels. Old diary entries are independent snapshots.
+The label reader has its own daily allowance and the shared QA budget guard.
+Only missing and incomplete valid codes are counted in product_gaps, without
+account references. Rolling 30-day cleanup runs when another gap is recorded.

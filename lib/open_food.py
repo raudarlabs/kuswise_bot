@@ -1,0 +1,116 @@
+"""Independent open indexes. Merge ranked hits at request time, never diary data."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+
+from lib import off, product_labels as labels
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = {"off": ROOT / "public/data/off-ua.json", "usda": ROOT / "lib/usda_search.json"}
+
+
+@lru_cache(maxsize=2)
+def records(source):
+    return json.loads(SOURCES[source].read_text(encoding="utf-8"))
+
+
+def norm(text):
+    text = text.casefold().translate(str.maketrans("іїыё", "ииие", "'’ʼ"))  # noqa: i18n
+    return " ".join(re.findall(r"[^\W_]+", text))
+
+
+def title(c):
+    return c["name"] + (" · " + c["brand"] if c["brand"] and c["brand"].casefold() not in c["name"].casefold() else "")
+
+
+def key(source, code, card):
+    digest = hashlib.sha256(json.dumps(card, sort_keys=True).encode()).hexdigest()[:16]
+    return f"{source}:{code}:{digest}"
+
+
+@lru_cache(maxsize=1)
+def index():
+    return [(norm(title(c) + " " + c.get("aliases", "") + " " + code), source, code, c)
+            for source in SOURCES for code, c in records(source).items() if code not in off.VERIFIED_BARCODES]
+
+
+def matching(ctx, body):
+    from lib.app_api import err
+    q = norm(labels.clean(body.get("q"), 80))
+    if len(q) < 2:
+        return 200, {"items": []}
+    if len(q.split()) > 12:
+        return err(400, "bad_request")
+    with ctx.conn.cursor() as cur:
+        cur.execute("""SELECT p.ean,p.card,CASE WHEN NOT p.submitted THEN 'private'
+                        WHEN a.card=p.card THEN 'verified' ELSE 'pending' END
+                    FROM product_labels p LEFT JOIN agreed_products a USING(ean) WHERE p.user_id=%s
+                    UNION ALL SELECT ean,card,'verified' FROM agreed_products a WHERE NOT EXISTS
+                    (SELECT 1 FROM product_labels p WHERE p.user_id=%s AND p.ean=a.ean)""",
+                    (ctx.user_id, ctx.user_id))
+        user_rows = cur.fetchall()
+    seen = {r[0] for r in user_rows}
+    personal = [(norm(title(c)+" "+code), source, code, c) for code, c, source in user_rows]
+    hits = []
+    terms = q.split()
+    for rows in (personal, index()):
+        for text, source, code, c in rows:
+            if source == "off" and code in seen:
+                continue
+            if not all(word in text for word in terms):
+                continue
+            rank = (source not in ("private", "pending"), not text.startswith(q), source == "usda", len(text))
+            hits.append((rank, source, code, c))
+    items = [dict(code=key(source, code, c), name=title(c), aliases=c.get("aliases", "")+" "+code,
+                  source=source, grams=100, **{k: c[k] for k in (*labels.FIELDS, "unit")})
+             for _, source, code, c in sorted(hits, key=lambda r: r[0])[:16]]
+    return 200, {"items": items}
+
+
+def resolve(ctx, token):
+    parts = token.split(":")
+    if len(parts) != 3:
+        return None
+    source, code, _ = parts
+    if source in SOURCES:
+        c = records(source).get(code)
+    elif labels.valid_ean(code):
+        p = labels.personal(ctx, code)
+        if not p or p["source"] != source:
+            return None
+        n = p["per_100g"]
+        c = dict(name=p["name"], brand=p["brand"], unit=p["unit"], kcal=n["calories"],
+                 protein=n["protein_g"], fat=n["fat_g"], carbs=n["carbs_g"])
+    else:
+        return None
+    if not c or key(source, code, c) != token:
+        return None
+    return dict(name=title(c), unit=c["unit"]), [c[k] for k in labels.FIELDS] + [0, 0]
+
+
+def local_lookup(ctx, ean):
+    own = labels.personal(ctx, ean)
+    if own:
+        return own
+    if ean not in off.VERIFIED_BARCODES and ean in records("off"):
+        return labels.as_product(ean, records("off")[ean], "off")
+    return None
+
+
+def gap(ctx, ean, reason):
+    """Count real misses without identities, photos, search strings or timestamps."""
+    if not labels.valid_ean(ean):
+        return
+    try:
+        with ctx.conn.cursor() as cur:
+            cur.execute("""INSERT INTO product_gaps(day,ean,reason) VALUES(current_date,%s,%s)
+                        ON CONFLICT(day,ean,reason) DO UPDATE SET hits=product_gaps.hits+1""",
+                        (ean, reason))
+            cur.execute("DELETE FROM product_gaps WHERE day < current_date - 30")
+        ctx.conn.commit()
+    except Exception:
+        ctx.conn.rollback()

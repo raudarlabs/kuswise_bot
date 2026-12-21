@@ -680,6 +680,7 @@
   "quota.kind_voice_transcribe": "voice message",
   "quota.kind_ask":              "AI question",
   "quota.kind_suggest":          "meal idea",
+  "quota.kind_label_ocr":        "product label scan",
   "quota.kind_menu_ocr":         "menu scan",
   "quota.kind_plan_generate":    "3-day plan",
   "quota.daily_limit_message":   "⏳ Daily limit for «{action}» hit ({limit}/day). Try again tomorrow, or send a meal as text if it was a photo.",

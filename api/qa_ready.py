@@ -101,6 +101,11 @@ def check():
                 from lib import food_library, off
                 result["verified_barcodes"] = sum(
                     code in food_library.catalog() for code in off.VERIFIED_BARCODES.values())
+                from lib.open_food import records
+                result["open_food"] = {k: len(records(k)) for k in ("off", "usda")}
+                result["labels_ready"] = c.execute(
+                    "SELECT to_regclass('product_labels') IS NOT NULL AND to_regclass('agreed_products') IS NOT NULL"
+                ).fetchone()[0]
                 result["food_catalog_size"] = len(food_library.catalog())
                 result["food_preferences"] = c.execute(
                     "SELECT EXISTS(SELECT 1 FROM information_schema.columns "
@@ -171,6 +176,24 @@ def enrollment(expiry, status, *, sync=False):
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        # Signed preview-only regression check. The exact fixture is pinned:
+        # no arbitrary photos, account access, product writes or chat messages.
+        if os.getenv("VERCEL_ENV") == "preview" and authorized(self.headers, "label-fixture"):
+            from lib import database, product_labels, quotas, stage_qa
+            ok = False
+            if (stage_qa.active() and stage_qa.verified_bot() and
+                    self.headers.get("Content-Length") == "35698"):
+                photo = self.rfile.read(35698)
+                if hashlib.sha256(photo).hexdigest() == "4fb9d4ec6a1778b1202c9e62ecda9a013826acebcf4815247779b2a732352d1d":
+                    with database.get_conn() as c:
+                        if (c.execute("SELECT current_database()").fetchone()[0] == STAGING_DB and
+                                quotas.consume(c, -9223372036854775800, "label_ocr").allowed):
+                            panel = product_labels.draft(product_labels.readable(photo))
+                            ok = all(panel[k] == v for k, v in
+                                     dict(kcal=65, fat=3, carbs=6, protein=3, unit="ml").items())
+            self.send_response(204 if ok else 422)
+            self.end_headers()
+            return
         if self.headers.get("X-QA-Invite-Expiry"):
             return self._report(sync=True)
         if os.getenv("VERCEL_ENV") == "preview" and authorized(self.headers, "arm-meals"):

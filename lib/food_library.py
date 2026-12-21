@@ -171,10 +171,17 @@ def _prepare(ctx, item):
         return None
     code, mid = item.get("code"), item.get("id")
     if code is not None:
-        if mid is not None or not isinstance(code, str) or code not in catalog() or not amount:
+        if mid is not None or not isinstance(code, str) or len(code) > 100 or not amount:
             return None
-        p = product(code, ctx.lang)
-        nutrition = {k: round(v * amount / 100, 2) for k, v in zip(NUTRIENTS, catalog()[code][3:])}
+        if code in catalog():
+            p, values = product(code, ctx.lang), catalog()[code][3:]
+        else:
+            from lib.open_food import resolve
+            match = resolve(ctx, code)
+            if not match:
+                return None
+            p, values = match
+        nutrition = {k: round(v * amount / 100, 2) for k, v in zip(NUTRIENTS, values)}
         return dict(dish_name=p["name"], description=p["name"], catalog_id=code,
                     portion_unit=p["unit"], estimated_portion=f"{amount} {p['unit']}",
                     ingredients=[dict(name=p["name"], estimated_grams=amount,
