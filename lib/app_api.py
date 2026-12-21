@@ -242,6 +242,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         prem = {}
     from lib import storekit
     from lib.age_policy import valid
+    from lib.mcp_auth import eligible
     age = ctx.profile.get("age")
     iap_restore = (ctx.via == "bearer" and flags.is_enabled("billing", ctx.user_id)
                    and storekit.enabled(ctx.conn))
@@ -260,6 +261,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         apple = False
     return 200, {
         "age_required": age_required,
+        "mcp_available": eligible(ctx.profile),
         "teen_mode": bool(ctx.profile.get("_protected") and not age_required),
         "estimated_energy": ctx.profile.get("daily_calorie_target") if ctx.profile.get("_protected") else None,
         "recover_operations": flags.is_enabled("quota_ledger", ctx.user_id),
@@ -1995,7 +1997,13 @@ def act_iap(ctx: Ctx, body: dict) -> Result:
     return action(ctx, body)
 
 
+def act_mcp_access(ctx: Ctx, body: dict) -> Result:
+    from lib.mcp_auth import manage
+    return manage(ctx, body)
+
+
 ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
+    "mcp_access": act_mcp_access,
     "iap_prepare": act_iap,
     "iap_verify": act_iap,
     "me": act_me,

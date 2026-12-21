@@ -1917,6 +1917,12 @@ def cleanup_service_tables(conn) -> dict[str, int]:
             _log_error("cleanup_service_table_failed", exc=exc, table=table)
             out[table] = -1
     try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM mcp_grants WHERE expires_at <= now()")
+        conn.commit()
+    except Exception:
+        safe_rollback(conn)
+    try:
         out["input_states"] = expire_stale_input_states(conn)
     except Exception as exc:
         safe_rollback(conn)

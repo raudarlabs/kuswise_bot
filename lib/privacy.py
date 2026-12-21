@@ -132,6 +132,7 @@ USER_TABLES: dict[str, str] = {
     "routine_prefs": "user_id",       # meal / water times, reminder switches (lib/routine.py)
     "routine_sent": "user_id",        # reminders sent, per day and slot
     "app_login_codes": "user_id",     # iPhone app login: one-time codes (hashes, lib/app_auth.py)
+    "mcp_grants": "user_id",
     "app_tokens": "user_id",          # iPhone app login: sessions (token hashes, device name)
     "push_devices": "user_id",        # iPhone app push tokens (lib/push.py)
     "apple_identities": "user_id",    # Sign in with Apple: the Apple ID of the account (lib/apple_login.py)
@@ -529,6 +530,8 @@ def export_user_data(conn, user_id: int) -> dict[str, Any]:
             cur.execute(f"SELECT * FROM {table} WHERE {col} = %s", (user_id,))
             names = [d[0] for d in (cur.description or [])]
             rows = [dict(zip(names, r)) for r in cur.fetchall()]
+            if table == "mcp_grants":
+                rows = [{k: r[k] for k in ("client_id", "phase", "expires_at") if k in r} for r in rows]
             if rows:
                 tables[table] = rows
     return {

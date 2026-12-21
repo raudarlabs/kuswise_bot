@@ -265,7 +265,7 @@ def unlink(conn, user_id: int) -> bool:
 
 
 # Sessions and devices belong to a login, not to the diary: never moved.
-_SESSION_TABLES = ("app_tokens", "app_login_codes", "push_devices")
+_SESSION_TABLES = ("mcp_grants", "app_tokens", "app_login_codes", "push_devices")
 
 
 def _data_tables() -> list[str]:
@@ -314,6 +314,7 @@ def _move(conn, src: int, dst: int, keep_telegram=False, replace_identity=None) 
                 if cur.fetchone():
                     raise ValueError("Apple diary is no longer empty")
                 cur.execute("DELETE FROM apple_identities WHERE user_id=%s", (dst,))
+            cur.execute("DELETE FROM mcp_grants WHERE user_id IN (%s,%s)", (src, dst))
             _transfer_rights(cur, src, dst)
             for table in _data_tables():
                 if not privacy._table_exists(cur, table):
