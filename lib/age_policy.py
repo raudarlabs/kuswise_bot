@@ -64,7 +64,7 @@ def denied(profile, uid, action, body):
     }:
         return True
     if action in ("profile_set", "settings_set"):
-        return (body.get("goal") not in (None, "keep", "maintain", "diary")
+        return ("goals" in body or body.get("goal") not in (None, "keep", "maintain", "diary")
                 or any(body.get(key) is not None for key in (
                     "target_weight_kg", "weekly_delta_kg", "daily_calorie_target",
                     "target_date", "deficit", "calorie_target")))

@@ -362,7 +362,7 @@ def pick_tip(analysis: dict, meal_type: str | None = None) -> str | None:
 # ---------- storage ----------
 
 _PREF_FIELDS = ("purpose", "stage", "fix_meal_id", "fix_set_at", "hidden_cal_off",
-                "last_tip_date")
+                "last_tip_date", "goals")
 
 
 def _now_iso() -> str:
@@ -382,6 +382,8 @@ def get_prefs(conn, user_id: int) -> dict:
 
 def set_prefs(conn, user_id: int, **fields) -> None:
     fields = {k: v for k, v in fields.items() if k in _PREF_FIELDS}
+    if "purpose" in fields:
+        fields.setdefault("goals", None)  # A single choice in the bot replaces previous selections.
     if not fields:
         return
     now = _now_iso()

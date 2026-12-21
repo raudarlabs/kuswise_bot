@@ -106,8 +106,11 @@ def _settings(ctx: Ctx) -> dict:
             delay = 0 if wp.ask_off else int(wp.delay_min)
     except Exception:
         ctx.conn.rollback()
+    protected = ctx.profile.get("_protected")
+    goal = "diary" if protected else _PURPOSE_TO_GOAL.get(purpose, "diary")
     return {
-        "goal": "diary" if ctx.profile.get("_protected") else _PURPOSE_TO_GOAL.get(purpose, "diary"),
+        "goal": goal,
+        "goals": [goal] if protected else prefs.get("goals") or [goal],
         "tone": t if t in TONES else "soft",
         "no_numbers": t == tone.NO_NUMBERS,
         # Meal drafts: True = saved at once, no draft (lib/meal_drafts.py).
@@ -514,6 +517,16 @@ def act_settings_set(ctx: Ctx, body: dict) -> Result:
     from lib.database import get_profile, update_profile
     # Helpers below commit independently. Reject the whole patch before any write.
     lang, goal = body.get("lang"), body.get("goal")
+    goals = body.get("goals")
+    if "goals" in body:
+        if (not isinstance(goals, list) or not 1 <= len(goals) <= 3
+                or any(g not in GOALS for g in goals) or len(set(goals)) != len(goals)
+                or ("lose" in goals and "gain" in goals)):
+            return err(400, "bad_request")
+        primary = next(g for g in ("lose", "gain", "training", "understand", "diary") if g in goals)
+        if goal is not None and goal != primary:
+            return err(400, "bad_request")
+        goal = primary
     new_tone, no_numbers = body.get("tone"), body.get("no_numbers")
     if ((lang is not None and lang not in LANGS)
             or (goal is not None and goal not in GOALS)
@@ -540,7 +553,7 @@ def act_settings_set(ctx: Ctx, body: dict) -> Result:
         update_profile(ctx.conn, ctx.user_id, lang=lang)
     if goal is not None:
         purpose = _GOAL_TO_PURPOSE[goal]
-        diary.set_prefs(ctx.conn, ctx.user_id, purpose=purpose)
+        diary.set_prefs(ctx.conn, ctx.user_id, purpose=purpose, goals=goals)
         if purpose in diary.PURPOSE_GOAL:
             from lib import targets
             update_profile(ctx.conn, ctx.user_id, goal=diary.PURPOSE_GOAL[purpose])

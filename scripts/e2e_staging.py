@@ -130,6 +130,17 @@ def main():
                 pred=lambda b: not b["onboarding"] and b["targets"]["kcal"] > 0)
         a.check("height can be added later", a.call(base, auth2, {"action": "profile_set", "height_cm": 170}),
                 pred=lambda b: b["height_cm"] == 170)
+        chosen = ["diary", "lose", "training"]
+        a.check("three goals", a.call(base, session, {"action": "settings_set", "goals": chosen, "goal": "lose"}))
+        for invalid in ([], None, "diary", [["lose"]], ["lose", "gain"], ["diary", "diary"],
+                        ["unknown"], chosen + ["understand"]):
+            a.check("invalid goals", a.call(base, session, {"action": "settings_set", "goals": invalid}), 400)
+        a.check("conflicting primary", a.call(base, session, {"action": "settings_set",
+                "goals": chosen, "goal": "diary"}), 400)
+        a.check("Mini App sees all goals", a.call(base, auth2, {"action": "me"}),
+                pred=lambda b: b["settings"]["goals"] == chosen and b["settings"]["goal"] == "lose")
+        a.check("legacy choice", a.call(base, session, {"action": "settings_set", "goal": "diary"}),
+                pred=lambda b: b["goals"] == ["diary"])
         with patch.object(apple_login, "apple_key", apple_fake.lookup):
             a.check("invalid Apple login", a.call(base, None, {"action": "auth_apple",
                     "identity_token": "invalid", "nonce": "x" * 32}), 401)
