@@ -404,3 +404,21 @@ def test_barcode_ukrainian_name_real_zeros_and_timeout(on, monkeypatch):
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json={"status": 1, "product": product}))
     code, out = _call("barcode_lookup", ean="4820000000001")
     assert code == 200 and out["product"]["name"] == "Вода" and out["product"]["kcal_100g"] == 0
+
+
+def test_rud_barcode_and_search_agree_offline(on, monkeypatch, saved):
+    from lib import food_library, off
+    _allow(monkeypatch)
+    monkeypatch.setattr(off.httpx, "get", lambda *a, **kw: pytest.fail("unexpected remote fetch"))
+    assert len(off.VERIFIED_BARCODES) == 8
+    for ean, key in off.VERIFIED_BARCODES.items():
+        assert len(ean) == 13 and sum(int(n) * (1 if i % 2 == 0 else 3) for i, n in enumerate(ean)) % 10 == 0
+        status, data = _call("barcode_lookup", ean=ean)
+        assert status == 200
+        p = data["product"]
+        row = food_library.product(key, "uk")
+        assert f"{p['name']} · {p['brand']}" == row["name"]
+        for nutrient in ("kcal", "protein", "fat", "carbs"):
+            assert p[nutrient + "_100g"] == row[nutrient]
+    status, _ = _call("barcode_log", ean="4823097814727", grams=150)
+    assert status == 200 and saved["analysis"]["nutrition"]["calories"] == 193.2

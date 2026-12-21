@@ -48,7 +48,7 @@ def _number(v: Any) -> float | None:
 def _plain_num(v: Any) -> float | int:
     """140.0 -> 140, 8.5 -> 8.5 (as the app's mock shows them)."""
     try:
-        f = round(float(v or 0), 1)
+        f = round(float(v or 0), 2)
     except (TypeError, ValueError):
         return 0
     return int(f) if f.is_integer() else f

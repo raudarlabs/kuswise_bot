@@ -1,12 +1,12 @@
-"""Open Food Facts client (F-8).
+"""Verified package codes with an Open Food Facts fallback.
 
 Open Food Facts is a free, no-API-key product database covering 3M+
 packaged foods worldwide. We use the v2 product endpoint:
 
     https://world.openfoodfacts.org/api/v2/product/{ean}.json
 
-Returns ``None`` on any failure (404, network issue, malformed JSON,
-missing nutriments) — callers fall back to AI text analysis.
+The app uses strict mode to distinguish incomplete records and temporary
+failures from unknown codes. Legacy callers still receive None on failure.
 
 Public surface:
     - ``looks_like_ean(s)`` — cheap pre-flight before hitting OFF
@@ -170,6 +170,33 @@ def _parse_serving_size_grams(serving_size: str) -> Optional[float]:
     return None
 
 
+# Package barcodes (not the case codes) from the manufacturer's product pages.
+# Each slug below also identifies an existing verified entry in food_catalog.json.
+VERIFIED_BARCODES = {
+    "4823097802847": "rud-sirniki",
+    "4823097814727": "rud-mlyntsi-frantsuzki-z-kurkoiu",
+    "4823097814710": "rud-mlyntsi-frantsuzki-z-vyshniamy",
+    "4820196522652": "rud-pelmeni-100-vidsotkiv",
+    "4823071509182": "rud-pelmeni-spravzhni-600g",
+    "4823097812877": "rud-pelmeni-zolotyi-retsept",
+    "4823097812822": "rud-super-pelmeni-zi-svynynoiu-ta-yalovychynoiu",
+    "4820196520139": "rud-varenyky-z-kartopleyu-i-smazhenoyu-tsybuleyu"
+}
+
+
+def _rud_product(ean: str) -> dict:
+    from lib.food_library import catalog, NUTRIENTS
+    code = VERIFIED_BARCODES[ean]
+    name, _, _, *values = catalog()[code]
+    title, brand = name.rsplit(" · ", 1)
+    return {
+        "ean": ean, "name": title, "brand": brand,
+        "image_url": "", "serving_size_g": None,
+        "product_url": f"https://rud.ua/products/frozen-semis/{code[4:]}/",
+        "per_100g": dict(zip(NUTRIENTS, values, strict=True)),
+    }
+
+
 class LookupUnavailable(Exception):
     """A temporary failure is not evidence that a barcode is absent."""
 
@@ -182,8 +209,11 @@ def lookup_product(ean: str, *, strict: bool = False) -> Optional[dict]:
     """Return None on a miss. Legacy chat callers also expect None on errors."""
     if not looks_like_ean(ean):
         return None
+    ean = ean.strip()
+    if ean in VERIFIED_BARCODES:
+        return _rud_product(ean)
     try:
-        return _fetch(ean.strip(), strict)
+        return _fetch(ean, strict)
     except (LookupUnavailable, IncompleteProduct):
         if strict:
             raise

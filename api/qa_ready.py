@@ -98,7 +98,9 @@ def check():
                 result["has_schema"] = c.execute("SELECT to_regclass('schema_meta') IS NOT NULL").fetchone()[0]
                 result["schema_current"] = bool(c.execute("SELECT 1 FROM schema_meta WHERE key='schema_version' "
                                                           "AND value=%s", (database.SCHEMA_VERSION,)).fetchone())
-                from lib import food_library
+                from lib import food_library, off
+                result["verified_barcodes"] = sum(
+                    code in food_library.catalog() for code in off.VERIFIED_BARCODES.values())
                 result["food_catalog_size"] = len(food_library.catalog())
                 result["food_preferences"] = c.execute(
                     "SELECT EXISTS(SELECT 1 FROM information_schema.columns "
