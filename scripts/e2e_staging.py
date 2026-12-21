@@ -116,6 +116,20 @@ def main():
         a.check("native sees own Telegram profile", a.call(base, session, {"action": "me"}),
                 pred=lambda b: not b["age_required"] and b["user"]["id"] == other)
         a.check("first account still separate", me(), pred=lambda b: b["age_required"])
+        a.check("basic setup needs weight", a.call(base, session, {
+            "action": "profile_set", "sex": "f", "goal": "maintain", "finish_basic_setup": True}))
+        a.check("not complete without weight", a.call(base, session, {"action": "me"}),
+                pred=lambda b: b["onboarding"])
+        a.check("add actual weight", a.call(base, session, {"action": "weight_add", "kg": 64.5}))
+        a.check("weigh-in alone cannot bypass height", a.call(base, session, {"action": "me"}),
+                pred=lambda b: b["onboarding"])
+        a.check("explicit basic finish", a.call(base, session, {
+            "action": "profile_set", "goal": "maintain", "finish_basic_setup": True}),
+            pred=lambda b: b["height_cm"] is None and b["weight_kg"] == 64.5)
+        a.check("Mini App sees complete profile", a.call(base, auth2, {"action": "me"}),
+                pred=lambda b: not b["onboarding"] and b["targets"]["kcal"] > 0)
+        a.check("height can be added later", a.call(base, auth2, {"action": "profile_set", "height_cm": 170}),
+                pred=lambda b: b["height_cm"] == 170)
         with patch.object(apple_login, "apple_key", apple_fake.lookup):
             a.check("invalid Apple login", a.call(base, None, {"action": "auth_apple",
                     "identity_token": "invalid", "nonce": "x" * 32}), 401)

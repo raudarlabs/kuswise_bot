@@ -1873,7 +1873,9 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
             from lib.log import error
             error("app_profile_recompute_failed", exc=exc, user_id=ctx.user_id)
             ctx.conn.rollback()
-    _finish_onboarding(ctx)
+    from lib import stage_qa
+    basic = body.get("finish_basic_setup") is True and stage_qa.active()
+    _finish_onboarding(ctx, basic=basic)
     return 200, _body_json(ctx)
 
 
@@ -1892,10 +1894,10 @@ def goal_from_target(current_kg: float, target_kg: float) -> str:
     return "maintain"
 
 
-def _finish_onboarding(ctx: Ctx) -> None:
-    """The app's own onboarding (an Apple-only account): once sex, age,
-    height, weight and goal are all set, compute the norm as the bot's
-    onboarding does and mark the profile done."""
+def _finish_onboarding(ctx: Ctx, *, basic: bool = False) -> None:
+    """An explicit basic completion on staging may defer height.
+    The adult calorie formula uses weight, goal, target weight and age.
+    All other callers still require every field."""
     from lib.config import calorie_target_from_profile
     from lib.database import get_profile, update_profile
     p = get_profile(ctx.conn, ctx.user_id) or {}
@@ -1908,7 +1910,8 @@ def _finish_onboarding(ctx: Ctx) -> None:
         update_profile(ctx.conn, ctx.user_id,
                        goal=goal_from_target(float(p["weight_kg"]), float(p["target_weight_kg"])))
         p = get_profile(ctx.conn, ctx.user_id) or p
-    if p.get("onboarding_step") == "done" or not all(p.get(f) for f in ONBOARDING_FIELDS):
+    if p.get("onboarding_step") == "done" or not all(
+            p.get(f) for f in ONBOARDING_FIELDS if not (basic and f == "height_cm")):
         ctx.profile = p or ctx.profile
         return
     rec = calorie_target_from_profile(float(p["weight_kg"]), p["goal"], p.get("target_weight_kg"), p.get("age"))
