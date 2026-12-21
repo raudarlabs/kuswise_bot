@@ -227,9 +227,11 @@ def test_set_prefs_upserts_only_known_fields():
     conn = _Conn()
     diary.set_prefs(conn, UID, purpose="lose", bogus=1)
     sql, params = conn.calls[0]
-    assert sql.startswith("INSERT INTO diary_prefs (user_id, purpose, created_at, updated_at)")
+    assert sql.startswith("INSERT INTO diary_prefs (user_id, purpose, goals, created_at, updated_at)")
     assert "ON CONFLICT (user_id) DO UPDATE SET purpose = EXCLUDED.purpose" in sql
     assert params[0] == UID and params[1] == "lose"
+    assert params[2] is None and "goals = EXCLUDED.goals" in sql
+    assert "bogus" not in sql
     assert conn.commits == 1
     diary.set_prefs(conn, UID, bogus=1)
     assert len(conn.calls) == 1

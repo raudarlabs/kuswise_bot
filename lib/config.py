@@ -34,10 +34,12 @@ ADMIN_PASSWORD = _env("ADMIN_PASSWORD")
 # (https://developers.openai.com/api/docs/deprecations). Model IDs live here,
 # overridable per env var, so the next retirement is a config change.
 # Parameter handling per model family lives in lib/openai_client.py.
-OPENAI_MODEL_VISION = _env("OPENAI_MODEL_VISION", "gpt-6-luna")          # meal photo, menu OCR, pantry photo, /ask with photo
-OPENAI_MODEL_TEXT = _env("OPENAI_MODEL_TEXT", "gpt-6-luna")              # text meal analysis, daily summary, recipe, 3-day plan
-OPENAI_MODEL_CHAT = _env("OPENAI_MODEL_CHAT", "gpt-6-luna")              # /ask chat
-OPENAI_MODEL_TRANSCRIBE = _env("OPENAI_MODEL_TRANSCRIBE", "gpt-transcribe")  # voice notes
+QA_CHAT_MODEL = "gpt-6-luna"
+QA_VOICE_MODEL = "gpt-transcribe"
+OPENAI_MODEL_VISION = _env("OPENAI_MODEL_VISION", QA_CHAT_MODEL)          # meal photo, menu OCR, pantry photo, /ask with photo
+OPENAI_MODEL_TEXT = _env("OPENAI_MODEL_TEXT", QA_CHAT_MODEL)              # text meal analysis, daily summary, recipe, 3-day plan
+OPENAI_MODEL_CHAT = _env("OPENAI_MODEL_CHAT", QA_CHAT_MODEL)              # /ask chat
+OPENAI_MODEL_TRANSCRIBE = _env("OPENAI_MODEL_TRANSCRIBE", QA_VOICE_MODEL)  # voice notes
 # "none" keeps gpt-6-luna fast and close to gpt-4o behaviour. Empty = don't
 # send the parameter (required if a model above is set back to gpt-4o).
 OPENAI_REASONING_EFFORT = _env("OPENAI_REASONING_EFFORT", "none").strip()

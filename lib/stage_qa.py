@@ -30,7 +30,9 @@ def configure():
             or not host.startswith("ep-") or host.startswith("ep-autumn-wind")
             or "," in host or cfg.get("hostaddr") or cfg.get("service")):
         raise RuntimeError("wrong QA database")
-    for key in ("POSTGRES_URL", "OPENAI_API_KEY", "ADMIN_NOTIFY_CHAT_ID", "QSTASH_TOKEN",
+    # Branch-scoped preview credential only. Never use a custom provider URL or retry a paid call.
+    os.environ["OPENAI_MAX_RETRIES"] = "0"
+    for key in ("POSTGRES_URL", "OPENAI_BASE_URL", "ADMIN_NOTIFY_CHAT_ID", "QSTASH_TOKEN",
                 "QSTASH_CURRENT_SIGNING_KEY", "QSTASH_NEXT_SIGNING_KEY", "SENTRY_DSN",
                 "ADMIN_PASSWORD", "CRON_SECRET", "KUSWISE_APPLE_SANDBOX"):
         os.environ.pop(key, None)
@@ -117,9 +119,9 @@ def override(conn, uid, now):
         return None
     row = conn.execute("SELECT tier,changed_at FROM qa_access WHERE user_id=%s AND valid_until>now()",
                        (uid,)).fetchone()
-    if not row or row[0] == "auto":
-        return None
-    tier, changed = row
+    # No /start is required for Apple or a direct Mini App login.
+    # A tester can still opt into Free and Trial in their private chat.
+    tier, changed = ("premium", now) if not row or row[0] == "auto" else row
     end = changed + timedelta(days=7 if tier == "trial" else 30)
     enabled = tier != "free" and end > now
     return dict(active=enabled, paid=enabled and tier == "premium", renewing=0,

@@ -1,5 +1,5 @@
 {
-  "qa.welcome": "KusWise QA · Test bot. Use fictional data. AI replies are simulated and purchases are disabled.",
+  "qa.welcome": "KusWise QA · Test Premium is on. Each tester has a private diary. Food, photos and recordings are processed by AI. Purchases are disabled.",
   "language_prompt": "🌐 <b>Bot language</b>\nCurrent: <b>{current}</b>\n\nPick a language below. (Full localization is in progress — some messages will stay Ukrainian for now.)",
   "language_saved": "✅ Done. Language: <b>{lang}</b>",
   "language_not_onboarded": "First go through /start ☺️",

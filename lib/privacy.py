@@ -183,6 +183,7 @@ NON_USER_TABLES: dict[str, str] = {
     "schema_meta": "schema version only",
     "cron_runs": "user ids inside result_json / error are scrubbed by delete_user_data",
     "processed_updates": "Telegram update_id only (stream A dedupe), pruned after 2 days",
+    "qa_ai_calls": "staging AI reservations without identities, content or credentials",
     "openai_spend_daily": "global spend counter per UTC day (stream C), no user data",
     "admin_auth_failures": "admin panel login failures by IP (stream C), no Telegram user",
     "app_auth_attempts": "iPhone app login attempts per hashed IP per minute, no Telegram user",

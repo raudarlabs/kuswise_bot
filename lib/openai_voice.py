@@ -1,6 +1,7 @@
 """Voice-note transcription (Telegram OGG/Opus → text)."""
 from __future__ import annotations
 
+from lib import staging_ai
 from lib.config import OPENAI_MODEL_TRANSCRIBE
 from lib.openai_client import get_client, guard
 
@@ -38,9 +39,9 @@ def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", locale: st
     """Transcribe voice bytes in the user's language: Telegram OGG/Opus by
     default; the app sends m4a / webm / mp4 with their own type."""
     guard(OPENAI_MODEL_TRANSCRIBE, "transcribe")
-    resp = get_client().audio.transcriptions.create(
+    resp = staging_ai.invoke(OPENAI_MODEL_TRANSCRIBE, "transcribe", lambda: get_client().audio.transcriptions.create(
         model=OPENAI_MODEL_TRANSCRIBE,
         file=(filename, audio_bytes, content_type),
         **_transcription_kwargs(OPENAI_MODEL_TRANSCRIBE, locale),
-    )
+    ))
     return (getattr(resp, "text", "") or "").strip()

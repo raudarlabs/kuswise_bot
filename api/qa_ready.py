@@ -78,7 +78,8 @@ def check():
             result["app_login"] = flags.mode("app_login") == "on"
             result["apple_bundle"] = "app.kuswise.ios" in apple_login.bundle_ids()
             result["legacy_restriction"] = bool(config.ALLOWED_USER_IDS)
-            result["outbound_locked"] = not any((config.OPENAI_API_KEY, config.CRON_SECRET,
+            result["ai_configured"] = bool(config.OPENAI_API_KEY and config.OPENAI_MAX_RETRIES == 0)
+            result["outbound_locked"] = not any((config.CRON_SECRET,
                                                 config.ADMIN_NOTIFY_CHAT_ID, os.getenv("QSTASH_TOKEN")))
             result["qa_flags"] = all(flags.mode(f) == "on" for f in
                                      ("age_check", "teen_mode", "quota_ledger", "app_ui", "billing"))

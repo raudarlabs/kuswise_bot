@@ -157,6 +157,62 @@ def main():
                     a.check("Apple age gate", a.call(base, apple, {"action": "profile_set", "age": 30}))
                 else:
                     assert profile["user"]["id"] == apple_uid
+        from lib import config, staging_ai, openai_voice
+        from types import SimpleNamespace
+        from concurrent.futures import ThreadPoolExecutor
+        import json
+        a.check("Premium without /start", a.call(base, apple, {"action": "me"}),
+                pred=lambda b: b["premium"]["active"] and not b["premium"]["trial"])
+        a.check("Premium by default", a.call(base, session, {"action": "me"}),
+                pred=lambda b: b["premium"]["active"] and not b["premium"]["trial"])
+        # Local DB and fake SDK responses only. Exercise real request construction and accounting.
+        with patch.object(staging_ai, "DB", conn.info.dbname), patch.object(config, "OPENAI_MAX_RETRIES", 0), \
+                patch.object(config, "OPENAI_API_KEY", "offline"), \
+                patch.object(openai_client, "get_client") as sdk, patch.object(openai_voice, "get_client") as voice:
+            fake = sdk.return_value.chat.completions.create
+            fake.return_value = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="apple"))],
+                                                usage=SimpleNamespace(prompt_tokens=100, completion_tokens=10))
+            assert openai_client.chat_completion(model=config.OPENAI_MODEL_TEXT,
+                messages=[{"role": "user", "content": "apple"}], max_output_tokens=10) == "apple"
+            voice.return_value.audio.transcriptions.create.return_value = SimpleNamespace(
+                text="a pear", usage=SimpleNamespace(seconds=4))
+            assert openai_voice.transcribe_voice(b"test", locale="en") == "a pear"
+            assert conn.execute("SELECT sum(settled) FROM qa_ai_calls").fetchone()[0] == 5053
+            with patch.object(staging_ai, "LIMIT", 605053):
+                def race(_):
+                    try:
+                        staging_ai.reserve("chat", 600000)
+                        return 1
+                    except staging_ai.Unavailable:
+                        return 0
+                with ThreadPoolExecutor(2) as pool:
+                    assert sum(pool.map(race, [1, 2])) == 1
+                try:
+                    openai_client.chat_completion(model=config.OPENAI_MODEL_TEXT, messages=[], max_output_tokens=1)
+                    raise AssertionError("budget bypass")
+                except staging_ai.Unavailable:
+                    assert fake.call_count == 1
+        def food(note, **kw):
+            data = {"is_food": True, "meal_name": note, "description": note, "health_notes": "",
+                    "nutrition": {"calories": 90, "protein_g": 1, "carbs_g": 20, "fat_g": 1,
+                                  "fiber_g": 2, "sugar_g": 3},
+                    "ingredients": [{"name": note, "estimated_grams": 100, "estimated_calories": 90}],
+                    "confidence": "medium", "meal_type": "snack"}
+            return data, json.dumps(data)
+        with patch("lib.handlers.diary.analyze_text", side_effect=food):
+            meals = []
+            for account, item in ((session, "one apple"), (apple, "one pear")):
+                result = a.check("own food", a.call(base, account, {"action": "meal_add", "text": item}),
+                                 pred=lambda b: b["meal"]["kcal"] == 90)
+                meals.append(result["meal"]["id"])
+            assert meals[0] != meals[1]
+            for actor, own, foreign in [(auth2, *meals), (apple, *reversed(meals))]:
+                a.check("my meal", a.call(base, actor, {"action": "meal_get", "id": own}))
+                for action in ("meal_get", "meal_delete"):
+                    a.check("private diary", a.call(base, actor, {"action": action, "id": foreign}), 404)
+                today = a.call(base, actor, {"action": "me"})[1]["today"]
+                a.check("only my diary", a.call(base, actor, {"action": "day", "date": today}),
+                        pred=lambda b: [m["id"] for m in b["meals"]] == [own])
         conn.execute("UPDATE qa_access SET valid_until=now()-interval '1 second' WHERE user_id=%s", (other,))
         conn.commit()
         a.check("expired settings do not block login", a.call(base, auth2, {"action": "me"}))
@@ -169,8 +225,11 @@ def main():
                     and b["premium"]["trial"] == (mode == "trial"))
         assert not billing.plan_offered(billing.PLAN_MONTH)
         assert not billing.tg_refund(uid, "none")["ok"]
-        assert "QA sample" in openai_client.chat_completion(model="mock", messages=[], max_output_tokens=10)
-        print("ok payments disabled and AI sample")
+        e.text("/qa_auto")
+        a.check("back to Premium", me(), pred=lambda b: b["premium"]["active"])
+        a.check("second tester still free", a.call(base, auth2, {"action":"me"}),
+                pred=lambda b: not b["premium"]["active"])
+        print("ok gated AI, isolated diaries and default Premium")
         privacy.delete_user_data(conn, uid)
         assert not stage_qa.has_test_settings(conn, uid)
         assert not database.get_profile(conn, uid)
