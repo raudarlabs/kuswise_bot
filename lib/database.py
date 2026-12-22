@@ -3177,6 +3177,7 @@ def get_weight_outcomes(conn, days: int = 30) -> dict:
                      REGR_SLOPE(weight_kg, EXTRACT(EPOCH FROM recorded_at)) AS slope_per_sec
               FROM weight_history
               WHERE recorded_at > NOW() - INTERVAL '{int(days)} days'
+                AND health_day IS NULL  -- Apple Health is not for our statistics
               GROUP BY user_id
               HAVING COUNT(*) >= 2
             )
@@ -3185,7 +3186,7 @@ def get_weight_outcomes(conn, days: int = 30) -> dict:
             FROM series s
             JOIN user_profiles p ON p.user_id = s.user_id
             WHERE p.target_weight_kg IS NOT NULL
-              AND p.goal IN ('lose', 'gain')
+              AND p.goal IN ('lose', 'gain') AND NOT p.weight_from_health
             """
         )
         rows = cur.fetchall()
@@ -3228,7 +3229,7 @@ def get_recent_events(conn, limit: int = 50) -> list[dict]:
             UNION ALL
             ( SELECT 'weight'::text, user_id, recorded_at,
                      weight_kg::text
-              FROM weight_history
+              FROM weight_history WHERE health_day IS NULL
               ORDER BY recorded_at DESC LIMIT {int(limit)} )
             UNION ALL
             ( SELECT 'nudge'::text, user_id, last_nudge_sent_at::timestamptz,

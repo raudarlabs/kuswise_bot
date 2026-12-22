@@ -126,6 +126,14 @@ def main():
             "weight_log", {"date_from": ago(29), "date_to": today})
         hers = memory.HistoryTools(conn, uid, to, None).run("weight_log", {"date_from": ago(29), "date_to": today})
         assert len(mine["entries"]) == 3 and not hers["entries"] and "Apple Health" in hers["note"]
+        from lib import recap, summary
+        with patch.object(recap, "render_recap_png", return_value=b"") as card:
+            recap.build_user_recap(conn, uid, p, "QA")
+        assert "74" not in str(card.call_args), "the picture to share"
+        assert summary.weights_between(conn, uid, ago(29), today)
+        assert not summary.weights_between(conn, uid, ago(29), today, imported=False)
+        assert not [x for x in database.get_recent_events(conn) if x["kind"] == "weight"]
+        assert not any(database.get_weight_outcomes(conn).values())
         call("apple_health_sync", **window, workouts=[run])
         assert targets.profile_for_day(conn, uid, p)["_training_from_health"] is True
         targets.set_mark(conn, uid, today, True)

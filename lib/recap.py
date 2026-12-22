@@ -275,7 +275,8 @@ def build_user_recap(
         start_date_obj.isoformat(),
         end_date_obj.isoformat(),
     )
-    weights_recent = get_weight_history(conn, user_id, limit=20)
+    # The card is made to be shared: weigh-ins from Apple Health stay out of it.
+    weights_recent = [w for w in get_weight_history(conn, user_id, limit=20) if w["source"] != "apple_health"]
     try:
         streak_row = get_streak(conn, user_id)
     except Exception:
@@ -611,7 +612,8 @@ def weekly_review(conn, user_id: int, end_date: date | None = None) -> str | Non
         lines.append(_ins_t("week_good_days", locale, good=wb["good_days"], marked=wb["marked_days"]))
     if summary.weight_purpose(purpose) and not no_numbers:
         try:
-            entries = summary.weights_between(conn, user_id, prev_start.isoformat(), end.isoformat())
+            entries = summary.weights_between(
+                conn, user_id, prev_start.isoformat(), end.isoformat(), imported=False)
         except Exception:
             entries = []
         if len(entries) >= 2:
