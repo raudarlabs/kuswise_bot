@@ -56,7 +56,8 @@ def main():
     auth = "tma " + m.init_data(e.UID)
 
     check("no auth -> 401", call(base, None, {"action": "me"}), 401)
-    check("bad signature -> 401", call(base, auth[:-2] + "00", {"action": "me"}), 401)
+    check("bad signature -> 401", call(base, auth[:-2] + ("11" if auth.endswith("00") else "00"),
+                                          {"action": "me"}), 401)
     check("unknown action -> 400", call(base, auth, {"action": "nope"}), 400)
     me = check("me", call(base, auth, {"action": "me"}),
                pred=lambda b: b["user"]["id"] == e.UID and b["targets"]["water_ml"] > 0)
