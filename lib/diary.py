@@ -413,7 +413,14 @@ def purpose_of(prefs: dict | None, profile: dict | None) -> str | None:
 
 
 def shows_calorie_target(prefs: dict | None, profile: dict | None) -> bool:
-    return purpose_of(prefs, profile) in WEIGHT_PURPOSES
+    """As the app does: for a weight or training goal, or with own macros."""
+    from lib import targets
+    return purpose_of(prefs, profile) in WEIGHT_PURPOSES or bool(targets.manual_macros(profile))
+
+
+def norm_hidden(conn, user_id: int, profile: dict | None) -> bool:
+    """The goal is only to keep a diary: no calorie norm on any screen."""
+    return enabled(user_id) and not shows_calorie_target(get_prefs(conn, user_id), profile)
 
 
 def set_meal_meta(conn, meal_id: int, user_id: int, *, eaten_at: str | None = None,

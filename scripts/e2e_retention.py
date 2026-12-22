@@ -113,6 +113,19 @@ def main():
         assert billing.start_trial_if_eligible(conn, person, expiry)
         assert not billing.start_trial_if_eligible(conn, person, expiry)
         assert not billing.trial_eligible(conn, uid, expiry)
+        # Sign in with Apple gives a new user id after every deletion.
+        from lib import apple_login
+        claims = {"sub": "qa-apple-sub", "email": None}
+        app_id, _ = apple_login.sign_in(conn, claims)
+        conn.execute("UPDATE user_profiles SET age=29 WHERE user_id=%s", (app_id,))
+        conn.commit()
+        assert billing.start_trial_if_eligible(conn, app_id, expiry)
+        privacy._erase(conn, app_id, now=expiry)
+        second, created = apple_login.sign_in(conn, claims)
+        assert created and second != app_id
+        assert not billing.start_trial_if_eligible(conn, second, expiry + timedelta(days=30))
+        other, _ = apple_login.sign_in(conn, {"sub": "qa-apple-other", "email": None})
+        assert billing.start_trial_if_eligible(conn, other, expiry)
         print("ok trial erasure, rollback, exact expiry, key loss and paid account exclusion")
     conn.close()
 

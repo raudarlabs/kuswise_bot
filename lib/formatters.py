@@ -601,17 +601,21 @@ def format_new_user_notification(
     return "\n".join(lines)
 
 
-def format_profile(profile: dict, locale: str = "en", training_days=None) -> str:
+def format_profile(profile: dict, locale: str = "en", training_days=None, show_norm: bool = True) -> str:
     """``training_days``: the usual training weekdays (a set, Monday = 0)
     when known — shown instead of the old "N per week" line."""
     from lib.i18n import t
     if not profile:
         return t("profile.empty", locale)
-    target = profile.get("daily_calorie_target") or 0
+    from lib import targets
+    target = targets.norm(profile) or 0
     rec = profile.get("recommended_calorie_target") or 0
     weight = profile.get("weight_kg")
     goal = profile.get("goal")
-    if weight and goal:
+    if targets.manual_macros(profile):
+        # Shown without a tail: 120 g, not 120.0 g.
+        macros = {k: round(v) for k, v in targets.manual_macros(profile).items()}
+    elif weight and goal:
         macros = macro_gram_targets_from_profile(weight, goal, profile.get("target_weight_kg"), profile.get("age"))
     else:
         macros = macro_gram_targets(target) if target else {"protein": 0, "carbs": 0, "fat": 0}
@@ -660,7 +664,7 @@ def format_profile(profile: dict, locale: str = "en", training_days=None) -> str
         lines.append(t("profile.target_simple", locale, tw=tw))
 
     lines.append("")
-    if target:  # no calorie guide yet (diary_v2 without numbers): no norm lines
+    if target and show_norm:  # no calorie guide yet (diary_v2 without numbers): no norm lines
         if rec and rec != target:
             lines.append(t("profile.daily_norm_with_rec", locale, cal=target, kcal_unit=kcal_unit, rec=rec))
         else:

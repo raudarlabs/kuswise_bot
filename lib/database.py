@@ -2439,10 +2439,13 @@ def get_adherence_stats(conn, user_id: int, *,
 
     if profile is None:
         profile = get_profile(conn, user_id) or {}
-    cal_target = int(profile.get("daily_calorie_target") or 2000)
+    from lib import targets as targets_mod
+    cal_target = int(targets_mod.norm(profile) or 2000)
     weight = profile.get("weight_kg")
     goal = profile.get("goal")
-    if weight and goal:
+    if targets_mod.manual_macros(profile):
+        macros = targets_mod.manual_macros(profile)
+    elif weight and goal:
         macros = macro_gram_targets_from_profile(float(weight), goal, profile.get("target_weight_kg"),
                                                  profile.get("age"))
     else:

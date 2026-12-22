@@ -13,7 +13,7 @@ import json
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
-from lib import flags, quota_ledger
+from lib import app_once, flags, quota_ledger
 
 FLAG = "app_ui"
 
@@ -2126,7 +2126,7 @@ def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
             try:
                 result = fn(ctx, body)
                 success = result[0] < 400
-                if result[1].get("error") in ("not_food", "blur"):
+                if result[1].get("error") in ("not_food", "blur", "not_understood"):
                     left = quota_ledger.settle(conn, result[1]["error"])
                     if left is not None:
                         result[1]["photo_grace_left"] = left
@@ -2136,6 +2136,8 @@ def handle(conn, user: dict, body: dict, via: str = "tma") -> Result:
                 raise
             finally:
                 quota_ledger.finish(conn, token, success)
+        elif action in app_once.ACTIONS:
+            result = app_once.run(ctx, action, body, fn)
         else:
             result = fn(ctx, body)
         if result[0] < 400 and action not in ("account_delete", "auth_telegram_link") and flags.is_enabled("privacy_cmds", ctx.user_id):

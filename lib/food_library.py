@@ -169,9 +169,11 @@ def _remove_card(ctx, body, *, history):
     if target is None:
         return err(404, "not_found")
     if history:
-        # Resolve only the user's current library. No update to other accounts,
-        # later saves, favourite flags or actual diary totals.
-        ids = [r["id"] for r in rows if r["id"] <= mid and identity(r) == identity(target)]
+        # The card stands for the newest entry by DATE, so entries behind it may
+        # have higher ids (a meal added for yesterday). Newer ones stay: they
+        # were saved after this library was opened. No update to other
+        # accounts, favourite flags or actual diary totals.
+        ids = [r["id"] for r in rows[rows.index(target):] if identity(r) == identity(target)]
         with ctx.conn.cursor() as cur:
             cur.execute("UPDATE meals SET history_hidden=true WHERE user_id=%s AND id=ANY(%s)",
                         (ctx.user_id, ids))

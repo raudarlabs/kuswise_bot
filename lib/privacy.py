@@ -149,6 +149,7 @@ USER_TABLES: dict[str, str] = {
 HEALTH_TABLES: dict[str, str] = {
     "saved_chats": "user_id",  # optional snapshots may contain sensitive content
     "app_plans": "user_id",
+    "app_operations": "user_id",  # answers to repeated requests, a day at most (lib/app_once.py)
     "user_health_profile": "user_id",
     "wellbeing_logs": "user_id",      # stream F: wellbeing marks (N3)
 }

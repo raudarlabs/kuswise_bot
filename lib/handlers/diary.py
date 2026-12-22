@@ -795,8 +795,10 @@ def card_asks(conn, user_id: int, profile: dict, analysis: dict, note: str, save
 
 def _analysis_failure(conn, err_key, locale):
     text = _t(err_key, locale)
-    if err_key in ("diary_e.not_food", "quota.blur"):
-        left = quota_ledger.settle(conn, "blur" if err_key == "quota.blur" else "not_food")
+    outcome = {"diary_e.not_food": "not_food", "quota.blur": "blur",
+               "diary_e.fix_not_understood": "not_understood"}.get(err_key)
+    if outcome:
+        left = quota_ledger.settle(conn, outcome)
         if left is not None:
             text += " " + _t("quota.grace_left" if left else "quota.grace_end", locale)
     return text

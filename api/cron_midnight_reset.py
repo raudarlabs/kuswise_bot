@@ -195,8 +195,9 @@ def run_midnight_reset() -> dict:
 
         step("premark_summaries", cohorts.premark_finished_days, "summaries_premarked")
         step("pending_photos", _delete_stale_pending_photos, "pending_photos_deleted")
-        from lib import quota_ledger
+        from lib import app_once, quota_ledger
         step("recover_quotas", quota_ledger.recover)
+        step("app_operations", app_once.cleanup, "app_operations_pruned")
         step("quotas", lambda c: cleanup_old_quotas(c, keep_days=7), "quotas_pruned")
         step("menu_ocr", lambda c: cleanup_old_menu_ocr_results(c, max_age_hours=1),
              "menu_ocr_pruned")

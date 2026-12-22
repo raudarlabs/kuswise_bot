@@ -20,7 +20,10 @@ def _local(conn):
             and name.startswith(("qa_", "e2e_")) and info.host.startswith("/"))
 
 
-def _token(conn, uid):
+def _tokens(conn, uid):
+    """The account's pseudonyms, None when markers are off: one for the user id
+    and one for the linked Apple ID. Signing in with Apple after a deletion makes
+    a new user id, so the id alone would hand out one trial after another."""
     if not _local(conn):
         return None
     raw = os.getenv("KUSWISE_QA_TRIAL_KEY")
@@ -39,26 +42,30 @@ def _token(conn, uid):
     if not previous or not hmac.compare_digest(previous[0], check):
         raise RuntimeError("QA trial key mismatch")
     conn.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (int(uid),))
-    return hmac.digest(key, f"kuswise:trial:v1:{int(uid)}".encode(), "sha256")
+    names = [str(int(uid))]
+    row = conn.execute("SELECT sub FROM apple_identities WHERE user_id=%s", (uid,)).fetchone()
+    if row:
+        names.append("apple:" + row[0])
+    return [hmac.digest(key, f"kuswise:trial:v1:{name}".encode(), "sha256") for name in names]
 
 
 def blocked(conn, uid, now):
-    token = _token(conn, uid)
-    return token is not None and bool(conn.execute(
-        "SELECT 1 FROM trial_markers WHERE pseudonym=%s AND expires_at>%s", (token, now)
+    tokens = _tokens(conn, uid)
+    return tokens is not None and bool(conn.execute(
+        "SELECT 1 FROM trial_markers WHERE pseudonym=ANY(%s) AND expires_at>%s", (tokens, now)
     ).fetchone())
 
 
 def forget_trial(conn, uid, now):
     """Called in the account erasure transaction. Never touch paid grants."""
-    token = _token(conn, uid)
-    if token is None:
+    tokens = _tokens(conn, uid)
+    if tokens is None:
         return
     row = conn.execute("DELETE FROM billing_grants WHERE user_id=%s AND source='trial' "
                        "RETURNING starts_at", (uid,)).fetchone()
     if row:
         expiry = trial_marker_until(row[0])
-        if expiry > now:
+        for token in tokens if expiry > now else ():
             conn.execute("INSERT INTO trial_markers VALUES (%s,%s) ON CONFLICT (pseudonym) "
                          "DO UPDATE SET expires_at=LEAST(trial_markers.expires_at,EXCLUDED.expires_at)",
                          (token, expiry))

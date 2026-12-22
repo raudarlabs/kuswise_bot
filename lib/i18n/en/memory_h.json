@@ -6,6 +6,7 @@
   "memory_h.btn_dismiss": "✖ No thanks",
   "memory_h.not_diagnosis": "ℹ️ This is an observation, not a diagnosis. If something worries you, talk to a doctor.",
   "memory_h.card_title": "🧠 <b>What I know about you</b>",
+  "memory_h.card_goal_plain": "🎯 Goal: {goal} (change it in /profile)",
   "memory_h.card_goal": "🎯 Goal: {goal} · {kcal} kcal a day (change it in /profile)",
   "memory_h.card_facts": "💬 <b>You told me</b>",
   "memory_h.card_dishes": "🍽 <b>You often eat</b> (last 30 days)",

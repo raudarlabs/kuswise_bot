@@ -40,6 +40,20 @@ def main():
     ledger.finish(c, token, True)
     assert count(free, "voice_transcribe") == 1 and count(free, "meal_analysis") == 0
     print("ok one voice chain")
+    # Not about food: five free messages a day, then each paid call counts.
+    uid = free+20
+    for i in range(8):
+        for bucket, channel in (("meal_analysis", "meal_add"), ("draft_fix", "tg")):
+            token = ledger.begin(channel, f"{bucket}{i}")
+            assert ledger.reserve(c, uid, bucket, 50)[0] == "ok"
+            assert ledger.settle(c, "not_food" if bucket == "meal_analysis" else "not_understood") is None
+            ledger.finish(c, token)
+        c.execute("UPDATE quota_operations SET created_at=now()-interval '2 minutes' WHERE user_id=%s", (uid,))
+        c.commit()
+    assert count(uid, "meal_analysis") + count(uid, "draft_fix") == 16 - ledger.TEXT_GRACE
+    assert ledger.grace_left(c, uid) == 2  # photos keep their own
+    c.commit()
+    print("ok text that is not food")
 
     def race(uid, same):
         barrier = Barrier(2)

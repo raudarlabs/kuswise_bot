@@ -308,10 +308,13 @@ def _build_and_send_plan(
     set_awaiting_input(conn, user_id, None)
     send_message(chat_id, _t("plan.generating", profile))
 
-    cal_target = profile.get("daily_calorie_target") or 2000
+    from lib import targets as targets_mod
+    cal_target = targets_mod.norm(profile) or 2000
     weight_kg = profile.get("weight_kg")
     goal = profile.get("goal") or "maintain"
-    if weight_kg:
+    if targets_mod.manual_macros(profile):
+        macros = targets_mod.manual_macros(profile)
+    elif weight_kg:
         macros = macro_gram_targets_from_profile(weight_kg, goal, profile.get("target_weight_kg"), profile.get("age"))
     else:
         macros = macro_gram_targets(cal_target)

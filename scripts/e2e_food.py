@@ -82,6 +82,16 @@ def main():
         latest = save(items=[items[0]])["ids"][0]
         call("food_history_hide", id=new[0])
         assert any(r["id"] == latest and r["count"] == 1 for r in call("food_library")["history"])
+        # A meal added later but for yesterday has a higher id and an older date.
+        late = save(items=[items[1]], user=uid + 1)["ids"][0]
+        behind = save(items=[items[1]], user=uid + 1)["ids"][0]
+        with conn.cursor() as cur:
+            cur.execute("UPDATE meals SET date=(date::date-1)::text WHERE id=%s", (behind,))
+        conn.commit()
+        card = next(r for r in call("food_library", user=uid + 1)["history"] if r["product"] == "stella-free")
+        assert card["id"] == late and card["count"] == 2 and behind > late
+        call("food_history_hide", user=uid + 1, id=card["id"])
+        assert not any(r["product"] == "stella-free" for r in call("food_library", user=uid + 1)["history"])
         print("ok food shortcuts and grouped favourite removal")
 
 

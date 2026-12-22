@@ -648,6 +648,12 @@ def process_update(update: dict) -> None:
                                                   user.get("language_code"), login_challenge,
                                                   purpose=login_purpose)
             return
+        # stream J: invite link /start ref_<code> (N14). Records the inviter
+        # for a brand-new user only; onboarding (stream E) runs as usual.
+        # Before the age question: its answer comes in another message.
+        if is_start and user_id and source.startswith(_referrals.PREFIX):
+            _referrals.attach(conn, user_id, source, profile, via="start")
+
         if user_id == chat_id and user_id:
             if text.lower() == "/stopiphone" or (is_start and source in {"site_app_waitlist", "site_app_waitlist_uk"}):
                 from lib.launch_alert import set_alert
@@ -698,11 +704,6 @@ def process_update(update: dict) -> None:
                 locale_profile = profile or {"lang": i18n_mod.normalize_lang(user.get("language_code"))}
                 if _payments.handle_command(conn, message, cmd, locale_profile):
                     return
-        # stream J: invite link /start ref_<code> (N14). Records the inviter
-        # for a brand-new user only; onboarding (stream E) runs as usual.
-        if is_start and user_id and source.startswith(_referrals.PREFIX):
-            _referrals.attach(conn, user_id, source, profile, via="start")
-
         # stream G: /privacy /terms /delete /export (work mid-onboarding too),
         # activity stamp for retention, health-consent checks. No-op unless
         # the privacy_cmds flag is on for this user.

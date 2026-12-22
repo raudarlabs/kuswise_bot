@@ -28,6 +28,36 @@ def main():
             tg=targets.day_targets(p,p["daily_calorie_target"],training)
             assert tg["protein"]==120 and tg["fat"]==70 and tg["carbs"]==200 and tg["calories"]==1910
             assert targets.macros_for(targets.profile_with(p,training))["calories"]==1910
+        # The chat and the day score use the same numbers as the app.
+        from lib import summary
+        from lib.formatters import format_profile
+        card=format_profile(p,locale="uk")
+        assert "1910" in card and "120" in card and "2300" not in card,card
+        meal=dict(calories=1910,protein_g=120,carbs_g=200,fat_g=70,fiber_g=25,ingredients="[]")
+        score=summary.day_score(summary.DayData("2026-12-22",meals=[meal],water_ml=2000),targets.profile_with(p,False),
+                                weight_goal=True,water_tracked=True)
+        parts={x["key"]:x for x in score["parts"]}
+        assert parts["calories"]["target"]==1910 and parts["protein"]["target"]==120
+        n=len(e.SENT)
+        e.text("/profile",uid=uid)
+        assert any("1910" in str(x) for x in e.SENT[n:])
+        # «Just a diary»: no norm in the chat, unless the user set their own macros.
+        from lib import diary
+        keep=dict(uid=uid+2)
+        database.ensure_profile_row(conn,keep["uid"])
+        database.update_profile(conn,keep["uid"],age=29,lang="uk",onboarding_step="done",weight_kg=80,
+                                height_cm=180,sex="male",gym_per_week="0",goal="maintain",
+                                daily_calorie_target=2300,recommended_calorie_target=2300)
+        def shown(command):
+            n=len(e.SENT)
+            e.text(command,**keep)
+            return str(e.SENT[n:])
+        diary.set_prefs(conn,keep["uid"],purpose="lose",stage="done")
+        assert "2300" in shown("/profile") and "2300" in shown("/memory")
+        diary.set_prefs(conn,keep["uid"],purpose="diary")
+        assert "2300" not in shown("/profile") and "2300" not in shown("/memory")
+        database.update_profile(conn,keep["uid"],manual_macros='{"protein":120,"fat":70,"carbs":200}')
+        assert "1910" in shown("/profile") and "1910" in shown("/memory")
         for invalid in (dict(protein=-1,fat=2,carbs=3),dict(protein=True,fat=2,carbs=3),{},dict(protein=2000,fat=70,carbs=200)):
             call("nutrition_targets_set",status=400,macros=invalid)
         assert call("profile_get",user=uid+1)["manual_macros"] is None

@@ -8,6 +8,11 @@ from lib import flags
 
 GRACE = 2
 GRACE_BUCKET = "photo_grace"
+# Text and voice about something other than food: free this many times a day,
+# then each one uses the normal limit (every one is a paid model call).
+TEXT_GRACE = 5
+TEXT_GRACE_BUCKET = "text_grace"
+TEXT_BUCKETS = ("meal_analysis", "voice_transcribe", "draft_fix")
 DAILY_EDITS = 60
 PER_MINUTE = 12
 APP_ACTIONS = {"meal_add", "meal_fix", "ask", "plan_generate", "suggest_meal", "menu_read"}
@@ -104,6 +109,8 @@ def _resolve(cur, uid, operation, outcome):
         count = _increment(cur, uid, GRACE_BUCKET, day, GRACE)
         remaining = max(0, GRACE - (count or GRACE))
         state = "grace" if count else "spent"
+    elif bucket in TEXT_BUCKETS and outcome in ("not_food", "not_understood"):
+        state = "grace" if _increment(cur, uid, TEXT_GRACE_BUCKET, day, TEXT_GRACE) else "spent"
     if state != "spent":
         cur.execute("UPDATE usage_quota SET count=count-1 WHERE user_id=%s AND action=%s "
                     "AND day=%s AND count>0", (uid, bucket, day))

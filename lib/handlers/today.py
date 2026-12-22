@@ -31,7 +31,8 @@ def _water(conn, user_id: int) -> tuple[int, int] | None:
 def today_view(conn, user_id: int, profile: dict | None, first_name: str | None) -> tuple[str, dict]:
     """(text, inline keyboard) of the /today message."""
     locale = i18n_mod.locale_of(profile)
-    cal_target = (profile or {}).get("daily_calorie_target") or 2000
+    from lib import targets as _targets
+    cal_target = _targets.norm(profile) or 2000
     log = get_today_log(conn, user_id)
     meals = get_meals_for_day(conn, user_id, log["date"])
     water = _water(conn, user_id)
@@ -59,7 +60,6 @@ def today_view(conn, user_id: int, profile: dict | None, first_name: str | None)
     # Training day: a higher norm and a one-tap switch for this date.
     day_targets = None
     try:
-        from lib import targets as _targets
         from lib.handlers import training as _training
         day_targets = _targets.for_day(conn, user_id, profile, log["date"], cal_target)
         training_row = _training.today_row(conn, user_id, profile, log["date"], locale)

@@ -145,6 +145,23 @@ def base_macros(profile: dict | None, daily_cal_target: int | None = None) -> di
     return config_mod.macro_gram_targets(daily_cal_target)
 
 
+def manual_macros(profile: dict | None) -> dict | None:
+    """The user's own daily protein, fat and carbs, when they set them."""
+    p = profile or {}
+    own = p.get("manual_macros")
+    return own if isinstance(own, dict) and not p.get("_protected") else None
+
+
+def norm(profile: dict | None) -> int | None:
+    """The calorie norm of a rest day: the energy of the user's own macros
+    when they set them, else the stored target."""
+    own = manual_macros(profile)
+    if own:
+        from lib.manual_nutrition import energy
+        return energy(own)
+    return (profile or {}).get("daily_calorie_target")
+
+
 def day_targets(profile: dict | None, daily_cal_target: int | None, training: bool) -> dict:
     """``{calories, protein, carbs, fat, training, bonus_kcal}`` for one day."""
     if (profile or {}).get("_protected"):
@@ -209,7 +226,9 @@ def profile_for_day(conn, user_id: int, profile: dict | None, day: str | None = 
 def profile_with(profile: dict | None, training: bool) -> dict:
     """``profile`` copy with the training bonus applied to the norm."""
     p = dict(profile or {})
-    if not p.get("manual_macros") and training and p.get("daily_calorie_target"):
+    if manual_macros(p):
+        p["daily_calorie_target"] = norm(p)
+    elif training and p.get("daily_calorie_target"):
         p["daily_calorie_target"] = int(p["daily_calorie_target"]) + bonus(p)["kcal"]
         p["training_day"] = True
     return p

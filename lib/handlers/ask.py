@@ -580,8 +580,12 @@ def render_memory_card(conn, user_id: int, profile: dict) -> tuple[str, dict]:
         goal_label = _t(f"goal_keyboard.{goal}", profile)
         if goal_label == f"goal_keyboard.{goal}":  # a goal added by another stream
             goal_label = str(goal)
-        target = profile.get("daily_calorie_target")
-        lines.append(_t("memory_h.card_goal", profile, goal=esc(goal_label), kcal=target or "—"))
+        from lib import diary
+        if diary.norm_hidden(conn, user_id, profile):
+            lines.append(_t("memory_h.card_goal_plain", profile, goal=esc(goal_label)))
+        else:
+            lines.append(_t("memory_h.card_goal", profile, goal=esc(goal_label),
+                            kcal=targets_mod.norm(profile) or "—"))
     sections = (("facts", "memory_h.card_facts"), ("habits", "memory_h.card_habits"),
                 ("dishes", "memory_h.card_dishes"),
                 ("aliases", "memory_h.card_aliases"), ("health", "memory_h.card_health"))

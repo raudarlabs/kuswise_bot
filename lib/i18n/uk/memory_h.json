@@ -6,6 +6,7 @@
   "memory_h.btn_dismiss": "✖ Не треба",
   "memory_h.not_diagnosis": "ℹ️ Це спостереження, а не діагноз. Якщо щось турбує — обговори з лікарем.",
   "memory_h.card_title": "🧠 <b>Що я про тебе знаю</b>",
+  "memory_h.card_goal_plain": "🎯 Ціль: {goal} (змінити — /profile)",
   "memory_h.card_goal": "🎯 Ціль: {goal} · {kcal} ккал на день (змінити — /profile)",
   "memory_h.card_facts": "💬 <b>Ти розповідав</b>",
   "memory_h.card_dishes": "🍽 <b>Часто їси</b> (за 30 днів)",

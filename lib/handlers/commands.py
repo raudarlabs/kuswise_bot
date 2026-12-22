@@ -224,7 +224,8 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
     cmd = parts[0].split("@")[0].lower()
     args = parts[1:]
 
-    cal_target = (profile or {}).get("daily_calorie_target") or 2000
+    from lib import targets as _targets
+    cal_target = _targets.norm(profile) or 2000
 
     # Any slash command exits the active /ask thread (handle_ask itself
     # re-sets the state if the user reopens the thread). Without this,
@@ -290,12 +291,13 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         kb = profile_menu.home_keyboard(user_id, i18n_mod.locale_of(profile))
         training_days = None
         try:
-            from lib import targets as _targets
             training_days = _targets.get_days(conn, user_id)
         except Exception as exc:
             error("profile_training_failed", exc=exc, user_id=user_id)
         send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile),
-                                             training_days=training_days), reply_markup=kb)
+                                             training_days=training_days,
+                                             show_norm=not diary_mod.norm_hidden(conn, user_id, profile)),
+                     reply_markup=kb)
         return
 
     if cmd == "/today" or cmd == "/meals":
@@ -413,7 +415,6 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         meals = get_meals_for_day(conn, user_id, y)
         y_targets = None
         try:
-            from lib import targets as _targets
             y_targets = _targets.for_day(conn, user_id, profile, y, cal_target)
         except Exception as exc:
             error("yesterday_training_failed", exc=exc, user_id=user_id)

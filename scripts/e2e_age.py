@@ -19,6 +19,15 @@ def main():
     def call(action, **body):
         return a.call(base, auth, {"action": action, **body})
 
+    # An invite survives the age question, whose answer is another message.
+    os.environ["FEATURES"] += ",growth=on"
+    from lib import referrals
+    code = referrals.code_for(conn, uid + 50)
+    e.text(f"/start ref_{code}", uid=uid + 51)
+    e.text("29", uid=uid + 51)
+    row = conn.execute("SELECT referred_by_code FROM user_growth WHERE user_id=%s", (uid + 51,)).fetchone()
+    conn.commit()
+    assert row and row[0] == code
     e.text("/start")
     e.text("12")
     a.check("missing age", call("me"), pred=lambda b: b["age_required"] and not b["premium"]["trial"])

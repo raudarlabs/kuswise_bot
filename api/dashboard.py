@@ -1037,10 +1037,12 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
         except Exception:
             pass
 
-    cal_target = int(profile.get("daily_calorie_target") or 2000)
+    cal_target = int(targets_mod.norm(profile) or 2000)
     weight_kg = profile.get("weight_kg")
     goal = profile.get("goal")
-    if weight_kg and goal:
+    if targets_mod.manual_macros(profile):
+        macros = targets_mod.manual_macros(profile)
+    elif weight_kg and goal:
         macros = macro_gram_targets_from_profile(float(weight_kg), goal, profile.get("target_weight_kg"),
                                                  profile.get("age"))
     else:
@@ -1136,7 +1138,7 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
     # Training days: the page raises the norm on those dates (targetsFor).
     training_blob = {"days": training_days, "marks": training_marks,
                      "kcal": 0, "carbs": 0, "protein": 0}
-    if profile.get("daily_calorie_target"):
+    if profile.get("daily_calorie_target") and not targets_mod.manual_macros(profile):
         training_blob.update(targets_mod.bonus(profile))
 
     return {
