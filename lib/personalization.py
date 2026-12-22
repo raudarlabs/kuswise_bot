@@ -94,12 +94,8 @@ def record_correction(
                 ),
             )
         conn.commit()
-    except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
-        # Audit trail is best-effort.
+    except Exception as exc:
+        _failed(conn, "correction_write_failed", exc, user_id)
     # 2026-12-19 (owner): the corrections used to be written and never read,
     # so the "usual portion" kept the model's first, wrong guess. Learn now.
     learn_from_correction(conn, user_id, original, corrected)
@@ -248,11 +244,8 @@ def _upsert_alias(conn, user_id: int, analysis: dict, alpha: float, corrected: b
                     (user_id, alias),
                 )
         conn.commit()
-    except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+    except Exception as exc:
+        _failed(conn, "alias_write_failed", exc, user_id)
 
 
 # ---------- Ingredients (usual amount per ingredient) ----------
@@ -297,11 +290,8 @@ def _learn_ingredients(conn, user_id: int, items: dict[str, tuple[str, float]],
                     (user_id, key, label, round(grams, 1), 1 if corrected else 0, alpha, alpha),
                 )
         conn.commit()
-    except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+    except Exception as exc:
+        _failed(conn, "ingredient_write_failed", exc, user_id)
 
 
 def learn_from_correction(conn, user_id: int, original: dict | None, corrected: dict | None) -> None:
@@ -319,11 +309,8 @@ def learn_from_correction(conn, user_id: int, original: dict | None, corrected: 
             if old is None or abs(grams - old[1]) / max(old[1], 1.0) >= _INGREDIENT_CHANGE_MIN:
                 changed[key] = (label, grams)
         _learn_ingredients(conn, user_id, changed, _CORRECTION_ALPHA, corrected=True)
-    except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+    except Exception as exc:
+        _failed(conn, "correction_learn_failed", exc, user_id)
 
 
 def usual_ingredients(conn, user_id: int, limit: int = _PROMPT_MAX_INGREDIENTS) -> list[dict]:
@@ -500,6 +487,17 @@ def habit_notes(conn, user_id: int, limit: int = _PROMPT_MAX_HABITS) -> list[str
         )
         rows = cur.fetchall() or []
     return [str(r[0]) for r in rows if r and r[0]]
+
+
+def _failed(conn, event: str, exc: Exception, user_id: int) -> None:
+    """A write that must not break the caller failed: roll back and log the
+    kind of error only (no dish names or numbers: they are the user's)."""
+    _rollback(conn)
+    try:
+        from lib.log import warn
+        warn(event, error_type=type(exc).__name__, user_id=user_id)
+    except Exception:
+        pass
 
 
 def _rollback(conn) -> None:

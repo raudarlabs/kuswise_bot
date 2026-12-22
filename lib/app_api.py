@@ -929,6 +929,7 @@ def _draft_answer(ctx: Ctx, body: dict) -> Result:
         for key in ("asks", "asks_done", "asks_answers"):
             if key in previous:
                 new[key] = previous[key]
+        meal_drafts.flush_edits(ctx.conn, ctx.user_id, int(draft["id"]))
         try:
             personalization.record_correction(ctx.conn, ctx.user_id, source="pick_alt",
                                               original=previous, corrected=new)
@@ -1067,6 +1068,7 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
         refused = _spend(ctx, "draft_fix")
         if refused:
             return refused
+        meal_drafts.flush_edits(ctx.conn, ctx.user_id, int(draft["id"]))
         new, raw, key = dh.corrected_analysis(ctx.conn, ctx.user_id, ctx.profile, draft["analysis"], text)
         if key:
             return _failed(ctx, key)
@@ -1152,7 +1154,8 @@ def act_meal_edit(ctx: Ctx, body: dict) -> Result:
             new = manual_apply(new, nutrition)
             if new is None:
                 return err(400, "bad_request")
-        meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, meal_type=mtype)
+        meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, meal_type=mtype,
+                           edits="manual" if grams is not None or nutrition is not None else "keep")
         return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
     meal, refused = _own_meal(ctx, body)
     if refused:

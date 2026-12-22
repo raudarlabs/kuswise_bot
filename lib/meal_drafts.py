@@ -280,10 +280,62 @@ def set_card(conn, user_id: int, draft_id: int, message_id: int) -> None:
     conn.commit()
 
 
+_ASK_KEYS = ("asks", "asks_done", "asks_answers")
+
+
+def _plain(analysis: Any) -> dict:
+    """An analysis without the draft's questions: what a correction stores."""
+    if isinstance(analysis, str):
+        try:
+            analysis = json.loads(analysis)
+        except ValueError:
+            return {}
+    return {k: v for k, v in (analysis or {}).items() if k not in _ASK_KEYS} if isinstance(analysis, dict) else {}
+
+
+def _record_edits(conn, user_id: int, base: Any, now: Any) -> bool:
+    """One "manual" correction from ``base`` (the draft before the user's
+    hand edits) to ``now``. Best-effort, as every correction."""
+    if not base or _plain(base) == _plain(now):
+        return False
+    try:
+        from lib import personalization
+        personalization.record_correction(conn, user_id, source="manual",
+                                          original=_plain(base), corrected=_plain(now))
+        return True
+    except Exception as exc:
+        from lib.log import warn
+        warn("draft_correction_failed", error_type=type(exc).__name__, user_id=user_id)
+        return False
+
+
+def flush_edits(conn, user_id: int, draft_id: int) -> bool:
+    """Record the hand edits made so far (the draft is about to change
+    another way: a fix in words, another dish, an answer) and start over."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT edit_base, analysis FROM meal_drafts WHERE id = %s AND user_id = %s "
+                    "AND status = 'open' AND edit_base IS NOT NULL", (draft_id, user_id))
+        row = cur.fetchone()
+        if not row:
+            return False
+        cur.execute("UPDATE meal_drafts SET edit_base = NULL WHERE id = %s AND user_id = %s",
+                    (draft_id, user_id))
+    conn.commit()
+    return _record_edits(conn, user_id, row[0], row[1])
+
+
 def update(conn, user_id: int, draft_id: int, analysis: dict, raw: str | None = None,
-           meal_type: str | None = None) -> None:
-    """A changed draft; its 10 minutes start again."""
+           meal_type: str | None = None, edits: str = "flush") -> None:
+    """A changed draft; its 10 minutes start again. ``edits``:
+    "manual" — the user changed grams or nutrition by hand; the draft
+    before the first such change is kept and becomes one correction on
+    save. "keep" — the food did not change (only the meal type). "flush"
+    — any other change: the hand edits so far are recorded first."""
+    if edits == "flush":
+        flush_edits(conn, user_id, draft_id)
     sets = ["analysis = %s", "updated_at = now()"]
+    if edits == "manual":
+        sets.append("edit_base = COALESCE(edit_base, analysis)")
     vals: list = [json.dumps(analysis, ensure_ascii=False)]
     if raw is not None:
         sets.append("raw = %s")
@@ -371,6 +423,9 @@ def confirm(conn, user_id: int, draft_id: int, profile: dict | None = None) -> d
                 return {"meal_id": draft["saved_meal_id"], "draft": draft, "already": True,
                         "meal_type": draft.get("meal_type"), "prev": True}
             return None
+        with conn.cursor() as cur:
+            cur.execute("SELECT edit_base FROM meal_drafts WHERE id = %s", (draft_id,))
+            edit_base = (cur.fetchone() or [None])[0]
         profile = profile or get_profile(conn, user_id) or {}
         analysis = dict(draft["analysis"] or {})
         for k in ("asks", "asks_done", "asks_answers"):
@@ -394,7 +449,12 @@ def confirm(conn, user_id: int, draft_id: int, profile: dict | None = None) -> d
     except Exception:
         conn.rollback()
         raise
-    dh._after_save(conn, user_id, profile, analysis, day=diary.local_dt(profile, created).date().isoformat())
+    # Hand edits of grams or nutrition: one correction, model's figures to
+    # the saved ones. It already teaches the usual portion (strongly), so
+    # the ordinary "eaten as is" learning is skipped for this meal.
+    corrected = _record_edits(conn, user_id, edit_base, analysis)
+    dh._after_save(conn, user_id, profile, analysis, day=diary.local_dt(profile, created).date().isoformat(),
+                   learn=not corrected)
     try:
         scheduler.cancel(conn, AUTOSAVE_KIND, user_id, dedupe_key=_job_key(draft_id))
     except Exception:

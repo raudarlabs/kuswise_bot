@@ -633,8 +633,10 @@ def _remember_card(conn, meal_id: int, user_id: int, resp) -> None:
             diary.set_meal_meta(conn, meal_id, user_id, card_message_id=message_id)
 
 
-def _after_save(conn, user_id: int, profile: dict, analysis: dict, *, day: str | None = None) -> None:
-    """Side effects the legacy ✅ Accept path has (streak, usual portions)."""
+def _after_save(conn, user_id: int, profile: dict, analysis: dict, *, day: str | None = None,
+                learn: bool = True) -> None:
+    """Side effects the legacy ✅ Accept path has (streak, usual portions).
+    ``learn=False``: the meal was already learned as a correction."""
     if not (profile or {}).get("_protected"):
         from lib import nutrient_priority
         nutrient_priority.record(conn, analysis)
@@ -642,6 +644,8 @@ def _after_save(conn, user_id: int, profile: dict, analysis: dict, *, day: str |
         update_streak_for_meal(conn, user_id, day or today_str_user(profile))
     except Exception as exc:
         error("streak_update_failed", exc=exc, user_id=user_id)
+    if not learn:
+        return
     try:
         personalization_mod.upsert_alias_from_meal(conn, user_id, analysis)
     except Exception as exc:
@@ -1341,6 +1345,7 @@ def fix_draft(conn, chat_id: int, user_id: int, draft_id: int, correction: str, 
         return True
     stream = DraftStream(chat_id)
     stream.show(_t("diary_e.recalculating", locale))
+    meal_drafts.flush_edits(conn, user_id, draft_id)
     new, raw, err_key = corrected_analysis(conn, user_id, profile, draft["analysis"], correction)
     if err_key:
         stream.finish(_t(err_key, locale))
@@ -1490,6 +1495,7 @@ def handle_draft_callback(conn, cb: dict, profile: dict) -> None:
         for key in ("asks", "asks_done", "asks_answers"):
             if key in previous:
                 new[key] = previous[key]
+        meal_drafts.flush_edits(conn, user_id, int(draft_id))
         try:
             personalization_mod.record_correction(conn, user_id, source="pick_alt",
                                                   original=previous, corrected=new)
