@@ -1,0 +1,4 @@
+{
+  "weight.checkin_from_health": "⚖️ Good morning! Your new weight has already arrived from Apple Health, so there’s nothing to enter. Have a good week!",
+  "product_help.apple_health": "iPhone · Connect Apple Health\n\nKus can get your weight, steps and workouts from your iPhone and Apple Watch. Connecting is optional.\n\n1. In the iPhone app, go to Profile → Body, goal & health → Apple Health.\n\n2. Read what is needed and why, then tap Connect.\n\n3. In Apple’s window, choose what you want to share and tap Allow.\n\nThe data updates when you open the app. Your weight appears in Progress, and a day with a workout gets a slightly higher norm. Burned calories are not added to the norm.\n\nYou can switch it off and delete this data on the same screen. Telegram shows the same data, but only the iPhone can connect."
+}

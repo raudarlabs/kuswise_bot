@@ -56,7 +56,7 @@
   "remember": "запам ятати|запомнить|пам ять|память|memory",
   "theme": "темну|темна тем|тему|світлу|оформл|theme|dark mode|light mode|appearance",
   "application": "в додатку|у додатку|в приложении|в застосунку|у застосунку|in the app|in app",
-  "unsupported": "apple health|healthkit|garmin|fitbit|фото користувача|фото проф|аватар|profile photo|profile picture|скрин|скрін|screenshot|apple watch|google fit|samsung health",
+  "unsupported": "apple health|apple здоров|healthkit|garmin|fitbit|фото користувача|фото проф|аватар|profile photo|profile picture|скрин|скрін|screenshot|apple watch|google fit|samsung health",
   "ambiguous": "як (це )?(зробити|змінити|вимкнути|увімкнути)|как (это )?(сделать|изменить|поменять|включить|отключить)|how (do i|to) (do|change|set|turn on) (it|this|that)",
   "list_intake": "(?:покажи|перелічи|назви|перечисли|назови|show|list|tell me|check) .*(?:напої|напитки|страви|блюда|drink|meal|snack|beverage|калор|ккал|calories)",
   "navigation": "перейти|потрапити|зайти|переход|не бачу|не вижу|не відкри|не работа|не працю|як користуват|как пользоват|go to|navigate|how to use|how do i use|not working|can t (?:find|see|open)|where\\b",

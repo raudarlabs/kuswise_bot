@@ -233,12 +233,14 @@ def profile_summary_line(profile: dict) -> str:
     sex = profile.get("sex", "person")
     # Height is optional since 2026-12-17 (onboarding no longer asks it).
     height = f"{profile['height_cm']} cm, " if profile.get("height_cm") else ""
+    # Nothing read from Apple Health goes to an AI provider (lib/apple_health.py).
+    weight = "" if profile.get("weight_from_health") else f"{profile.get('weight_kg', '?')} kg, "
     line = (
         f"{profile.get('age', '?')}-year-old {sex}, "
-        f"{height}{profile.get('weight_kg', '?')} kg, "
+        f"{height}{weight}"
         f"goal: {goal_en}, gym: {profile.get('gym_per_week') or '0'}×/week"
     )
-    if profile.get("training_day"):
+    if profile.get("training_day") and not profile.get("_training_from_health"):
         # set by lib.targets.profile_for_day
         line += "; TODAY IS A TRAINING DAY (the daily target already includes the training bonus)"
     return line

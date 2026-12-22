@@ -113,8 +113,9 @@ def run_weekly_checkin() -> dict:
                 c["deferred_busy"] += 1
                 continue
             try:
-                text = _i18n_t("weight.checkin_prompt", locale=u["lang"])
-                from lib import notify
+                from lib import apple_health, notify
+                known = apple_health.fresh_weight(conn, user_id)
+                text = _i18n_t("weight.checkin_from_health" if known else "weight.checkin_prompt", locale=u["lang"])
                 outcome = notify.deliver(conn, user_id, "weight_checkin", text,
                                          send_fn=lambda: send_with_autoblock(conn, user_id, text))
                 if outcome == "blocked":
@@ -131,7 +132,8 @@ def run_weekly_checkin() -> dict:
                 if outcome != "sent":
                     c["failed"] += 1
                     continue
-                set_awaiting_input(conn, user_id, "weight")
+                if not known:
+                    set_awaiting_input(conn, user_id, "weight")
                 mark_weekly_checkin_sent(conn, user_id)
                 c["sent"] += 1
 

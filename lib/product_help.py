@@ -44,6 +44,7 @@ _CHAT = {
     "consent": "chat-consent",
     "delete": "chat-delete",
 }
+_APPLE_HEALTH = re.compile(r"apple health|healthkit|apple watch|apple здоров")  # noqa: i18n
 _PHONE = {"signout", "connect", "push"}
 _COMMON = {"plan", "bot", "renewal"}
 
@@ -166,6 +167,11 @@ def answer(conn, profile, question: str, origin: str, locale: str) -> str | None
     if not match:
         return None
     channel, topic = match
+    if topic == "unknown" and _APPLE_HEALTH.search(question.casefold()):
+        from lib import apple_health
+
+        if apple_health.available(profile, (profile or {}).get("user_id") or 0):
+            return t("product_help.apple_health", locale=locale)
     if not channel:
         return t("product_help." + topic, locale=locale)
     key = f"product_help.{channel}.{topic}"

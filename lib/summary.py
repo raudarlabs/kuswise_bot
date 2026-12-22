@@ -382,7 +382,7 @@ def load_meals(conn, user_id: int, d_from: str, d_to: str) -> list[dict]:
 
 def _history_tools(conn, user_id: int, today: date):
     from lib.memory import HistoryTools
-    return HistoryTools(conn, user_id, today, None)
+    return HistoryTools(conn, user_id, today, None, imported_weights=True)
 
 
 def water_by_day(conn, user_id: int, d_from: str, d_to: str) -> dict[str, int]:

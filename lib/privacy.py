@@ -152,6 +152,9 @@ HEALTH_TABLES: dict[str, str] = {
     "app_operations": "user_id",  # answers to repeated requests, a day at most (lib/app_once.py)
     "user_health_profile": "user_id",
     "wellbeing_logs": "user_id",      # stream F: wellbeing marks (N3)
+    "apple_health_links": "user_id",  # Apple Health is on (lib/apple_health.py)
+    "health_days": "user_id",         # steps and active energy a day, from Apple Health
+    "health_workouts": "user_id",     # workouts, from Apple Health
 }
 
 # Columns of otherwise-kept tables that are derived from health data and
@@ -332,6 +335,12 @@ def delete_health_data(conn, user_id: int, commit: bool = True) -> dict[str, int
             sets = ", ".join(f"{c} = NULL" for c in cols)
             cur.execute(f"UPDATE {table} SET {sets} WHERE {col} = %s", (user_id,))
             counts[f"{table}.health_columns"] = cur.rowcount
+        if _table_exists(cur, "apple_health_links"):
+            # What a workout from Apple Health marked, and that consent too.
+            cur.execute("DELETE FROM training_marks WHERE user_id = %s AND source = 'health'", (user_id,))
+            cur.execute("UPDATE user_consents SET status = %s, decided_at = now() "
+                        "WHERE user_id = %s AND kind = 'apple_health' AND status = %s",
+                        (STATUS_REVOKED, user_id, STATUS_GRANTED))
         cur.execute("DELETE FROM chat_sessions WHERE user_id = %s", (user_id,))
         counts["chat_sessions"] = cur.rowcount
     if commit:

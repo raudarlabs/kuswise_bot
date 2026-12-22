@@ -188,7 +188,7 @@ def suggest_meal(
     m = re.match(r"Suggest an? (breakfast|lunch|dinner|snack)\.", extra_hint.strip())
     mc = meal_context(profile, today_log, now=now, slot=m.group(1) if m else None)
     tg, rem, budget = mc["targets"], mc["remaining"], mc["budget"]
-    if profile.get("training_day"):
+    if profile.get("training_day") and not profile.get("_training_from_health"):
         extra_hint = ("Today is a TRAINING DAY (the targets already include it). " + extra_hint).strip()
 
     intake_lines = []

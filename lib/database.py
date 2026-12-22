@@ -618,6 +618,7 @@ PROFILE_COLUMNS = [
     "last_nudge_sent_at", "nudge_optout",
     "blocked_at", "last_morning_sent_at", "activation_step",
     "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev", "activity_level",
+    "weight_from_health",
 ]
 
 
@@ -668,6 +669,8 @@ _ALLOWED_PROFILE_FIELDS = {
     # 2026-05: stamped by the mid-onboarding rescue script after sending
     # the "one step away" kicker, so re-runs are idempotent.
     "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
+    # lib/apple_health.py: the weight came from Apple Health.
+    "weight_from_health",
 }
 
 
@@ -676,6 +679,8 @@ def update_profile(conn, user_id: int, **fields) -> None:
     fields = {k: v for k, v in fields.items() if k in _ALLOWED_PROFILE_FIELDS}
     if not fields:
         return
+    if "weight_kg" in fields:
+        fields.setdefault("weight_from_health", False)  # entered in KusWise
     from lib.age_policy import pilot, teen, valid
     if pilot(user_id) and fields.keys() & {
         "age", "goal", "target_weight_kg", "weekly_delta_kg", "daily_calorie_target",
