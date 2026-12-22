@@ -68,7 +68,7 @@ ALLOWED_USER_IDS: set[int] = _parse_id_list(_env("ALLOWED_USER_IDS"))
 
 
 # Per-goal grams-per-kg-bodyweight targets (from the product spreadsheet).
-# Calorie target is derived as the sum of macro calories (4/4/9 kcal per g).
+# Online targets use protein and fat here. Energy and carbs come from lib.energy.
 MACRO_PER_KG = {
     "gain":     {"protein": 2.2, "fat": 1.0, "carbs": 5.0},
     "maintain": {"protein": 2.0, "fat": 0.9, "carbs": 3.5},
@@ -102,6 +102,8 @@ def _clamp_weight(weight_kg: float | None) -> float:
     return max(WEIGHT_MIN_KG, min(WEIGHT_MAX_KG, w))
 
 
+# Legacy workbook functions for the historical backfill script and regression
+# fixtures only. Online targets are calculated by lib.energy and lib.targets.
 def basis_weight(weight_kg: float | None, goal: str | None,
                  target_weight_kg: float | None = None) -> float:
     """Weight the per-kg norms are applied to.
@@ -170,6 +172,15 @@ def calorie_target_from_profile(weight_kg: float | None, goal: str | None,
     return int(round(m["protein"] * 4 + m["carbs"] * 4 + m["fat"] * 9))
 
 
+def workbook_targets(p: dict) -> set[int]:
+    """Every norm the pre-Mifflin code could have stored for this profile.
+    Only used to tell an old computed target from a typed one."""
+    if not p.get("weight_kg"):
+        return set()
+    return {calorie_target_from_profile(p["weight_kg"], p.get("goal"), target, age)
+            for target in (p.get("target_weight_kg"), None) for age in (p.get("age"), None)}
+
+
 def fiber_target_g(cal_target: int | None = None) -> int:
     """Daily fiber target in grams. AHA / DGA recommendation is 14g per
     1000 kcal — scales with the user's calorie target so an active user
@@ -208,13 +219,13 @@ def macro_gram_targets(
 ) -> dict:
     """Backwards-compatible shim.
 
-    Prefers the new weight×goal formula when `weight_kg` and `goal` are given
-    (this is the authoritative calculation from the product spreadsheet).
+    Use the daily energy budget for weight-based macros when provided.
     Falls back to a 30/40/30 split of `daily_cal_target` for any legacy call
     sites that haven't been migrated yet.
     """
-    if weight_kg is not None and goal is not None:
-        return macro_gram_targets_from_profile(weight_kg, goal)
+    if weight_kg is not None and goal is not None and daily_cal_target:
+        from lib.energy import macros
+        return macros({"weight_kg": weight_kg, "goal": goal}, daily_cal_target)
     cal = int(daily_cal_target or 2000)
     return {
         "protein": round(cal * 0.30 / 4),

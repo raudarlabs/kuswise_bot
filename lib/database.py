@@ -619,12 +619,19 @@ PROFILE_COLUMNS = [
     "blocked_at", "last_morning_sent_at", "activation_step",
     "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev", "activity_level",
     "weight_from_health",
+    "energy_activity", "energy_offset", "energy_reviewed", "energy_manual",
 ]
 
 
 def _profile_row_to_dict(row) -> dict:
     from lib.age_policy import protected_profile
-    return protected_profile(dict(zip(PROFILE_COLUMNS, row)))
+    return protected_profile(_stored_profile(row))
+
+
+def _stored_profile(row) -> dict:
+    """The row with the effective norm, without the mask for teenagers."""
+    from lib.energy import apply
+    return apply(dict(zip(PROFILE_COLUMNS, row)))
 
 
 def get_profile(conn, user_id: int) -> Optional[dict]:
@@ -671,6 +678,7 @@ _ALLOWED_PROFILE_FIELDS = {
     "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
     # lib/apple_health.py: the weight came from Apple Health.
     "weight_from_health",
+    "energy_activity", "energy_offset", "energy_reviewed", "energy_manual",
 }
 
 
@@ -695,6 +703,32 @@ def update_profile(conn, user_id: int, *, commit: bool = True, **fields) -> None
         if teen(age) or not valid(age):
             fields.update(goal="maintain", target_weight_kg=None, weekly_delta_kg=None,
                           recommended_calorie_target=None, daily_calorie_target=None)
+    # Recompute only when an input changes. Never persist a training bonus.
+    if fields.keys() & {"goal", "sex", "age", "height_cm", "weight_kg", "energy_activity", "energy_manual"}:
+        from lib import energy
+        # Unmasked: a missing age hides the stored goal and custom target.
+        row = conn.execute(f"SELECT {', '.join(PROFILE_COLUMNS)} FROM user_profiles WHERE user_id=%s",
+                           (user_id,)).fetchone()
+        current = _stored_profile(row) if row else {}
+        if any(k in fields and current.get(k) != fields[k] for k in ("goal", "energy_activity", "sex", "height_cm", "energy_manual")):
+            from lib.datehelpers import today_str_user
+            # Never review a window collected for a different goal. The first
+            # explicit activity selection may use an existing diary.
+            changed = any(k in fields and current.get(k) is not None and current[k] != fields[k]
+                          for k in ("goal", "energy_activity", "sex", "height_cm", "energy_manual"))
+            fields["energy_offset"] = 0
+            if changed:
+                fields["energy_reviewed"] = today_str_user(current)
+        next_profile = {**current, **fields}
+        if "energy_manual" not in fields:
+            # Stamp it even for an incomplete profile: once the weight moves on,
+            # an old computed target can no longer be recognised.
+            next_profile["energy_manual"] = fields["energy_manual"] = energy.manual(current)
+        calc = energy.estimate(next_profile)
+        if calc:
+            fields["recommended_calorie_target"] = calc["kcal"]
+            fields["energy_manual"] = energy.manual(next_profile)
+            fields["daily_calorie_target"] = (next_profile.get("daily_calorie_target") if fields["energy_manual"] else None) or calc["kcal"]
     fields["updated_at"] = _now_iso()
     sets = ", ".join(f"{k} = %s" for k in fields)
     values = list(fields.values()) + [user_id]
@@ -2449,7 +2483,6 @@ def get_adherence_stats(conn, user_id: int, *,
     from datetime import date as _date, timedelta as _td
     from lib.config import (
         macro_gram_targets,
-        macro_gram_targets_from_profile,
     )
 
     if profile is None:
@@ -2461,8 +2494,8 @@ def get_adherence_stats(conn, user_id: int, *,
     if targets_mod.manual_macros(profile):
         macros = targets_mod.manual_macros(profile)
     elif weight and goal:
-        macros = macro_gram_targets_from_profile(float(weight), goal, profile.get("target_weight_kg"),
-                                                 profile.get("age"))
+        from lib.energy import profile_macros
+        macros = profile_macros(profile)
     else:
         macros = macro_gram_targets(cal_target)
     p_target = macros.get("protein") or 1

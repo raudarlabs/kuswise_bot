@@ -300,17 +300,20 @@ def _finish_weight_purpose(conn, chat_id, user_id, profile, purpose, locale, fir
     if not weight:
         _finish(conn, chat_id, user_id, locale, first_name, "diary_e.done_later")
         return
-    rec = config_mod.calorie_target_from_profile(float(weight), goal, profile.get("target_weight_kg"),
-                                                 profile.get("age"))
-    update_profile(conn, user_id, goal=goal, recommended_calorie_target=rec,
-                   daily_calorie_target=rec)
+    from lib import energy
+    update_profile(conn, user_id, goal=goal)
+    fresh = get_profile(conn, user_id) or {}
+    if not energy.estimate(fresh):
+        _finish(conn, chat_id, user_id, locale, first_name, "energy.missing")
+        return
+    rec = energy.reference(fresh)
     try:
         water = upsert_water_target_from_profile(conn, user_id, float(weight))
     except Exception as exc:
         error("water_target_upsert_failed", exc=exc, user_id=user_id)
         water = 2000
     diary.set_prefs(conn, user_id, stage="done")
-    send_message(chat_id, _t("diary_e.target_set", locale, cal=rec, water=water),
+    send_message(chat_id, _t("diary_e.target_set", locale, cal=rec, water=water) + "\n" + _t("energy.hint", locale),
                  reply_markup=main_menu_keyboard(locale=locale))
     _notify_admin_once(conn, user_id, first_name)
     _offer_tone(conn, chat_id, user_id)  # stream F
@@ -557,6 +560,7 @@ def card_markup(meal: dict, profile: dict, asks: set[str], locale: str, short: b
 
 def card_text(conn, meal: dict, profile: dict, asks: set[str], tip_key: str | None,
               locale: str) -> str:
+    from lib import energy
     user_id = profile.get("user_id") or meal.get("user_id")
     analysis = diary.analysis_of_meal(meal)
     eaten = diary.parse_iso(meal.get("eaten_at") or meal.get("created_at"))
@@ -566,7 +570,7 @@ def card_text(conn, meal: dict, profile: dict, asks: set[str], tip_key: str | No
         day_cal = (get_log_for_date(conn, user_id, meal["date"]) or {}).get("calories")
     except Exception as exc:
         error("diary_day_total_failed", exc=exc, user_id=user_id)
-    target = profile.get("daily_calorie_target") if diary.shows_calorie_target(prefs, profile) else None
+    target = profile.get("daily_calorie_target") if diary.shows_calorie_target(prefs, profile) and energy.ready(profile) else None
     if target and user_id:
         from lib import targets as targets_mod  # training day: a higher norm
         target = targets_mod.for_day(conn, user_id, profile, meal["date"], target)["calories"]

@@ -9,7 +9,7 @@ import e2e_app_api as a
 import e2e_miniapp as m
 import e2e_smoke as e
 from api import app
-from lib import apple_health, database, privacy, targets
+from lib import apple_health, database, energy, privacy, targets
 
 
 def main():
@@ -37,6 +37,8 @@ def main():
         me = call("me")
         today = me["today"]
         ago = lambda n: (date.fromisoformat(today) - timedelta(days=n)).isoformat()  # noqa: E731
+        norm = lambda kg: energy.estimate({"weight_kg": kg, "height_cm": 170, "age": 30, "sex": "female",  # noqa: E731
+                                           "goal": "maintain"})["kcal"]
         noon = lambda n: f"{ago(n)}T10:00:00Z"  # noqa: E731
         window = {"from": ago(29), "to": today}
         rest = me["targets"]["kcal"]
@@ -102,8 +104,7 @@ def main():
         two = [{"date": ago(5), "kg": 72.4, "at": noon(5)}, {"date": ago(2), "kg": 71.6, "at": noon(2)}]
         call("apple_health_sync", **window, weights=two)
         assert call("profile_get")["weight_kg"] == 71.6
-        from lib.config import calorie_target_from_profile
-        assert call("me")["targets"]["kcal"] == calorie_target_from_profile(71.6, "maintain", None, 30)
+        assert call("me")["targets"]["kcal"] == norm(71.6) != rest
         assert [w["kg"] for w in call("progress", period="month")["weight"]] == [70, 72.4, 71.6]
 
         # A failure between the weigh-ins and the profile leaves neither.
@@ -134,14 +135,26 @@ def main():
         print("ok weight")
 
         # ---- the user's own norm stays; a norm of ours moves
-        database.update_profile(conn, uid, daily_calorie_target=1777)
+        database.update_profile(conn, uid, daily_calorie_target=1777, energy_manual=True)  # as the chat stores it
         conn.execute("DELETE FROM weight_history WHERE health_day IS NULL")
         conn.commit()
         call("apple_health_sync", **window, weights=[*two, {"date": today, "kg": 74, "at": now}])
         p = database.get_profile(conn, uid)
         assert p["weight_kg"] == 74 and p["daily_calorie_target"] == 1777
-        assert p["recommended_calorie_target"] == calorie_target_from_profile(74, "maintain", None, 30)
-        print("ok own norm")
+        assert p["recommended_calorie_target"] == norm(74)
+        # Own macros: neither the weight nor a workout from the watch moves them.
+        call("nutrition_targets_set", macros={"protein": 120, "fat": 70, "carbs": 200})
+        call("apple_health_sync", **window, workouts=[run], weights=[*two, {"date": today, "kg": 75, "at": now}])
+        me = call("me")
+        assert me["training_today"] and me["targets"]["kcal"] == 1910 and me["targets"]["protein"] == 120
+        # Back to the calculation: today's weight and one workout.
+        call("nutrition_targets_set", macros=None)
+        assert call("me")["targets"]["kcal"] == norm(75) + targets.bonus({"weight_kg": 75})["kcal"]
+        call("apple_health_sync", **window, workouts=[{**run, "kind": "walking", "minutes": 50}],
+             weights=[*two, {"date": today, "kg": 74, "at": now}])
+        assert call("me")["targets"]["kcal"] == norm(74)
+        p = database.get_profile(conn, uid)
+        print("ok own norm, own macros")
 
         # ---- AI prompts and the Monday question
         from lib import memory
@@ -201,7 +214,7 @@ def main():
         call("apple_health_set", on=False, weights=True)
         p = database.get_profile(conn, uid)
         assert p["weight_kg"] == 73.5 and not p["weight_from_health"], "back to the weight typed in KusWise"
-        assert p["recommended_calorie_target"] == calorie_target_from_profile(73.5, "maintain", None, 30)
+        assert p["recommended_calorie_target"] == norm(73.5)
         print("ok export, failure and switching off")
 
         # ---- withdrawing the general health consent takes it too; delete leaves nothing

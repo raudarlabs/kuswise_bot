@@ -41,7 +41,7 @@ def today_view(conn, user_id: int, profile: dict | None, first_name: str | None)
     bottom = [{"text": i18n_mod.t("today.water_btn", locale=locale, ml=WATER_STEP_ML),
                "callback_data": WATER_CALLBACK}]
 
-    if diary_mod.enabled(user_id) and not diary_mod.shows_calorie_target(diary_mod.get_prefs(conn, user_id), profile):
+    if diary_mod.norm_hidden(conn, user_id, profile):
         # diary_v2, purpose not about weight: the day without a calorie
         # target (calories are the engine, not the headline).
         body = format_day_plain(log, locale=locale)

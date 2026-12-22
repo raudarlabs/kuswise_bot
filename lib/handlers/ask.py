@@ -14,8 +14,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,

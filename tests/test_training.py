@@ -102,9 +102,9 @@ def _cb(data, markup=None):
             "message": {"message_id": 7, "chat": {"id": UID}, "reply_markup": markup or {}}}
 
 
-# ---------- the "lose" norm is based on the target weight ----------
+# Workbook regression checks are only for the historical backfill script.
 
-def test_lose_norm_uses_target_weight():
+def test_legacy_workbook_lose_norm_uses_target_weight():
     assert config.calorie_target_from_profile(120, "lose") == 3024
     assert config.calorie_target_from_profile(120, "lose", 90) == 2268
     # a target that is not below the current weight is ignored
@@ -115,34 +115,6 @@ def test_lose_norm_uses_target_weight():
     m = config.macro_gram_targets_from_profile(120, "lose", 90)
     assert m["protein"] == round(90 * config.MACRO_PER_KG["lose"]["protein"])
 
-
-def test_every_norm_recalculation_passes_the_target_weight():
-    """Source-grep guard: a call without the target weight silently brings
-    back the old, too high "lose" norm."""
-    import pathlib
-    import re
-    root = pathlib.Path(__file__).resolve().parents[1]
-    bad = []
-    for path in list((root / "lib").rglob("*.py")) + list((root / "api").glob("*.py")):
-        if path.name in ("config.py",):
-            continue
-        src = path.read_text(encoding="utf-8")
-        for m in re.finditer(r"(?:calorie_target_from_profile|macro_gram_targets_from_profile)\(", src):
-            depth, i = 1, m.end()
-            while depth and i < len(src):
-                depth += {"(": 1, ")": -1}.get(src[i], 0)
-                i += 1
-            call = src[m.start():i]
-            line = src.count("\n", 0, m.start()) + 1
-            prefix = src[src.rfind("\n", 0, m.start()) + 1:m.start()]
-            if prefix.strip().startswith(("def ", "#")) or "import" in prefix:
-                continue
-            # maintain-only call sites and goal changes (the target is cleared there)
-            if "target_weight" in call or "tw)" in call:
-                continue
-            bad.append(f"{path.relative_to(root)}:{line}: {call[:70]}")
-    allowed = ("lib/handlers/onboarding.py", "lib/handlers/profile.py")  # goal just chosen, target reset
-    assert [b for b in bad if not b.startswith(allowed)] == []
 
 
 # ---------- training days ----------
@@ -279,16 +251,13 @@ def test_bad_callbacks_are_refused(bot):
     assert conn.store.days == {} and conn.store.marks == {}
 
 
-# ---------- height is asked only for the direct tone ----------
-
-def test_survey_no_longer_asks_height_or_weekly_count():
-    for purpose, questions in diary.QUESTIONS.items():
-        assert "height" not in questions and "gym" not in questions, purpose
-        assert "age" not in questions and "target" not in questions, purpose
-    assert diary.QUESTIONS["train"] == ("sex", "weight", "days")
+def test_survey_collects_mifflin_inputs_and_separate_training_days():
+    for purpose in ("lose", "gain", "train"):
+        assert diary.QUESTIONS[purpose][:4] == ("sex", "weight", "age", "height")
+    assert diary.QUESTIONS["train"][-1] == "days"
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1] / "lib/handlers/onboarding.py").read_text(encoding="utf-8")
-    assert 'weight_kg=w, onboarding_step="awaiting_goal"' in src
+    assert 'height_cm=h, onboarding_step="awaiting_goal"' in src
     assert 'weight_kg=w, onboarding_step="awaiting_height"' not in src
     assert 'sex=sex, onboarding_step="awaiting_weight"' in src
     # the goal callback finishes the survey for every goal (no target-weight stop)
@@ -296,9 +265,9 @@ def test_survey_no_longer_asks_height_or_weekly_count():
     assert 'onboarding_step="awaiting_target_weight"' not in goal_block
     assert 'onboarding_step="done"' in goal_block
     for lang in ("uk", "en"):
-        assert i18n.t("onboarding.ask_sex", locale=lang).startswith("1/3")
-        assert i18n.t("onboarding.ask_weight", locale=lang).startswith("2/3")
-        assert i18n.t("onboarding.ask_goal", locale=lang).startswith("3/3")
+        assert i18n.t("onboarding.ask_sex", locale=lang).startswith("1/5")
+        assert i18n.t("onboarding.ask_weight", locale=lang).startswith("2/5")
+        assert i18n.t("onboarding.ask_goal", locale=lang).startswith("5/5")
 
 
 def test_direct_tone_is_offered_without_age_and_hidden_for_minors():
@@ -472,9 +441,11 @@ def test_recompute_norm_respects_a_custom_number(monkeypatch):
     monkeypatch.setattr(db, "update_profile", lambda conn, uid, **f: writes.append(f))
     p = {"weight_kg": 80, "goal": "maintain", "age": 60,
          "recommended_calorie_target": 2408, "daily_calorie_target": 2408}
-    assert targets.recompute_norm(None, UID, p) == 2254
-    assert writes[-1] == {"recommended_calorie_target": 2254, "daily_calorie_target": 2254}
+    assert targets.recompute_norm(None, UID, p) is None
+    p.update(height_cm=180, sex="male")
+    assert targets.recompute_norm(None, UID, p) == 1956
+    assert writes[-1] == {"recommended_calorie_target": 1956, "daily_calorie_target": 1956}
     p["daily_calorie_target"] = 1800                  # the user's own number
     targets.recompute_norm(None, UID, p)
-    assert writes[-1] == {"recommended_calorie_target": 2254}
+    assert writes[-1] == {"recommended_calorie_target": 1956}
     assert targets.recompute_norm(None, UID, {"goal": "lose"}) is None

@@ -47,7 +47,7 @@ def main():
         database.ensure_profile_row(conn,keep["uid"])
         database.update_profile(conn,keep["uid"],age=29,lang="uk",onboarding_step="done",weight_kg=80,
                                 height_cm=180,sex="male",gym_per_week="0",goal="maintain",
-                                daily_calorie_target=2300,recommended_calorie_target=2300)
+                                daily_calorie_target=2300,energy_manual=True)
         def shown(command):
             n=len(e.SENT)
             e.text(command,**keep)

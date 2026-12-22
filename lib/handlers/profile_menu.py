@@ -97,6 +97,7 @@ def section_keyboard(conn, user_id: int, profile: dict | None, section: str) -> 
             from lib.handlers import training as _training
             return [_training.profile_button(locale)]
         add("training", training)
+        rows.append([_btn(_t("energy.title", locale), "energy:open")])
         rows.append([_btn(_t("profile_menu.health", locale), f"{PREFIX}go:health")])
         if v2:
             from lib.handlers import diary as diary_handlers

@@ -22,7 +22,9 @@ def set_targets(ctx, body):
     macros = parse(obj)
     if obj is not None and (not macros or not 0 < energy(macros) <= 10000):
         return err(400, "bad_request")
-    update_profile(ctx.conn, ctx.user_id, manual_macros=json.dumps(macros) if macros else None)
+    # "Kus calculates" also releases a calorie number typed before own macros existed.
+    update_profile(ctx.conn, ctx.user_id, manual_macros=json.dumps(macros) if macros else None,
+                   **({} if macros else {"energy_manual": False}))
     from lib.app_api import _body_json
     return 200, _body_json(ctx)
 

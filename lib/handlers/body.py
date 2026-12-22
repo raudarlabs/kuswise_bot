@@ -14,8 +14,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,
@@ -302,15 +300,13 @@ def handle_water_callback(conn, cb: dict) -> None:
 
 
 def _apply_new_weight(conn, user_id: int, new_weight: float, goal: str, source: str,
-                      target_weight_kg: float | None = None, age=None) -> dict:
+                      target_weight_kg: float | None = None, age=None, profile=None) -> dict:
     """Persist a weight change: history + profile + calorie + water recompute."""
     insert_weight(conn, user_id, new_weight, source=source)
-    new_cal = calorie_target_from_profile(new_weight, goal, target_weight_kg, age)
-    update_profile(
-        conn, user_id,
-        weight_kg=float(new_weight),
-        daily_calorie_target=new_cal,
-    )
+    from lib import energy
+    p = energy.apply({**(profile or {}), "weight_kg": new_weight, "goal": goal, "age": age})
+    new_cal = energy.reference(p) if energy.ready(p) else None
+    update_profile(conn, user_id, weight_kg=float(new_weight))
     # Auto-recompute water target (30 ml/kg) unless user has manually overridden.
     try:
         upsert_water_target_from_profile(conn, user_id, float(new_weight))
@@ -318,14 +314,14 @@ def _apply_new_weight(conn, user_id: int, new_weight: float, goal: str, source: 
         print("water recompute after weight change failed:", e, flush=True)
     return {
         "calories": new_cal,
-        "macros": macro_gram_targets_from_profile(new_weight, goal, target_weight_kg, age),
+        "macros": energy.macros(p, new_cal),
     }
 
 
 def _weight_change_reply(
     new_weight: float,
     old_weight: float | None,
-    new_cal: int,
+    new_cal: int | None,
     macros: dict,
     goal: str | None = None,
     target_weight: float | None = None,
@@ -361,6 +357,9 @@ def _weight_change_reply(
                 else i18n_mod.t("weight.recap_target_gain", locale=locale, togo=f"{togo:.1f}")
         lines.append(i18n_mod.t("weight.recap_target_line", locale=locale, target=target_weight, tail=tail))
 
+    if not new_cal:
+        lines.append(i18n_mod.t("energy.missing", locale=locale))
+        return "\n".join(lines)
     lines.append(i18n_mod.t("weight.recap_new_target", locale=locale, cal=new_cal))
     lines.append(i18n_mod.t("weight.recap_macros", locale=locale, p=macros["protein"], c=macros["carbs"], f=macros["fat"]))
     return "\n".join(lines)
@@ -395,7 +394,7 @@ def handle_weight_input(
     source = "checkin"  # cron + /profile edit both call us; treat as checkin by default
 
     result = _apply_new_weight(conn, user_id, float(new_weight), goal, source,
-                               (profile or {}).get("target_weight_kg"), (profile or {}).get("age"))
+                               (profile or {}).get("target_weight_kg"), (profile or {}).get("age"), profile=profile)
     set_awaiting_input(conn, user_id, None)
 
     body = _weight_change_reply(

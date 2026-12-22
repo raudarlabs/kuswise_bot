@@ -176,8 +176,7 @@ def disconnect(conn, user_id: int, weights: bool = False) -> None:
         raise
 
 
-_PROFILE = ("goal", "target_weight_kg", "age", "daily_calorie_target", "recommended_calorie_target",
-            "weight_kg", "weight_from_health")
+_PROFILE = ("weight_kg", "weight_from_health")
 
 
 def _lock_profile(cur, user_id: int) -> dict | None:
@@ -289,27 +288,14 @@ def _settle_weight(conn, cur, user_id: int, profile: dict, since: str = "") -> N
         if day < since and not cur.fetchone():
             return
     if old is None or round(float(old), 1) != kg or from_health != bool(day):
-        _apply_weight(conn, user_id, profile, kg, bool(day))
+        _apply_weight(conn, user_id, kg, bool(day))
 
 
-def _apply_weight(conn, user_id: int, profile: dict, kg: float, from_health: bool) -> None:
-    """The new weight moves the norm only when the norm is ours: a number the
-    user chose stays (recognised as in ``targets.recompute_norm``). No commit."""
-    from lib.config import calorie_target_from_profile
+def _apply_weight(conn, user_id: int, kg: float, from_health: bool) -> None:
+    """The new weight moves the norm (``update_profile`` recalculates it) only
+    when the norm is ours: the user's own number or macros stay. No commit."""
     from lib.database import update_profile, upsert_water_target_from_profile
-    from lib.diary import PLACEHOLDER_CAL_TARGET
-    goal, target_weight, age = profile["goal"] or "maintain", profile["target_weight_kg"], profile["age"]
-    fields = {"weight_kg": kg, "weight_from_health": from_health}
-    if profile["goal"]:
-        recommended, old = profile["recommended_calorie_target"], profile["weight_kg"]
-        ours = {None, 0, recommended or PLACEHOLDER_CAL_TARGET}
-        if old:
-            ours.add(calorie_target_from_profile(float(old), goal, target_weight, age))
-        new = calorie_target_from_profile(kg, goal, target_weight, age)
-        fields["recommended_calorie_target"] = new
-        if profile["daily_calorie_target"] in ours:
-            fields["daily_calorie_target"] = new
-    update_profile(conn, user_id, commit=False, **fields)
+    update_profile(conn, user_id, commit=False, weight_kg=kg, weight_from_health=from_health)
     upsert_water_target_from_profile(conn, user_id, kg, commit=False)
 
 

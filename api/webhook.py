@@ -16,8 +16,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,
@@ -1151,6 +1149,10 @@ def _dispatch_callback(conn, cb: dict) -> None:
             send_message(chat_id, _t("onboarding.required", profile))
         return
 
+    if data.startswith("energy:"):
+        from lib.handlers.energy import callback
+        callback(conn, cb, profile)
+        return
     if data.startswith(_PREVIEW_CALLBACK_PREFIXES) and _preview_is_outdated(conn, cb, user_id):
         answer_callback_query(cb["id"], _t("core_a.preview_outdated", profile))
         return
