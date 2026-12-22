@@ -62,9 +62,12 @@ def reserve(conn, uid, bucket, limit):
     from lib.database import _today_str
     req = _current.get()
     if req.uid is not None:
-        if (req.uid == uid and req.bucket == "voice_transcribe"
-                and bucket in ("meal_analysis", "draft_fix", "ask", "suggest", "plan_generate", "routine_interview")):
+        if req.uid != uid or req.bucket != "voice_transcribe":
+            return "duplicate", None
+        if bucket in ("meal_analysis", "draft_fix"):
             return "ok", None
+        if bucket in ("ask", "suggest", "plan_generate", "routine_interview"):
+            return _move(conn, req, bucket, limit)
         return "duplicate", None
     day = _today_str()
     with conn.cursor() as cur:
@@ -93,6 +96,30 @@ def reserve(conn, uid, bucket, limit):
                     (uid, req.operation, day, bucket))
     conn.commit()
     req.uid, req.bucket = uid, bucket
+    return "ok", used
+
+
+def _move(conn, req, bucket, limit):
+    """A spoken question counts as a question, not as a voice entry. Without a
+    question left the voice unit stays spent: the recording was transcribed."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (req.uid,))
+        cur.execute("SELECT day FROM quota_operations WHERE user_id=%s AND operation=%s "
+                    "AND state='reserved' FOR UPDATE", (req.uid, req.operation))
+        row = cur.fetchone()
+        if not row:
+            conn.rollback()
+            return "duplicate", None
+        used = _increment(cur, req.uid, bucket, row[0], limit)
+        if used is None:
+            conn.rollback()
+            return "over", limit
+        cur.execute("UPDATE usage_quota SET count=count-1 WHERE user_id=%s AND action=%s "
+                    "AND day=%s AND count>0", (req.uid, req.bucket, row[0]))
+        cur.execute("UPDATE quota_operations SET bucket=%s WHERE user_id=%s AND operation=%s",
+                    (bucket, req.uid, req.operation))
+    conn.commit()
+    req.bucket = bucket
     return "ok", used
 
 

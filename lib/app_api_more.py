@@ -159,6 +159,9 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
     if product is None:
         gap(ctx, ean, "absent")
         return None, err(404, "not_found", _say(ctx, "barcode.not_found_404"))
+    if ctx.lang == "en" and product.get("source") == "official":
+        from lib.food_library import catalog
+        product["name"], product["brand"] = catalog()[off_mod.VERIFIED_BARCODES[ean]][1].rsplit(" · ", 1)
     return product, None
 
 

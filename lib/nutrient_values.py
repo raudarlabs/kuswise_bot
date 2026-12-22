@@ -12,6 +12,9 @@ MICROS = (
 ).split()
 MACROS = "plant animal sat unsat sugar added fiber".split()
 KEYS = MACROS + MICROS
+# Salt, salt substitutes, baking powder and dried herbs go over 5 g per 100 g.
+# The label editor in the app has the same limits (src/api/nutrient-fields.ts).
+MINERALS_TO_40_G = {"calcium_mg", "magnesium_mg", "potassium_mg", "sodium_mg", "phosphorus_mg"}
 FIELDS = ", ".join(KEYS)
 AI_HINT = (
     """
@@ -61,7 +64,7 @@ def validate(data, limits=None):
     row = {}
     for key in KEYS:
         v = data.get(key)
-        upper = 100 if key in MACROS else 40000 if key == "sodium_mg" else 5000
+        upper = 100 if key in MACROS else 40000 if key in MINERALS_TO_40_G else 5000
         if type(v) in (int, float) and 0 <= v <= upper and math.isfinite(v):
             row[key] = round(float(v), 5)
     for fields, macro in (

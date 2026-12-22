@@ -666,12 +666,18 @@ def process_update(update: dict) -> None:
             cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
             if age_policy.needs_age(profile, user_id) and cmd not in (
                     *privacy_handlers.COMMANDS, "/paysupport", "/stop", "/cancel", "/mute"):
-                locale = i18n_mod.locale_of(profile) if profile else i18n_mod.normalize_lang(user.get("language_code"))
+                # An unfinished row's 'en' is the column default, not a choice: take
+                # Telegram's language, and save it with the age, or a teenager's
+                # next messages would switch to English.
+                lang = i18n_mod.locale_of(profile)
+                if lang == "en" and (profile or {}).get("onboarding_step") != "done":
+                    lang = diary_handlers._new_user_lang(profile, user.get("language_code"))
+                locale = i18n_mod.locale_of({"lang": lang})
                 if not text.isdecimal() or len(text) > 3 or not age_policy.valid(int(text)):
                     send_message(chat_id, i18n_mod.t("age.prompt", locale=locale))
                     return
                 ensure_profile_row(conn, user_id)
-                update_profile(conn, user_id, age=int(text))
+                update_profile(conn, user_id, age=int(text), lang=lang)
                 if int(text) < 18:
                     send_message(chat_id, i18n_mod.t("age.guidance", locale=locale))
                     if age_policy.pilot(user_id):

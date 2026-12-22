@@ -26,8 +26,8 @@ def main():
         ean = "4006381333931"
         card = dict(name="KusTest", brand="Oak", kcal=65, protein=3, fat=3, carbs=6, unit="ml")
 
-        def save(user, item, share=False, receipt=None, expected=200):
-            return call("label_save", user, expected, confirmed=True, ean=ean, card=item, share=share, receipt=receipt)
+        def save(user, item, share=False, receipt=None, expected=200, code=ean):
+            return call("label_save", user, expected, confirmed=True, ean=code, card=item, share=share, receipt=receipt)
 
         def photo(user, obj, tag, expected=200):
             with patch.object(labels, "readable", return_value=obj):
@@ -65,10 +65,20 @@ def main():
         assert call("meal_get", id=meal["id"])["meal"]["kcal"] == 130
         assert all(r["unit"] == "ml" and r["kcal"] == 130 for r in call("food_library")["history"])
         for source in ("off", "usda"):
-            key = next(k for k in open_food.records(source) if k not in open_food.off.VERIFIED_BARCODES)
+            key = next(k for k in open_food.records(source) if k not in open_food.off.VERIFIED_BARCODES
+                       and not (source == "off" and labels.store_code(k)))
             row = call("food_search", q=key)["items"][0]
             assert row["source"] == source
             call("food_save", type="lunch", items=[dict(code=row["code"], grams=100)])
+        # A shop's own number is another product in the next shop: kept private, never looked up.
+        body = "210000000123"
+        shop = body + str(-sum(int(n) * (3 if i % 2 else 1) for i, n in enumerate(body)) % 10)
+        assert labels.valid_ean(shop) and labels.store_code(shop)
+        assert save(u, card, True, code=shop)["status"] == "private"
+        assert call("barcode_lookup", u, ean=shop)["product"]
+        call("barcode_lookup", w, 404, ean=shop)
+        assert not labels.store_code(ean) and not labels.store_code("4823097802847")
+        assert all(labels.store_code(n) for n in ("0212345678901", "212345678901", "0412345678903", "20000004"))
         # Nutrient review and aggregate counters
         rich=dict(card,composition="milk",details=dict(calcium_mg=120,sat=2,sugar=4,added=0))
         save(u,dict(card,details=dict(sugar=25)),expected=400)

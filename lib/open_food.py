@@ -35,7 +35,8 @@ def key(source, code, card):
 @lru_cache(maxsize=1)
 def index():
     return [(norm(title(c) + " " + c.get("aliases", "") + " " + code), source, code, c)
-            for source in SOURCES for code, c in records(source).items() if code not in off.VERIFIED_BARCODES]
+            for source in SOURCES for code, c in records(source).items()
+            if code not in off.VERIFIED_BARCODES and not (source == "off" and labels.store_code(code))]
 
 
 def matching(ctx, body):
@@ -99,7 +100,7 @@ def local_lookup(ctx, ean):
     own = labels.personal(ctx, ean)
     if own:
         return own
-    if ean not in off.VERIFIED_BARCODES and ean in records("off"):
+    if ean not in off.VERIFIED_BARCODES and not labels.store_code(ean) and ean in records("off"):
         return labels.as_product(ean, records("off")[ean], "off")
     return None
 

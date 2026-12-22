@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import inspect
 import json
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -417,7 +418,8 @@ def test_rud_barcode_and_search_agree_offline(on, monkeypatch, saved):
         status, data = _call("barcode_lookup", ean=ean)
         assert status == 200
         p = data["product"]
-        row = food_library.product(key, "uk")
+        row = food_library.product(key, "en")
+        assert not re.search("[а-яіїєґ]", row["name"].lower())
         assert f"{p['name']} · {p['brand']}" == row["name"]
         for nutrient in ("kcal", "protein", "fat", "carbs"):
             assert p[nutrient + "_100g"] == row[nutrient]

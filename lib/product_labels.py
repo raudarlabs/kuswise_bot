@@ -25,6 +25,15 @@ def valid_ean(v):
             and len(set(v)) > 1 and sum(int(x) * (1, 3)[i % 2] for i, x in enumerate(v[::-1])) % 10 == 0)
 
 
+def store_code(ean):
+    """Numbers a shop gives its own goods (GS1 prefixes 02, 04 and 2, EAN-8 from
+    0 or 2). In another shop the same number is a different product."""
+    if len(ean) == 8:
+        return ean[0] in "02"
+    code = ean.zfill(13)[-13:]
+    return code[0] == "2" or code[:2] in ("02", "04")
+
+
 def clean(value, size=100):
     if not isinstance(value, str):
         return ""
@@ -61,7 +70,7 @@ def valid_panel(c):
 
 def automatic(ean, c):
     """Conservative rules for open data and automatic community publication."""
-    if not valid_panel(c) or re.fullmatch(r"\d{3}0{10,}", ean):
+    if not valid_panel(c) or store_code(ean) or re.fullmatch(r"\d{3}0{10,}", ean):
         return False
     # Very large deviations may reflect alcohol or unusual sugar substitutes.
     # Require manual verification instead of guessing the energy or treating
@@ -157,7 +166,7 @@ def save(ctx, body):
     denied = _spend(ctx, "barcode")
     if denied:
         return denied
-    share = body.get("share") is True
+    share = body.get("share") is True and not store_code(ean)
     payload = json.dumps(card)
     with ctx.conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (int(ean),))

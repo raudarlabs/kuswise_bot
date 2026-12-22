@@ -40,6 +40,20 @@ def main():
     ledger.finish(c, token, True)
     assert count(free, "voice_transcribe") == 1 and count(free, "meal_analysis") == 0
     print("ok one voice chain")
+    # A spoken question is a question: it moves to that limit and stops there.
+    uid = free+30
+    asked = []
+    for i in range(4):
+        token = ledger.begin("tg", f"spoken{i}")
+        assert ledger.reserve(c, uid, "voice_transcribe", 30)[0] == "ok"
+        reason = ledger.reserve(c, uid, "ask", 2)[0]
+        asked.append(reason)
+        ledger.settle(c, "success" if i else "error")  # the first answer failed: given back
+        ledger.finish(c, token)
+    assert asked == ["ok", "ok", "ok", "over"], asked
+    assert count(uid, "ask") == 2 and count(uid, "voice_transcribe") == 1
+    c.commit()
+    print("ok spoken questions")
     # Not about food: five free messages a day, then each paid call counts.
     uid = free+20
     for i in range(8):

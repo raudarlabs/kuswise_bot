@@ -1,4 +1,6 @@
 """Run with qa_local.py only: authenticated requests, isolated Postgres."""
+import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import e2e_app_api as a
@@ -92,6 +94,39 @@ def main():
         assert card["id"] == late and card["count"] == 2 and behind > late
         call("food_history_hide", user=uid + 1, id=card["id"])
         assert not any(r["product"] == "stella-free" for r in call("food_library", user=uid + 1)["history"])
+        # A scanned drink keeps millilitres and can be repeated with another amount.
+        third = uid + 2
+        database.ensure_profile_row(conn, third)
+        database.update_profile(conn, third, age=29, lang="uk", onboarding_step="done")
+        conn.commit()
+        with conn.cursor() as cur:
+            cur.execute("SELECT ai_raw_response FROM meals WHERE id=%s", (ids[1],))
+            analysis = cur.fetchone()[0]
+        analysis = json.loads(analysis) if isinstance(analysis, str) else analysis
+        for key in ("catalog_id", "off_amount", "label_amount"):
+            analysis.pop(key, None)
+        analysis.update(dish_name="Квас", estimated_portion="250 ml", portion_unit="ml", ingredients=[])
+        drink = save(items=[items[1]], user=third)["ids"][0]
+        with conn.cursor() as cur:
+            cur.execute("UPDATE meals SET ai_raw_response=%s, ingredients='[]', calories=100 WHERE id=%s",
+                        (json.dumps(analysis), drink))
+        conn.commit()
+        row = call("food_library", user=third)["history"][0]
+        assert (row["grams"], row["unit"], row["product"]) == (250, "ml", None), row
+        save(items=[{"id": drink, "grams": 500}], user=third)
+        # The same food logged again without its product code stays on one card.
+        code = save(items=[items[0]], user=third)["ids"][0]
+        with conn.cursor() as cur:
+            cur.execute("UPDATE meals SET ai_raw_response=(ai_raw_response::jsonb - 'catalog_id')::text WHERE id=%s", (code,))
+        conn.commit()
+        save(items=[items[0]], user=third)
+        cards = [r for r in call("food_library", user=third)["history"] if r["product"] == "rud-sirniki"]
+        assert [r["count"] for r in cards] == [2], cards
+        # Five kilograms is a typo: refused with the reason, nothing is saved.
+        before = len(call("day", user=third)["meals"])
+        refused = save(items=[{"code": "rud-sirniki", "grams": 5000}], user=third, expected=400)
+        assert re.search("[а-яі]", refused.get("text") or refused.get("message") or ""), refused
+        assert len(call("day", user=third)["meals"]) == before
         print("ok food shortcuts and grouped favourite removal")
 
 

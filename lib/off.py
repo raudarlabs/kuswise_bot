@@ -212,6 +212,9 @@ def lookup_product(ean: str, *, strict: bool = False) -> Optional[dict]:
     ean = ean.strip()
     if ean in VERIFIED_BARCODES:
         return _rud_product(ean)
+    from lib.product_labels import store_code
+    if store_code(ean):
+        return None
     try:
         return _fetch(ean, strict)
     except (LookupUnavailable, IncompleteProduct):

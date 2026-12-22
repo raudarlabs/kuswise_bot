@@ -28,7 +28,23 @@ def product(code, lang):
 
 
 def identity(item):
-    return item.get("product") or " ".join(re.findall(r"\w+", item["name"].casefold()))
+    return item.get("product") or _key(item["name"])
+
+
+def _key(name):
+    return " ".join(re.findall(r"\w+", name.casefold()))
+
+
+@lru_cache(maxsize=1)
+def catalog_names():
+    return {_key(name): code for code, row in catalog().items() for name in row[:2]}
+
+
+def amount_of(a):
+    """Grams or millilitres logged. A scanned drink has them only in the portion text."""
+    ml = re.fullmatch(r"(\d{1,4}) ml", str(a.get("estimated_portion") or "")) if a.get("portion_unit") == "ml" else None
+    return round(_portion_grams_from_analysis(a) or a.get("off_amount") or a.get("label_amount")
+                 or (ml and int(ml[1])) or 0)
 
 
 def distance(x, y):
@@ -113,15 +129,19 @@ def _rows(ctx):
             continue
         a = diary.analysis_of_meal(m)
         code = a.get("catalog_id")
+        if not isinstance(code, str) or code not in catalog():
+            # "Eat it again" keeps no product code: without the name the same
+            # food would get a second card.
+            code = catalog_names().get(_key(name))
         clock = _meal_time(ctx, m)
         kind = str(m["meal_type"] or "").lower()
         if kind not in MEAL_TYPES:
             kind = diary.meal_type_for_hour(int(clock[:2])) if clock else "snack"
         out.append(dict(id=m["id"], name=name[:160], date=m["date"], type=kind,
                         minute=int(clock[:2])*60+int(clock[3:]) if clock else None,
-                        grams=round(_portion_grams_from_analysis(a) or a.get("off_amount") or a.get("label_amount") or 0),
+                        grams=amount_of(a),
                         unit="ml" if a.get("portion_unit") == "ml" else "g",
-                        product=code if isinstance(code, str) and code in catalog() else None,
+                        product=code,
                         has_photo=m["id"] in photos or bool(m["photo_file_id"]),
                         history_hidden=m["history_hidden"],
                         favourite=bool(m["is_favorite"]), kcal=round(m["calories"] or 0, 2),
@@ -236,7 +256,7 @@ def _prepare(ctx, item):
         return None
     a = diary.analysis_of_meal(m)
     a["dish_name"] = _meal_name(m)
-    base = round(_portion_grams_from_analysis(a) or a.get("off_amount") or a.get("label_amount") or 0)
+    base = amount_of(a)
     if amount != base:
         if not base or not amount:
             return None
@@ -257,15 +277,18 @@ def _prepare(ctx, item):
 
 def save(ctx, body):
     """Validate all inputs before writing. One commit for meals, totals and photos."""
-    from lib.app_api import err, MEAL_TYPES
+    from lib.app_api import _say, err, MEAL_TYPES
     from lib.handlers import diary as handler
     from lib import wellbeing
+    from lib.security import validate_analysis
     items, kind = body.get("items"), body.get("type")
     if not isinstance(items, list) or not 1 <= len(items) <= 6 or kind not in MEAL_TYPES:
         return err(400, "bad_request")
     ready = [_prepare(ctx, v) for v in items]
     if None in ready:
         return err(400, "bad_request")
+    if any(validate_analysis(a) is None for a, _ in ready):
+        return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
     now = datetime.now(timezone.utc)
     ids = []
     for (analysis, file_id), row in zip(ready, items):

@@ -28,6 +28,14 @@ def main():
     row = conn.execute("SELECT referred_by_code FROM user_growth WHERE user_id=%s", (uid + 51,)).fetchone()
     conn.commit()
     assert row and row[0] == code
+    # The language survives a teenager's answer (a new row's default is English).
+    os.environ["FEATURES"] += ",teen_mode=on"
+    e.text("/start", uid=uid + 52)
+    e.text("16", uid=uid + 52)
+    lang = conn.execute("SELECT lang FROM user_profiles WHERE user_id=%s", (uid + 52,)).fetchone()[0]
+    conn.commit()
+    assert lang == "uk", lang
+    os.environ["FEATURES"] += ",teen_mode=off"
     e.text("/start")
     e.text("12")
     a.check("missing age", call("me"), pred=lambda b: b["age_required"] and not b["premium"]["trial"])

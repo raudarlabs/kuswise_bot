@@ -114,3 +114,9 @@ def test_no_transfer_of_unknown_remainder_or_private_recipe():
     assert "animal" not in info["values"]
     info=portion(dict(catalog_id="fdc172684"),dict(protein_g=8.5,ingredients=[dict(estimated_grams=100)]))
     assert info["values"]["plant"]==8.5 and info["evidence"]["plant"]=="analogue"
+
+
+def test_salt_substitute_has_more_than_five_grams_of_potassium():
+    from lib.nutrient_values import validate
+    row = validate({"potassium_mg": 34000, "calcium_mg": 6000, "iron_mg": 6000})
+    assert row["potassium_mg"] == 34000 and row["calcium_mg"] == 6000 and "iron_mg" not in row
