@@ -2148,7 +2148,7 @@ ACTIONS.update(_more.ACTIONS)
 from lib import product_labels, open_food  # noqa: E402
 from lib import food_library as _food  # noqa: E402
 
-ACTIONS.update({"food_library": _food.library, "food_save": _food.save, "food_hide": _food.hide})
+ACTIONS.update({"food_library": _food.library, "food_save": _food.save, "food_hide": _food.hide, "food_unfavourite": _food.unfavourite})
 
 ACTIONS.update({"label_read": product_labels.read, "label_save": product_labels.save,
                 "food_search": open_food.matching})

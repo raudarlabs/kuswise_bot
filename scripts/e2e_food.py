@@ -54,7 +54,24 @@ def main():
         assert {r["kcal"] for r in rows} == {400, 90}
         assert {r["grams"] for r in rows} == {200, 500}
         assert call("food_library", user=uid + 1)["usual"] is None
-        print("ok food shortcuts")
+        # Several favourite diary entries collapse into one food card.
+        call("meal_favourite", id=new[0], on=True)
+        own = save(items=[items[0]], user=uid + 1)["ids"][0]
+        call("meal_favourite", user=uid + 1, id=own, on=True)
+        call("food_unfavourite", user=uid + 1, id=ids[0], expected=404)
+        call("food_unfavourite", id=True, expected=400)
+        call("food_unfavourite", id=0, expected=400)
+        assert len(call("food_library")["favourites"]) == 1
+        before = call("meal_get", id=ids[0])["meal"]
+        call("food_unfavourite", id=new[0])
+        call("food_unfavourite", id=new[0])  # retry is safe
+        assert not call("food_library")["favourites"]
+        assert not any(r["favourite"] for r in call("food_library")["history"])
+        assert len(call("food_library", user=uid + 1)["favourites"]) == 1
+        after = call("meal_get", id=ids[0])["meal"]
+        assert before["kcal"] == after["kcal"] and before["id"] == after["id"]
+        assert before["favourite"] is True and after["favourite"] is False
+        print("ok food shortcuts and grouped favourite removal")
 
 
 if __name__ == "__main__":

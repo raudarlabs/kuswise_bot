@@ -56,3 +56,9 @@ removes that user's labels. Old diary entries are independent snapshots.
 The label reader has its own daily allowance and the shared QA budget guard.
 Only missing and incomplete valid codes are counted in product_gaps, without
 account references. Rolling 30-day cleanup runs when another gap is recorded.
+
+Removing a favourite in the portion sheet clears every favourite meal in
+the displayed account library with the same catalogue ID or normalized
+dish name. The request supplies only a meal ID. Matching and updates are
+scoped to the authenticated account. Diary entries and nutrition remain.
+History cards reflect whether any occurrence is marked as a favourite.

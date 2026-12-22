@@ -140,9 +140,29 @@ def library(ctx, body):
         item["count"] += 1
         if r["favourite"]:
             favourites.setdefault(key, public(r))
+    for key, row in recent.items():
+        row["favourite"] = key in favourites
     return 200, dict(history=list(recent.values()), favourites=list(favourites.values()),
                      usual=usual, type=diary.meal_type_for_hour(now.hour),
                      catalog=[product(code, ctx.lang) for code in catalog()])
+
+
+def unfavourite(ctx, body):
+    """Remove every saved occurrence behind this one deduplicated card."""
+    from lib.app_api import err
+    mid = body.get("id")
+    if type(mid) is not int or not 0 < mid < 2**63:
+        return err(400, "bad_request")
+    rows, _ = _rows(ctx)
+    target = next((r for r in rows if r["id"] == mid), None)
+    if target is None:
+        return err(404, "not_found")
+    ids = [r["id"] for r in rows if r["favourite"] and identity(r) == identity(target)]
+    with ctx.conn.cursor() as cur:
+        cur.execute("UPDATE meals SET is_favorite=0 WHERE user_id=%s AND id=ANY(%s)",
+                    (ctx.user_id, ids))
+    ctx.conn.commit()
+    return 200, {"favourite": False}
 
 
 def hide(ctx, body):
