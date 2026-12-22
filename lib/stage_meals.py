@@ -1,4 +1,4 @@
-"""Only the staging bot may deliver opted-in meal reminders to both channels."""
+"""Staging-only meal reminders and scheduled post-meal questions."""
 from datetime import datetime, timedelta, timezone
 
 from lib import database, notify, push, routine, scheduler, stage_qa
@@ -12,20 +12,21 @@ def authorized():
             and scheduler.wake_url() == stage_qa.MEAL_URL and stage_qa.verified_bot())
 
 
-def deliver(conn, uid, profile, text, telegram):
+def deliver(conn, uid, profile, text, telegram, *, kind=KIND):
     from lib import i18n
     from lib.telegram_helpers import html_to_plain
 
-    if not authorized():
+    if kind not in (KIND, "wellbeing") or not authorized():
         return "dropped", None
-    # One shared routine_sent claim, two independent delivery attempts.
+    # One claim per reminder or question. Both channels share the same ask.
+    url = "/add/mood" if kind == "wellbeing" else "/add"
     pushed = False
     if push.has_device(conn, uid):
-        lid = notify._log(conn, uid, KIND, "push", "pending", "staging", profile)
+        lid = notify._log(conn, uid, kind, "push", "pending", "staging", profile)
         try:
-            title = notify._push_title(KIND, i18n.locale_of(profile))
+            title = notify._push_title(kind, i18n.locale_of(profile))
             pushed = push.send(conn, uid, title, html_to_plain(text),
-                               {"id": str(lid or ""), "kind": KIND, "url": "/add"}, 300, KIND)
+                               {"id": str(lid or ""), "kind": kind, "url": url}, 300, kind)
         except Exception:
             conn.rollback()
         if lid:
@@ -41,16 +42,18 @@ def deliver(conn, uid, profile, text, telegram):
         except Exception:
             result = None
         ok = isinstance(result, dict) and result.get("ok") is True
-        notify._log(conn, uid, KIND, "telegram", "sent" if ok else "failed", "staging", profile)
+        notify._log(conn, uid, kind, "telegram", "sent" if ok else "failed", "staging", profile)
         return "sent", result
     return ("pushed" if pushed else "dropped"), None
 
 
 def arm(conn, now):
-    # Discard only overdue meal jobs from the disabled queue. Never replay a backlog.
+    # Retire unarmed questions and stale reminders without replaying a backlog.
     conn.execute("""UPDATE scheduled_jobs SET status='expired',finished_at=now()
-        WHERE kind='routine.remind' AND payload->>'slot' LIKE 'm:%'
-        AND status='pending' AND due_at < now()-interval '5 minutes'""")
+        WHERE status='pending' AND (
+          (kind='routine.remind' AND payload->>'slot' LIKE 'm:%' AND due_at < now()-interval '5 minutes')
+          OR (kind='wellbeing.ask' AND (due_at < now()-interval '5 minutes'
+              OR payload->>'stage_followup' IS DISTINCT FROM 'true')))""")
     users = conn.execute("""SELECT user_id FROM routine_prefs
         WHERE meals_on AND paused_at IS NULL""").fetchall()
     conn.commit()
@@ -62,9 +65,10 @@ def arm(conn, now):
     # Repair any missing wake-ups after a deployment or provider outage.
     # QStash deduplicates identical publications, SQL also claims each job only once.
     jobs = conn.execute("""SELECT j.id,j.due_at FROM scheduled_jobs j
-        JOIN routine_prefs r USING(user_id)
-        WHERE j.kind='routine.remind' AND j.payload->>'slot' LIKE 'm:%'
-        AND j.status='pending' AND j.due_at > now() AND r.meals_on AND r.paused_at IS NULL""").fetchall()
+        LEFT JOIN routine_prefs r USING(user_id)
+        WHERE j.status='pending' AND j.due_at > now() AND (
+          (j.kind='routine.remind' AND j.payload->>'slot' LIKE 'm:%' AND r.meals_on AND r.paused_at IS NULL)
+          OR (j.kind='wellbeing.ask' AND j.payload->>'stage_followup'='true'))""").fetchall()
     conn.commit()
     armed = sum(scheduler.publish_wakeup(jid, due) for jid, due in jobs)
     next_check = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=6)
@@ -86,8 +90,9 @@ def tick(conn, job_id):
     # Do not run the general sweep, even on a correctly signed wake-up.
     row = conn.execute("""UPDATE scheduled_jobs SET status='running',
             started_at=now(), attempts=attempts+1
-        WHERE id=%s AND status='pending' AND kind='routine.remind'
-          AND payload->>'slot' LIKE 'm:%%' AND due_at <= now()
+        WHERE id=%s AND status='pending' AND due_at <= now()
+          AND ((kind='routine.remind' AND payload->>'slot' LIKE 'm:%%')
+            OR (kind='wellbeing.ask' AND payload->>'stage_followup'='true'))
           AND due_at >= now()-interval '5 minutes' AND expires_at >= now()
         RETURNING id,kind,user_id,due_at,payload,attempts,max_attempts,dedupe_key,expires_at""",
                        (job_id,)).fetchone()

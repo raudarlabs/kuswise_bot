@@ -83,7 +83,7 @@ def _post(url: str, payload) -> dict | None:
     from lib import stage_qa
     if stage_qa.active() and url != RECEIPTS_URL:
         if (url != SEND_URL or not isinstance(payload, list) or not payload
-                or any(m.get("data", {}).get("kind") != "meal_reminder" for m in payload)
+                or any(m.get("data", {}).get("kind") not in ("meal_reminder", "wellbeing") for m in payload)
                 or not stage_qa.verified_bot()):
             return None
     try:

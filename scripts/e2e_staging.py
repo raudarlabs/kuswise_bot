@@ -259,6 +259,42 @@ def main():
                 today = a.call(base, actor, {"action": "me"})[1]["today"]
                 a.check("only my diary", a.call(base, actor, {"action": "day", "date": today}),
                         pred=lambda b: [m["id"] for m in b["meals"]] == [own])
+        from lib import wellbeing, notify
+        with patch.object(stage_meals, "DATABASE", conn.info.dbname), \
+                patch.object(scheduler, "qstash_enabled", return_value=True), \
+                patch.object(scheduler, "publish_wakeup", return_value=True) as publish, \
+                patch.object(wellbeing, "is_night", return_value=False), \
+                patch.object(notify, "is_night", return_value=False), \
+                patch("lib.telegram_helpers.send_message", return_value={"ok": True}) as tg_send, \
+                patch("lib.telegram_helpers._http") as transport:
+            post = transport.return_value.post
+            post.return_value.json.return_value = {"data":[{"status":"ok", "id":"question-ticket"}]}
+            privacy.grant_health_consent(conn, other)
+            scheduler.cancel(conn, wellbeing.JOB_KIND, user_id=other)
+            legacy = scheduler.schedule(conn, wellbeing.JOB_KIND, other, due, {"meal_ids": [meals[0]]},
+                                        dedupe_key=f"wb:{other}", **args)
+            assert stage_meals.tick(conn, legacy)["claimed"] == 0 and not publish.called
+            wellbeing.plan_after_app_save(conn, other, meals[0])
+            job = scheduler.pending(conn, other, wellbeing.JOB_KIND)[0]
+            assert publish.called and job.payload["stage_followup"] and job.payload["meal_ids"] == [meals[0]]
+            assert stage_meals.tick(conn, job.id)["claimed"] == 0
+            conn.execute("UPDATE scheduled_jobs SET due_at=now() WHERE id=%s", (job.id,))
+            conn.commit()
+            assert stage_meals.tick(conn, job.id)["done"] == 1
+            assert stage_meals.tick(conn, job.id)["claimed"] == 0
+            assert post.call_count == tg_send.call_count == 1
+            assert tg_send.call_args.args[0] == other and tg_send.call_args.kwargs["reply_markup"]["inline_keyboard"]
+            msg = post.call_args.kwargs["json"][0]
+            assert msg["to"] == device and msg["data"]["url"] == "/add/mood"
+            assert msg["data"]["kind"] == "wellbeing"
+            a.check("answer on iPhone", a.call(base, session, {"action":"wellbeing_add","symptom":"ok"}))
+            assert conn.execute("SELECT answered_at IS NOT NULL FROM wellbeing_asks WHERE user_id=%s",
+                                (other,)).fetchone() == (True,)
+            wellbeing.set_delay(conn, other, 0)
+            wellbeing.plan_after_app_save(conn, other, meals[0])
+            assert not scheduler.pending(conn, other, wellbeing.JOB_KIND)
+            assert post.call_count == tg_send.call_count == 1
+            print("ok scheduled question on both channels, no backlog, no duplicates, app answer, opt-out")
         conn.execute("UPDATE qa_access SET valid_until=now()-interval '1 second' WHERE user_id=%s", (other,))
         conn.commit()
         a.check("expired settings do not block login", a.call(base, auth2, {"action": "me"}))

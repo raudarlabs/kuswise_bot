@@ -71,6 +71,17 @@ def main():
         after = call("meal_get", id=ids[0])["meal"]
         assert before["kcal"] == after["kcal"] and before["id"] == after["id"]
         assert before["favourite"] is True and after["favourite"] is False
+        call("food_history_hide", id=True, expected=400)
+        call("food_history_hide", user=uid+1, id=new[0], expected=404)
+        call("meal_favourite", id=new[0], on=True)
+        call("food_history_hide", id=new[0])
+        assert len(call("food_library")["history"]) == 1
+        assert len(call("food_library")["favourites"]) == 1
+        assert len(call("food_library", user=uid+1)["history"]) == 1
+        assert call("meal_get", id=new[0])["meal"]["kcal"] == 400
+        latest = save(items=[items[0]])["ids"][0]
+        call("food_history_hide", id=new[0])
+        assert any(r["id"] == latest and r["count"] == 1 for r in call("food_library")["history"])
         print("ok food shortcuts and grouped favourite removal")
 
 

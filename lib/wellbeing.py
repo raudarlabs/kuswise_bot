@@ -373,6 +373,15 @@ def save_mark(conn, user_id: int, symptom: str, *, meal_ids: list[int] | None = 
     if severity is not None and severity not in (1, 2, 3):
         severity = None
     with conn.cursor() as cur:
+        # A check-in opened from an app push has no Telegram callback ID.
+        # Match only this account's latest unanswered question for these meals.
+        if source == "app" and ask_id is None and meal_ids:
+            cur.execute("SELECT id FROM wellbeing_asks WHERE user_id=%s AND answered_at IS NULL "
+                        "AND asked_at >= now() - interval '4 hours' AND meal_ids && %s::bigint[] "
+                        "ORDER BY asked_at DESC, id DESC LIMIT 1", (user_id, list(meal_ids)))
+            match = cur.fetchone()
+            if match:
+                ask_id = int(match[0])
         if ask_id is not None and note is None:
             cur.execute(
                 "SELECT id FROM wellbeing_logs WHERE user_id = %s AND ask_id = %s "
@@ -485,6 +494,12 @@ def plan_question(conn, user_id: int, meal_id: int, eaten_at: Optional[datetime]
         return Plan("none", "asked", delay_min=delay_min)
 
     pend_jobs = scheduler.pending(conn, user_id, JOB_KIND)
+    from lib import stage_qa
+    if stage_qa.active():
+        # Legacy staging jobs never had a wake-up. Do not merge old meals
+        # into the first newly scheduled follow-up after enabling delivery.
+        pend_jobs = [j for j in pend_jobs if (j.payload or {}).get("stage_followup")
+                     and j.due_at >= now - timedelta(minutes=5)]
     pend = pend_jobs[0] if pend_jobs else None
     payload = (pend.payload or {}) if pend else {}
     pend_ids = [int(x) for x in (payload.get("meal_ids") or [])]
@@ -532,7 +547,7 @@ def plan_question(conn, user_id: int, meal_id: int, eaten_at: Optional[datetime]
     scheduler.schedule(
         conn, JOB_KIND, user_id, due,
         {"meal_ids": ids, "eaten_at": latest.isoformat(), "eaten": eaten_map,
-         "morning": morning},
+         "morning": morning, **({"stage_followup": True} if stage_qa.active() else {})},
         dedupe_key=f"wb:{user_id}", expires_at=due + ASK_EXPIRES_AFTER, now=now)
     state = "morning" if morning else ("merged" if len(ids) > 1 else "scheduled")
     return Plan(state, due_at=due, delay_min=delay_min, meal_ids=ids)
@@ -778,15 +793,27 @@ def run_ask(conn, job) -> None:
     if notify.precheck(conn, uid, "wellbeing", profile) != "ok":
         return
     meal_ids = [int(m[0]) for m in meals]
+    from lib import stage_qa
+    if stage_qa.active():
+        from lib import push, stage_meals
+        if (not payload.get("stage_followup") or not stage_meals.authorized()
+                or not (push.has_device(conn, uid) or (uid > 0 and stage_qa.has_test_settings(conn, uid)))):
+            return
     ask_id = create_ask(conn, uid, meal_ids)
     # With the iPhone app the question comes as a push that opens the app's
     # wellbeing screen (/add/mood, answered with wellbeing_add); otherwise in
     # the chat with this ask's buttons. An app-only account (no Telegram) can
     # only get the push.
-    _, resp = notify.send(conn, uid, "wellbeing", profile=profile,
-                          push_body=push_text(meals, profile, morning),
-                          telegram=lambda: _send(uid, question_text(meals, profile, morning),
-                                                 {"inline_keyboard": question_keyboard(ask_id, profile)}))
+    def telegram():
+        return _send(uid, question_text(meals, profile, morning),
+                     {"inline_keyboard": question_keyboard(ask_id, profile)})
+
+    if stage_qa.active():
+        text = push_text(meals, profile, morning)
+        _, resp = stage_meals.deliver(conn, uid, profile, text, telegram, kind="wellbeing")
+    else:
+        _, resp = notify.send(conn, uid, "wellbeing", profile=profile,
+                              push_body=push_text(meals, profile, morning), telegram=telegram)
     if resp is None:
         return
     if is_blocked_response(resp):

@@ -1511,7 +1511,7 @@ def get_recent_meals(conn, user_id: int, limit: int = 10) -> list[dict]:
                       id, meal_type, description, calories, protein_g, carbs_g, fat_g,
                       is_favorite, created_at
                FROM meals
-               WHERE user_id = %s AND description IS NOT NULL AND description != ''
+               WHERE user_id = %s AND NOT history_hidden AND description IS NOT NULL AND description != ''
                ORDER BY LOWER(COALESCE(description, '')), created_at DESC""",
             (user_id,),
         )

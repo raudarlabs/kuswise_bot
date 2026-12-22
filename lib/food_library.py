@@ -85,13 +85,13 @@ def suggestion(rows, now, hidden=()):
 
 
 def public(item):
-    return {k: v for k, v in item.items() if k not in ("minute", "date")}
+    return {k: v for k, v in item.items() if k not in ("minute", "date", "history_hidden")}
 
 
 def _rows(ctx):
     from lib.app_api import _meal_name, _meal_time, MEAL_TYPES
     fields = ("id", "date", "meal_type", "description", "ai_raw_response", "ingredients",
-              "created_at", "eaten_at", "calories", "protein_g", "fat_g", "carbs_g", "is_favorite", "photo_file_id")
+              "created_at", "eaten_at", "calories", "protein_g", "fat_g", "carbs_g", "is_favorite", "photo_file_id", "history_hidden")
     with ctx.conn.cursor() as cur:
         cur.execute(f"SELECT {', '.join(fields)} FROM meals WHERE user_id=%s AND date<=%s "
                     "AND (is_favorite=1 OR id IN (SELECT id FROM meals WHERE user_id=%s AND date<=%s "
@@ -123,6 +123,7 @@ def _rows(ctx):
                         unit="ml" if a.get("portion_unit") == "ml" else "g",
                         product=code if isinstance(code, str) and code in catalog() else None,
                         has_photo=m["id"] in photos or bool(m["photo_file_id"]),
+                        history_hidden=m["history_hidden"],
                         favourite=bool(m["is_favorite"]), kcal=round(m["calories"] or 0, 2),
                         protein=round(m["protein_g"] or 0, 2), fat=round(m["fat_g"] or 0, 2),
                         carbs=round(m["carbs_g"] or 0, 2)))
@@ -132,12 +133,13 @@ def _rows(ctx):
 def library(ctx, body):
     now = diary.local_dt(ctx.profile)
     rows, hidden = _rows(ctx)
-    usual = suggestion(rows, now, hidden)
+    usual = suggestion([r for r in rows if not r["history_hidden"]], now, hidden)
     recent, favourites = {}, {}
     for r in rows:
         key = identity(r)
-        item = recent.setdefault(key, dict(public(r), count=0))
-        item["count"] += 1
+        if not r["history_hidden"]:
+            item = recent.setdefault(key, dict(public(r), count=0))
+            item["count"] += 1
         if r["favourite"]:
             favourites.setdefault(key, public(r))
     for key, row in recent.items():
@@ -149,6 +151,15 @@ def library(ctx, body):
 
 def unfavourite(ctx, body):
     """Remove every saved occurrence behind this one deduplicated card."""
+    return _remove_card(ctx, body, history=False)
+
+
+def hide_history(ctx, body):
+    """Hide existing occurrences only. A new log will appear in history again."""
+    return _remove_card(ctx, body, history=True)
+
+
+def _remove_card(ctx, body, *, history):
     from lib.app_api import err
     mid = body.get("id")
     if type(mid) is not int or not 0 < mid < 2**63:
@@ -157,6 +168,15 @@ def unfavourite(ctx, body):
     target = next((r for r in rows if r["id"] == mid), None)
     if target is None:
         return err(404, "not_found")
+    if history:
+        # Resolve only the user's current library. No update to other accounts,
+        # later saves, favourite flags or actual diary totals.
+        ids = [r["id"] for r in rows if r["id"] <= mid and identity(r) == identity(target)]
+        with ctx.conn.cursor() as cur:
+            cur.execute("UPDATE meals SET history_hidden=true WHERE user_id=%s AND id=ANY(%s)",
+                        (ctx.user_id, ids))
+        ctx.conn.commit()
+        return 200, {"hidden": True}
     ids = [r["id"] for r in rows if r["favourite"] and identity(r) == identity(target)]
     with ctx.conn.cursor() as cur:
         cur.execute("UPDATE meals SET is_favorite=0 WHERE user_id=%s AND id=ANY(%s)",
@@ -171,7 +191,7 @@ def hide(ctx, body):
     if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
         return err(400, "bad_request")
     rows, hidden = _rows(ctx)
-    current = suggestion(rows, diary.local_dt(ctx.profile), hidden)
+    current = suggestion([r for r in rows if not r["history_hidden"]], diary.local_dt(ctx.profile), hidden)
     if not current or current["key"] != key:
         return err(404, "not_found")
     with ctx.conn.cursor() as cur:

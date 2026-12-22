@@ -327,7 +327,9 @@ def schedule(conn, kind: str, user_id: Optional[int], due: datetime | timedelta,
         job_id = int(cur.fetchone()[0])
     conn.commit()
     from lib import stage_qa
-    if not stage_qa.active() or (kind == "routine.remind" and str((payload or {}).get("slot", "")).startswith("m:")):
+    if (not stage_qa.active()
+            or (kind == "routine.remind" and str((payload or {}).get("slot", "")).startswith("m:"))
+            or (kind == "wellbeing.ask" and (payload or {}).get("stage_followup") is True)):
         publish_wakeup(job_id, due_at)
     return job_id
 

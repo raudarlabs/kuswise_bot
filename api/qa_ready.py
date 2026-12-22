@@ -106,6 +106,23 @@ def check():
                 result["labels_ready"] = c.execute(
                     "SELECT to_regclass('product_labels') IS NOT NULL AND to_regclass('agreed_products') IS NOT NULL"
                 ).fetchone()[0]
+                if stage_qa.active() and result["db_verified"] and result["has_schema"]:
+                    # Only aggregate counts, no profile identifiers, payloads or meal content.
+                    result["history_ready"] = c.execute(
+                        "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
+                        "AND table_name='meals' AND column_name='history_hidden')").fetchone()[0]
+                    result["followups"] = c.execute("""
+                        SELECT count(*) FILTER (WHERE status='pending' AND due_at < now()
+                            AND payload->>'stage_followup' IS DISTINCT FROM 'true'),
+                            count(*) FILTER (WHERE payload->>'stage_followup'='true' AND status='pending'),
+                            count(*) FILTER (WHERE status='done'),
+                            count(*) FILTER (WHERE status='failed'),
+                            count(DISTINCT user_id) FILTER (WHERE status='pending' AND due_at<now()
+                                AND payload->>'stage_followup' IS DISTINCT FROM 'true'
+                                AND (due_at AT TIME ZONE 'Europe/Kyiv')::date =
+                                    (now() AT TIME ZONE 'Europe/Kyiv')::date)
+                        FROM scheduled_jobs WHERE kind='wellbeing.ask'
+                            AND due_at > now()-interval '24 hours'""").fetchone()
                 result["manual_macros_ready"] = c.execute(
                     "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
                     "AND table_name='user_profiles' AND column_name='manual_macros')"
