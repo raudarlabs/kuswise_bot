@@ -903,10 +903,12 @@ def refix_meal(conn, user_id: int, profile: dict, meal: dict,
 
 
 def corrected_analysis(conn, user_id: int, profile: dict, previous: dict,
-                       correction: str) -> tuple[dict | None, str, str | None]:
+                       correction: str, before_record=None) -> tuple[dict | None, str, str | None]:
     """``previous`` patched by a free-text correction (quota already spent):
     ``(analysis, raw, None)`` or ``(None, "", i18n_error_key)``. The
-    correction is remembered (lib/personalization.py)."""
+    correction is remembered (lib/personalization.py); ``before_record``
+    runs first, only when the model answered (a draft's pending hand
+    edits are recorded before the fix, so the fix is learned last)."""
     locale = i18n_mod.locale_of(profile)
     health, personal = _addenda(conn, user_id)
     try:
@@ -926,6 +928,8 @@ def corrected_analysis(conn, user_id: int, profile: dict, previous: dict,
     analysis.pop("asks", None)
     if not diary.is_food(analysis):
         return None, "", "diary_e.fix_not_understood"
+    if before_record is not None:
+        before_record()
     try:
         personalization_mod.record_correction(conn, user_id, source="manual",
                                               original=previous, corrected=analysis)
@@ -1345,8 +1349,8 @@ def fix_draft(conn, chat_id: int, user_id: int, draft_id: int, correction: str, 
         return True
     stream = DraftStream(chat_id)
     stream.show(_t("diary_e.recalculating", locale))
-    meal_drafts.flush_edits(conn, user_id, draft_id)
-    new, raw, err_key = corrected_analysis(conn, user_id, profile, draft["analysis"], correction)
+    new, raw, err_key = corrected_analysis(conn, user_id, profile, draft["analysis"], correction,
+                                           before_record=lambda: meal_drafts.flush_edits(conn, user_id, draft_id))
     if err_key:
         stream.finish(_t(err_key, locale))
         return True

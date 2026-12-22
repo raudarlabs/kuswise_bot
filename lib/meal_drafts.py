@@ -293,16 +293,37 @@ def _plain(analysis: Any) -> dict:
     return {k: v for k, v in (analysis or {}).items() if k not in _ASK_KEYS} if isinstance(analysis, dict) else {}
 
 
+def edit_base(conn, user_id: int, draft_id: int) -> dict | None:
+    """The draft before its hand edits since the last other change, or None."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT edit_base FROM meal_drafts WHERE id = %s AND user_id = %s",
+                    (draft_id, user_id))
+        row = cur.fetchone()
+    conn.commit()
+    return _plain(row[0]) if row and row[0] else None
+
+
+def _same_food(a: dict, b: dict) -> bool:
+    """Equal for a correction: the same grams per ingredient and calories
+    within rounding (an edit changed back)."""
+    def grams(x):
+        return [round(float(i.get("estimated_grams") or 0)) for i in x.get("ingredients") or []
+                if isinstance(i, dict)]
+
+    def kcal(x):
+        return float((x.get("nutrition") or {}).get("calories") or 0)
+    return grams(a) == grams(b) and abs(kcal(a) - kcal(b)) <= max(2.0, 0.01 * kcal(a))
+
+
 def _record_edits(conn, user_id: int, base: Any, now: Any) -> bool:
     """One "manual" correction from ``base`` (the draft before the user's
     hand edits) to ``now``. Best-effort, as every correction."""
-    if not base or _plain(base) == _plain(now):
+    if not base or _plain(base) == _plain(now) or _same_food(_plain(base), _plain(now)):
         return False
     try:
         from lib import personalization
-        personalization.record_correction(conn, user_id, source="manual",
-                                          original=_plain(base), corrected=_plain(now))
-        return True
+        return bool(personalization.record_correction(conn, user_id, source="manual",
+                                                      original=_plain(base), corrected=_plain(now)))
     except Exception as exc:
         from lib.log import warn
         warn("draft_correction_failed", error_type=type(exc).__name__, user_id=user_id)

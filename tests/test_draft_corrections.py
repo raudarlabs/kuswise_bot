@@ -30,10 +30,32 @@ def test_failed_correction_write_is_logged_without_food(monkeypatch):
 
 def test_no_correction_when_nothing_changed(monkeypatch):
     calls = []
-    monkeypatch.setattr(personalization, "record_correction", lambda *a, **k: calls.append(k))
+    monkeypatch.setattr(personalization, "record_correction", lambda *a, **k: calls.append(k) or True)
     same = {"nutrition": {"calories": 300}, "asks": [{"id": "fat"}]}
     assert meal_drafts._record_edits(None, 1, dict(same), {"nutrition": {"calories": 300}}) is False
     assert meal_drafts._record_edits(None, 1, None, same) is False
     assert meal_drafts._record_edits(None, 1, '{"nutrition": {"calories": 500}}', same) is True
     assert calls[0]["source"] == "manual" and "asks" not in calls[0]["corrected"]
     assert calls[0]["original"] == {"nutrition": {"calories": 500}}
+
+
+def test_scaled_back_from_zero_uses_the_base():
+    from lib.app_api import _scaled
+    base = {"nutrition": {"calories": 420, "protein_g": 20},
+            "ingredients": [{"estimated_grams": 300, "estimated_calories": 300},
+                            {"estimated_grams": 60, "estimated_calories": 120}]}
+    zero = _scaled(base, [0, 60])
+    assert zero["nutrition"]["calories"] == 120
+    back = _scaled(zero, [300, 60], base=base)
+    assert back["nutrition"]["calories"] == 420 and back["ingredients"][0]["estimated_calories"] == 300
+    all_zero = _scaled(base, [0, 0])
+    assert _scaled(all_zero, [300, 60], base=base)["nutrition"] == {"calories": 420, "protein_g": 20.0,
+                                                                   "carbs_g": 0.0, "fat_g": 0.0,
+                                                                   "fiber_g": 0.0, "sugar_g": 0.0}
+
+
+def test_rounding_is_not_a_correction():
+    a = {"nutrition": {"calories": 431.0}, "ingredients": [{"estimated_grams": 350}]}
+    b = {"nutrition": {"calories": 432.4}, "ingredients": [{"estimated_grams": 350.2}]}
+    assert meal_drafts._same_food(a, b)
+    assert not meal_drafts._same_food(a, {"nutrition": {"calories": 431}, "ingredients": [{"estimated_grams": 351}]})

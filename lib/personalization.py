@@ -72,8 +72,8 @@ def record_correction(
     source: str,
     original: dict,
     corrected: dict,
-) -> None:
-    """Persist a correction event.
+) -> bool:
+    """Persist a correction event; True when it was written.
 
     ``source`` is one of: "manual" (user typed an override after a photo),
     "recalc" (user requested a recalculation that yielded different macros),
@@ -94,11 +94,14 @@ def record_correction(
                 ),
             )
         conn.commit()
+        written = True
     except Exception as exc:
         _failed(conn, "correction_write_failed", exc, user_id)
+        written = False
     # 2026-12-19 (owner): the corrections used to be written and never read,
     # so the "usual portion" kept the model's first, wrong guess. Learn now.
     learn_from_correction(conn, user_id, original, corrected)
+    return written
 
 
 def recent_corrections(conn, user_id: int, limit: int = 20) -> list[dict]:

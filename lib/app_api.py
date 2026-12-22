@@ -1068,8 +1068,9 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
         refused = _spend(ctx, "draft_fix")
         if refused:
             return refused
-        meal_drafts.flush_edits(ctx.conn, ctx.user_id, int(draft["id"]))
-        new, raw, key = dh.corrected_analysis(ctx.conn, ctx.user_id, ctx.profile, draft["analysis"], text)
+        did = int(draft["id"])
+        new, raw, key = dh.corrected_analysis(ctx.conn, ctx.user_id, ctx.profile, draft["analysis"], text,
+                                              before_record=lambda: meal_drafts.flush_edits(ctx.conn, ctx.user_id, did))
         if key:
             return _failed(ctx, key)
         new["asks"], new["asks_done"] = [], []
@@ -1087,23 +1088,33 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
     return 200, {"meal": _meal_full(ctx, fresh)}
 
 
-def _scaled(analysis: dict, grams: list[int]) -> dict | None:
+def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict | None:
     """The analysis with new grams per ingredient; totals follow the
-    ingredients' calories. None when the list does not fit."""
+    ingredients' calories. None when the list does not fit. ``base`` (a
+    draft before its hand edits) gives the calories per gram of an
+    ingredient set to 0 g, so 0 g and back restores it."""
     import json
     out = json.loads(json.dumps(analysis or {}))
     ings = out.get("ingredients") or []
     if not isinstance(ings, list) or len(ings) != len(grams) or not ings:
         return None
+    base_ings = (base or {}).get("ingredients") or []
+    if not isinstance(base_ings, list) or len(base_ings) != len(ings):
+        base_ings = [None] * len(ings)
     old_kcal = new_kcal = 0.0
     ratios = set()
-    for ing, g in zip(ings, grams):
+    for ing, g, b in zip(ings, grams, base_ings):
         if not isinstance(ing, dict):
             return None
         og = float(ing.get("estimated_grams") or 0)
         oc = float(ing.get("estimated_calories") or 0)
+        if og <= 0 and isinstance(b, dict) and float(b.get("estimated_grams") or 0) > 0:
+            # Back from 0 g: the base's calories per gram, not 0.
+            bg, bc = float(b["estimated_grams"]), float(b.get("estimated_calories") or 0)
+            nc, og = bc * g / bg, bg
+        else:
+            nc = oc * g / og if og > 0 else oc
         ratios.add(round(g / og, 5) if og > 0 else None)
-        nc = oc * g / og if og > 0 else oc
         old_kcal += oc
         new_kcal += nc
         ing["estimated_grams"] = g
@@ -1111,11 +1122,20 @@ def _scaled(analysis: dict, grams: list[int]) -> dict | None:
     if len(ratios) != 1 or None in ratios:
         out.pop("dish100", None)
     nut = out.setdefault("nutrition", {})
-    total = float(nut.get("calories") or 0)
-    ratio = new_kcal / old_kcal if old_kcal > 0 else 1.0
+    src = nut
+    if old_kcal > 0:
+        ratio = new_kcal / old_kcal
+    elif new_kcal > 0 and base:
+        # Every ingredient was at 0 g: start again from the base's totals.
+        src = base.get("nutrition") or {}
+        bkcal = sum(float(b.get("estimated_calories") or 0) for b in base_ings if isinstance(b, dict))
+        ratio = new_kcal / bkcal if bkcal > 0 else 1.0
+    else:
+        ratio = 1.0
+    total = float(src.get("calories") or 0)
     nut["calories"] = round(total * ratio)
     for k in ("protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g"):
-        nut[k] = round(float(nut.get(k) or 0) * ratio, 1)
+        nut[k] = round(float(src.get(k) or 0) * ratio, 1)
     return out
 
 
@@ -1145,7 +1165,7 @@ def act_meal_edit(ctx: Ctx, body: dict) -> Result:
             return err(409, "conflict")
         new = draft["analysis"]
         if grams is not None:
-            new = _scaled(new, grams)
+            new = _scaled(new, grams, base=meal_drafts.edit_base(ctx.conn, ctx.user_id, int(draft["id"])))
             new = validate_analysis(new) if new is not None else None
             if new is None:
                 return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))

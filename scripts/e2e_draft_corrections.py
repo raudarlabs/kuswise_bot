@@ -130,6 +130,31 @@ def main():
     call(base, tma, {"action": "meal_confirm", "id": mid})
     ok("nothing more on save after the fix", len(corrections()) == n0 + 2, len(corrections()) - n0)
 
+    # 10. an ingredient at 0 g and back: the calories come back, no correction
+    n0 = len(corrections())
+    mid, g = draft()
+    kcal0 = call(base, tma, {"action": "meal_get", "id": mid})[1]["meal"]["kcal"]
+    call(base, tma, {"action": "meal_edit", "id": mid, "grams": [0] + g[1:]})
+    back = call(base, tma, {"action": "meal_edit", "id": mid, "grams": g})[1]["meal"]["kcal"]
+    ok("0 g and back restores the calories", abs(back - kcal0) <= 2, (kcal0, back))
+    call(base, tma, {"action": "meal_confirm", "id": mid})
+    ok("0 g and back is no correction", len(corrections()) == n0, corrections()[n0:])
+
+    # 11. edit, a fix in words that fails, another edit, save: one correction
+    from unittest.mock import patch
+    from lib.handlers import diary as dh
+    n0 = len(corrections())
+    mid, g = draft()
+    call(base, tma, {"action": "meal_edit", "id": mid, "grams": [x * 2 for x in g]})
+    with patch.object(dh, "analyze_text", side_effect=RuntimeError("model down")):
+        call(base, tma, {"action": "meal_fix", "id": mid, "text": "без хліба"})  # noqa: i18n
+    e.ERRORS[:] = [x for x in e.ERRORS if x.get("event") != "diary_fix_failed"]
+    call(base, tma, {"action": "meal_edit", "id": mid, "grams": [x * 3 for x in g]})
+    call(base, tma, {"action": "meal_confirm", "id": mid})
+    c = corrections()[n0:]
+    ok("edit, failed fix, edit -> one correction", len(c) == 1 and grams_of(c[0][1]) == g
+       and grams_of(c[0][2]) == [x * 3 for x in g], [(s, grams_of(o), grams_of(n)) for s, o, n in c])
+
     conn.close()
     print(f"\nbackend errors: {len(e.ERRORS)}")
     for err in e.ERRORS[:10]:

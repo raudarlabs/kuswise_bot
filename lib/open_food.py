@@ -11,9 +11,10 @@ from lib import off, product_labels as labels
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {"off": ROOT / "public/data/off-ua.json", "usda": ROOT / "lib/usda_search.json"}
-# Ukrainian names for basic USDA foods, by FDC code: [name, synonyms]
-# (Ukrainian and Russian word forms people type). Kept apart from the
-# generated usda_search.json, so a rebuild keeps them.
+# Ukrainian names for basic USDA foods, by FDC code: [name, synonyms, top?]
+# (Ukrainian and Russian word forms people type; top = 1 marks the plain
+# food a common word means, e.g. pork loin for "pork"). Kept apart from
+# the generated usda_search.json, so a rebuild keeps them.
 UK_NAMES = ROOT / "lib/data/usda_uk.json"
 
 
@@ -45,6 +46,18 @@ def title(c, code=None, lang="en"):
 def _uk_text(source, code):
     uk = uk_names().get(code) if source == "usda" else None
     return (" " + uk[0] + " " + (uk[1] if len(uk) > 1 else "")) if uk else ""
+
+
+def _fit(text, terms):
+    """How well every query word fits: 0 all whole words, 1 all at a word's
+    start (a word inside a longer one is only 1), 2 some only inside a word."""
+    words = text.split()
+    worst = 0
+    for t in terms:
+        if t in words:
+            continue
+        worst = max(worst, 1 if any(w.startswith(t) for w in words) else 2)
+    return worst
 
 
 def key(source, code, card):
@@ -84,15 +97,22 @@ def matching(ctx, body):
                 continue
             if not all(word in text for word in terms):
                 continue
-            # A generic food with a Ukrainian name comes before packaged
-            # products that match as well (sour cream first, then brands);
-            # untranslated USDA rows still come after both.
-            uk = source == "usda" and code in uk_names()
-            starts = text.startswith(q) or (uk and norm(uk_names()[code][0]).startswith(q))
-            size = len(uk_names()[code][0]) if uk else len(text)
-            rank = (source not in ("private", "pending"), not starts, source == "usda" and not uk, not uk, size)
+            # Whole words first. Then a generic food with a Ukrainian name
+            # before packaged products that match as well (sour cream first,
+            # then brands), its plain "top" row first; untranslated USDA
+            # rows after both.
+            row = uk_names().get(code) if source == "usda" else None
+            uk = row is not None
+            starts = text.startswith(q) or (uk and norm(row[0]).startswith(q))
+            size = len(row[0]) if uk else len(text)
+            top = uk and len(row) > 2 and bool(row[2])
+            rank = (source not in ("private", "pending"), _fit(text, terms), source == "usda" and not uk,
+                    not uk, not top, not starts, size)
             hits.append((rank, source, code, c))
-    items = [dict(code=key(source, code, c), name=title(c, code, ctx.lang), aliases=c.get("aliases", "")+" "+code,
+    # The app filters these rows again by name + aliases, so the Ukrainian
+    # name and synonyms travel in aliases too.
+    items = [dict(code=key(source, code, c), name=title(c, code, ctx.lang),
+                  aliases=(c.get("aliases", "") + _uk_text(source, code) + " " + code).strip(),
                   source=source, grams=100, **{k: c[k] for k in (*labels.FIELDS, "unit")})
              for _, source, code, c in sorted(hits, key=lambda r: r[0])[:16]]
     return 200, {"items": items}
