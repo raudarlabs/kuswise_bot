@@ -23,8 +23,11 @@ plant and animal mean grams of protein from those sources, not ingredient weight
 sat and unsat mean saturated and unsaturated fat, sugar total sugars, added added sugars,
 fiber dietary fibre, all in grams. _mg is mg and _ug is micrograms. Use plain numbers.
 Prefer reliable protein origin and fat splits and key characteristic micronutrients.
-Never invent missing values or use 0 to mean unknown. Omit uncertain keys, unknown
-recipes and unclear mixtures. Do not infer added sugar from total sugar.
+For recognizable mixed foods with no exact recipe, estimate plant and animal
+protein from typical ingredient proportions and protein densities. Use the user's
+stated recipe first. Percent by weight is not percent of protein. Do not split
+an unidentified food arbitrarily. Omit unsupported fields and never use 0 for unknown.
+Never output protein_recipe. Do not infer added sugar from total sugar.
 Keep estimates consistent with ingredient grams and meal totals. Do not output
 catalog_id, _source, off_amount, label_data or manual_nutrition.
 """

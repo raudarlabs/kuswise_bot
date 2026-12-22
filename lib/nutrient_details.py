@@ -6,6 +6,7 @@ import json
 import math
 import re
 
+from lib import protein_estimates
 from lib.food_origins import norm, simple_origin
 from lib.nutrient_values import scale, validate
 from functools import lru_cache
@@ -209,9 +210,17 @@ def portion(a, meal):
             }
         elif "plant" in values:
             evidence.update(plant="origin", animal="origin")
+        elif "animal" not in values:
+            split, method = protein_estimates.estimate({}, code, table("usda"))
+            protein = float(meal.get("protein_g") or 0)
+            if split and protein > 0:
+                values.update({k: protein * v / sum(split.values()) for k, v in split.items()})
+                evidence.update(plant=method, animal=method)
     else:
         source = "estimate"
         values = {}
+        approximate = set()
+        recipe_parts = set()
         for ing in ingredients[:60]:
             name = str(ing.get("name") or "").strip()[:120]
             code = ingredient_code(name)
@@ -236,10 +245,22 @@ def portion(a, meal):
                 if k not in data:
                     data[k] = v
                     evidence[k] = "ai"
+            if not {"animal", "plant"}.intersection(data):
+                split, method = protein_estimates.estimate(ing, code, table("usda"))
+                if split:
+                    data.update(scale(split, grams))
+                    approximate.add(len(parts))
+                    if method == 'recipe':
+                        recipe_parts.add(len(parts))
+                    for k in split:
+                        if method == "recipe" or k not in evidence:
+                            evidence[k] = method
             if data:
                 parts.append({"name": name, "values": data})
-                for key, v in data.items():
-                    values[key] = values.get(key, 0) + v
+        protein_estimates.fit(parts, approximate, recipe_parts, len(ingredients), float(meal.get("protein_g") or 0))
+        for part in parts:
+            for key, v in part["values"].items():
+                values[key] = values.get(key, 0) + v
         for key in values:
             if sum(key in part["values"] for part in parts) < len(ingredients):
                 partial.add(key)

@@ -113,7 +113,7 @@ def check():
                         "AND table_name='meals' AND column_name='history_hidden')").fetchone()[0]
                     from lib import nutrient_details, wellbeing
                     from lib import nutrient_priority
-                    result["nutrient_revision"] = 4
+                    result["nutrient_revision"] = 5
                     result["nutrient_enrichment"] = {k:len(nutrient_details.enrichment(k)) for k in ("off","usda")}
                     if result["schema_current"]:
                         result["nutrient_gaps"] = nutrient_priority.backlog(c)

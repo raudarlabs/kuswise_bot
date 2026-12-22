@@ -68,10 +68,49 @@ def test_legacy_estimated_dish_is_bounded_by_saved_protein():
 def test_unclassified_spread_is_neither_animal_only_nor_zero():
     meal = dict(ingredients=[
         dict(name="Свіжий огірок", estimated_grams=50),
-        dict(name="Курячий паштет", estimated_grams=40)],
+        dict(name="Паштет за невідомим рецептом", estimated_grams=40)],
         protein_g=6, carbs_g=7, fat_g=9)
     out = portion({}, meal)
     assert "animal" not in out["values"]
     assert "plant" in out["partial"] and out["values"]["plant"] > 0
     meal["ingredients"][1]["details100"] = {"plant":1, "animal":10}
     assert portion({}, meal)["values"]["animal"] == 4
+
+
+def test_protein_analogue_preserves_total_and_follows_recipe():
+    meal=dict(protein_g=20,carbs_g=40,fat_g=30,ingredients=[
+        dict(name="Хліб житній",estimated_grams=50),
+        dict(name="Курячий паштет",estimated_grams=90)])
+    info=portion({},meal)
+    assert info["evidence"]["animal"]=="analogue"
+    assert info["values"]["animal"]>0 and info["values"]["plant"]>0
+    assert abs(info["values"]["animal"]+info["values"]["plant"]-20)<.001
+    meal["ingredients"][1]["protein_recipe"]=[dict(percent=80,foods=["chicken"]),dict(percent=20,foods=["onion","carrot"])]
+    info=portion({},meal)
+    assert info["evidence"]["animal"]=="recipe"
+    assert info["values"]["animal"]>15
+    assert 0<info["parts"][1]["values"]["plant"]<1
+    assert abs(info["values"]["animal"]+info["values"]["plant"]-20)<.001
+    assert not portion({"manual_nutrition":True},meal)
+
+
+def test_analogue_does_not_overwrite_details_or_guess_vegan_food():
+    ing=dict(name="Куриный паштет",estimated_grams=100,details100={"plant":4,"animal":6})
+    meal=dict(ingredients=[ing],protein_g=10)
+    info=portion({},meal)
+    assert info["values"]["plant"]==4 and info["values"]["animal"]==6
+    assert not portion({},dict(meal,ingredients=[dict(name="Vegan chicken pate",estimated_grams=100)]))
+    assert not portion({},dict(meal,ingredients=[dict(name="Паштет курячий із соєю",estimated_grams=100)]))
+    for name in ["Житній хліб","Паштет з курячого м’яса","Chicken pâté","омлет"]:
+        info=portion({},dict(meal,ingredients=[dict(name=name,estimated_grams=40)]))
+        assert set(info["estimates"])>={"animal","plant"}
+        assert info["values"]["animal"]+info["values"]["plant"]==10
+
+
+def test_no_transfer_of_unknown_remainder_or_private_recipe():
+    meal=dict(protein_g=30,ingredients=[dict(name="rye bread",estimated_grams=50),dict(name="mystery",estimated_grams=90)])
+    info=portion({},meal)
+    assert "plant" in info["partial"] and info["values"]["plant"]==4.25
+    assert "animal" not in info["values"]
+    info=portion(dict(catalog_id="fdc172684"),dict(protein_g=8.5,ingredients=[dict(estimated_grams=100)]))
+    assert info["values"]["plant"]==8.5 and info["evidence"]["plant"]=="analogue"
