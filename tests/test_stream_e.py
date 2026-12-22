@@ -431,6 +431,7 @@ def env(monkeypatch, v2_on):
         for k in ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g"):
             m[k] = (analysis.get("nutrition") or {}).get(k, 0)
     monkeypatch.setattr(diary, "update_meal_analysis", update_meal_analysis)
+    monkeypatch.setattr(diary, "_lock_meal", lambda conn, mid, uid: mid in state["meals"])
 
     def meal_id_by_card(conn, uid, message_id):
         for mid, m in state["meals"].items():
@@ -1166,3 +1167,12 @@ def test_yesterday_view_fills_fiber_and_sugar():
     import inspect
     src = inspect.getsource(formatters.format_yesterday)
     assert "target=fib_target" in src and "from lib.config import fiber_target_g" in src
+
+
+def test_hidden_calories_twice_adds_once(env):
+    mid = dh.log_meal(None, _msg(photo=True), env["profile"], file_id="big")
+    card = _card(env)
+    for _ in range(2):  # a double tap: both callbacks carry the old markup
+        dh.handle_meal_callback(None, _cb(f"meal:hc:{mid}:oil", markup=card["markup"], text=card["text"]),
+                                env["profile"])
+    assert env["meals"][mid]["calories"] == 390

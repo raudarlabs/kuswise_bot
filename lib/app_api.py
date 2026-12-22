@@ -939,26 +939,29 @@ def _draft_answer(ctx: Ctx, body: dict) -> Result:
         return err(409, "conflict")
     ask, value = body.get("ask"), str(body.get("value") or "")
     previous = draft.get("analysis") or {}
-    if ask == "alt":
+    picked = ask == "alt"
+    if picked:
         alts = _alternatives(_draft_meal(ctx, draft))
         if not value.isdigit() or not 1 <= int(value) <= len(alts):
             return err(400, "bad_request")
         new = candidate_to_analysis(alts[int(value) - 1], base=previous)
-        for key in ("asks", "asks_done", "asks_answers"):
-            if key in previous:
-                new[key] = previous[key]
-        meal_drafts.flush_edits(ctx.conn, ctx.user_id, int(draft["id"]))
+        new["_learned"] = True
+    else:
+        new = meal_drafts.apply_option(previous, str(ask or ""), value) if isinstance(ask, str) else None
+        if new is None:
+            return err(400, "bad_request")
+    # Written only over the draft it was made from: a parallel answer or a
+    # fix in words in between, or a save, makes this a 409. The hand edits
+    # so far are recorded inside update, before a picked alternative.
+    if not meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, since=draft.get("updated_at")):
+        return err(409, "conflict")
+    if picked:
         try:
             personalization.record_correction(ctx.conn, ctx.user_id, source="pick_alt",
                                               original=previous, corrected=new)
         except Exception as exc:
             from lib.log import error
             error("record_correction_failed", exc=exc, user_id=ctx.user_id)
-    else:
-        new = meal_drafts.apply_option(previous, str(ask or ""), value) if isinstance(ask, str) else None
-        if new is None:
-            return err(400, "bad_request")
-    meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new)
     return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
 
 
@@ -1091,8 +1094,9 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
                                               before_record=lambda: meal_drafts.flush_edits(ctx.conn, ctx.user_id, did))
         if key:
             return _failed(ctx, key)
-        new["asks"], new["asks_done"] = [], []
-        meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, raw)
+        new["asks"], new["asks_done"], new["_learned"] = [], [], True
+        if not meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, raw, since=draft.get("updated_at")):
+            return err(409, "conflict")
         return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
     meal, refused = _own_meal(ctx, body)
     if refused:
@@ -1139,6 +1143,10 @@ def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict 
         ing["estimated_calories"] = round(nc)
     if len(ratios) != 1 or None in ratios:
         out.pop("dish100", None)
+    # A picked alternative would undo hand edits; the portion line follows.
+    out.pop("top_guesses", None)
+    from lib.meal_drafts import _sync
+    _sync(out, composition_changed=False)
     nut = out.setdefault("nutrition", {})
     src = nut
     if old_kcal > 0:
@@ -1259,8 +1267,8 @@ def act_meal_answer(ctx: Ctx, body: dict) -> Result:
         recalc_daily_log(ctx.conn, ctx.user_id, meal["date"])
     elif ask == "hc":
         if value in diary.HIDDEN_ADDONS:
-            new = diary.apply_addon(diary.analysis_of_meal(meal), value, ctx.lang)
-            diary.update_meal_analysis(ctx.conn, mid, ctx.user_id, new)
+            if diary.add_addon_once(ctx.conn, mid, ctx.user_id, value, ctx.lang) is None:
+                return err(400, "bad_request")
             recalc_daily_log(ctx.conn, ctx.user_id, meal["date"])
         elif value == "off":
             diary.set_prefs(ctx.conn, ctx.user_id, hidden_cal_off=True)

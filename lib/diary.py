@@ -314,13 +314,39 @@ def apply_addon(analysis: dict, kind: str, locale: str = "uk") -> dict:
         "name": t(_ADDON_LABEL[kind], locale=locale),
         "estimated_grams": add["grams"],
         "estimated_calories": add["calories"],
+        # What it put on top: a picked alternative keeps it (openai_vision).
+        "added": {k: float(add.get(k) or 0) for k in ("calories", "protein_g", "carbs_g", "fat_g", "sugar_g")},
     })
     out["ingredients"] = ings
     nut = dict(out.get("nutrition") or {})
     for key in ("calories", "protein_g", "carbs_g", "fat_g", "sugar_g"):
         nut[key] = round(float(nut.get(key) or 0) + add[key], 1)
     out["nutrition"] = nut
+    out["hc_done"] = True
     return out
+
+
+def _lock_meal(conn, meal_id: int, user_id: int) -> bool:
+    """Lock the meal row until the next commit; False when it is gone."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT id FROM meals WHERE id = %s AND user_id = %s FOR UPDATE", (meal_id, user_id))
+        return cur.fetchone() is not None
+
+
+def add_addon_once(conn, meal_id: int, user_id: int, kind: str, locale: str = "uk") -> dict | None:
+    """The hidden-calorie answer on a saved meal, applied at most once: the
+    meal row is locked while it is read and written, so a double tap or an
+    app retry adds nothing more. The new analysis, or None when the meal
+    already had one (or is gone)."""
+    meal = get_meal(conn, meal_id, user_id) if _lock_meal(conn, meal_id, user_id) else None  # still locked
+    analysis = analysis_of_meal(meal) if meal else {}
+    if not meal or analysis.get("hc_done"):
+        if conn is not None:
+            conn.rollback()
+        return None
+    new = apply_addon(analysis, kind, locale)
+    update_meal_analysis(conn, meal_id, user_id, new)  # commits, releasing the lock
+    return new
 
 
 # ---------- "one thing worth adding" (N23) ----------

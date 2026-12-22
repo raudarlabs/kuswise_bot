@@ -95,25 +95,44 @@ def candidate_to_analysis(candidate: dict, base: dict | None = None) -> dict:
     when the picked candidate is the same as the original top guess.
     """
     base = base or {}
-    return {
+    # What answers and add-ons put on top ("added" rows) stays on top of the
+    # picked dish, and a portion answer scales it too; the dish's own rows
+    # are rescaled so they add up to its new calories.
+    scale = float(base.get("asks_scale") or 1)
+    rows = [g for g in base.get("ingredients") or [] if isinstance(g, dict)]
+    added = [g for g in rows if isinstance(g.get("added"), dict)]
+    own = [g for g in rows if not isinstance(g.get("added"), dict)]
+    on_top = {k: sum(float(g["added"].get(k) or 0) for g in added)
+              for k in ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g")}
+    base_nut = base.get("nutrition", {}) or {}
+    nutrition = {k: round(float(candidate.get(k) or 0) * scale + on_top[k], 1)
+                 for k in ("calories", "protein_g", "carbs_g", "fat_g")}
+    for k in ("fiber_g", "sugar_g"):
+        nutrition[k] = round(max(0.0, float(base_nut.get(k) or 0) - on_top[k]) + on_top[k], 1)
+    own_kcal = sum(float(g.get("estimated_calories") or 0) for g in own)
+    ratio = float(candidate.get("calories") or 0) * scale / own_kcal if own_kcal > 0 else 1.0
+    ingredients = [{**g, "estimated_grams": round(float(g.get("estimated_grams") or 0) * ratio),
+                    "estimated_calories": round(float(g.get("estimated_calories") or 0) * ratio)} for g in own]
+    out = {
         "dish_name":         candidate.get("name") or base.get("dish_name") or "",
         "description":       candidate.get("name") or base.get("description") or "",
         "estimated_portion": base.get("estimated_portion", ""),
         "portion_reasoning": base.get("portion_reasoning", ""),
-        "ingredients":       base.get("ingredients", []),
+        "ingredients":       ingredients + added,
         "allergen_flags":    base.get("allergen_flags", []),
         "crohn_flags":       base.get("crohn_flags", []),
-        "nutrition": {
-            "calories":  float(candidate.get("calories")  or 0),
-            "protein_g": float(candidate.get("protein_g") or 0),
-            "carbs_g":   float(candidate.get("carbs_g")   or 0),
-            "fat_g":     float(candidate.get("fat_g")     or 0),
-            "fiber_g":   float(base.get("nutrition", {}).get("fiber_g") or 0),
-            "sugar_g":   float(base.get("nutrition", {}).get("sugar_g") or 0),
-        },
+        "nutrition":         nutrition,
         "glycemic_index":     base.get("glycemic_index", {}),
         "overall_assessment": base.get("overall_assessment", ""),
     }
+    for key in ("asks", "asks_done", "asks_answers", "asks_scale", "hc_done"):
+        if key in base:
+            out[key] = base[key]
+    grams = sum(float(g.get("estimated_grams") or 0) for g in out["ingredients"])
+    if grams > 0 and abs(ratio - 1) > 0.01:
+        from lib.meal_drafts import _portion_text
+        out["estimated_portion"] = _portion_text(out["estimated_portion"], grams)
+    return out
 
 
 # Hard cap on user-supplied description length sent to the model. Anything longer

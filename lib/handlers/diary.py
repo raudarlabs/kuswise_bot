@@ -906,6 +906,10 @@ def refix_meal(conn, user_id: int, profile: dict, meal: dict,
     return diary.get_meal(conn, meal_id, user_id) or meal, None
 
 
+_NOT_FOR_MODEL = ("asks", "asks_done", "asks_answers", "asks_scale", "top_guesses", "dish100", "_dish",
+                  "_learned", "hc_done")
+
+
 def corrected_analysis(conn, user_id: int, profile: dict, previous: dict,
                        correction: str, before_record=None) -> tuple[dict | None, str, str | None]:
     """``previous`` patched by a free-text correction (quota already spent):
@@ -915,9 +919,14 @@ def corrected_analysis(conn, user_id: int, profile: dict, previous: dict,
     edits are recorded before the fix, so the fix is learned last)."""
     locale = i18n_mod.locale_of(profile)
     health, personal = _addenda(conn, user_id)
+    # Our own bookkeeping is not food: the model would copy it back, and an
+    # old alternative or dish size would later undo the fix.
+    shown = {k: v for k, v in (previous or {}).items() if k not in _NOT_FOR_MODEL}
+    shown["ingredients"] = [{k: v for k, v in g.items() if k != "added"} if isinstance(g, dict) else g
+                            for g in (previous or {}).get("ingredients") or []]
     try:
         analysis, raw = analyze_text(
-            correction, previous_analysis=previous, health_addendum=health,
+            correction, previous_analysis=shown, health_addendum=health,
             personalization_addendum=personal,
             language=config_mod.language_for_locale(locale),
         )
@@ -930,6 +939,10 @@ def corrected_analysis(conn, user_id: int, profile: dict, previous: dict,
         return None, "", "security_c.analysis_invalid"
     analysis = checked
     analysis.pop("asks", None)
+    for key in _NOT_FOR_MODEL:
+        analysis.pop(key, None)
+    if (previous or {}).get("hc_done"):
+        analysis["hc_done"] = True
     if not diary.is_food(analysis):
         return None, "", "diary_e.fix_not_understood"
     if before_record is not None:
@@ -1128,8 +1141,9 @@ def handle_meal_callback(conn, cb: dict, profile: dict) -> None:
     if action == "hc":
         asks.discard("hc")
         if arg in diary.HIDDEN_ADDONS:
-            new = diary.apply_addon(diary.analysis_of_meal(meal), arg, locale)
-            diary.update_meal_analysis(conn, meal_id, user_id, new)
+            if diary.add_addon_once(conn, meal_id, user_id, arg, locale) is None:
+                answer_callback_query(cb_id, _t("toast.option_unavailable", locale))
+                return
             recalc_daily_log(conn, user_id, meal["date"])
             answer_callback_query(cb_id, _t("diary_e.toast_added", locale,
                                             kcal=round(diary.HIDDEN_ADDONS[arg]["calories"])))
@@ -1358,9 +1372,12 @@ def fix_draft(conn, chat_id: int, user_id: int, draft_id: int, correction: str, 
     if err_key:
         stream.finish(_t(err_key, locale))
         return True
-    new["asks"], new["asks_done"] = [], []
-    meal_drafts.update(conn, user_id, draft_id, new, raw)
+    new["asks"], new["asks_done"], new["_learned"] = [], [], True
     quota_ledger.settle(conn, "success")
+    if not meal_drafts.update(conn, user_id, draft_id, new, raw, since=draft.get("updated_at")):
+        # Answered, edited or saved while the model was busy: keep that.
+        stream.finish(_t("drafts.changed", locale))
+        return True
     if draft.get("card_message_id"):
         edit_message_reply_markup(chat_id, draft["card_message_id"], {"inline_keyboard": []})
     draft = meal_drafts.get(conn, user_id, draft_id) or draft
@@ -1460,7 +1477,10 @@ def handle_draft_callback(conn, cb: dict, profile: dict) -> None:
         return
 
     if action == "del":
-        meal_drafts.discard(conn, user_id, int(draft_id))
+        if not meal_drafts.discard(conn, user_id, int(draft_id)):
+            # Saved a moment ago (auto-save): it is in the diary, not gone.
+            answer_callback_query(cb_id, _t("drafts.toast_saved", locale))
+            return
         answer_callback_query(cb_id, _t("drafts.toast_discarded", locale))
         if message_id:
             edit_message_text(chat_id, message_id, _t("drafts.discarded", locale, dish=dish))
@@ -1484,7 +1504,9 @@ def handle_draft_callback(conn, cb: dict, profile: dict) -> None:
         if new is None:
             answer_callback_query(cb_id, _t("toast.option_unavailable", locale))
             return
-        meal_drafts.update(conn, user_id, int(draft_id), new)
+        if not meal_drafts.update(conn, user_id, int(draft_id), new, since=draft.get("updated_at")):
+            answer_callback_query(cb_id, _t("drafts.changed", locale))
+            return
         delta = round(float((new.get("nutrition") or {}).get("calories") or 0) - before)
         answer_callback_query(cb_id, _t("drafts.toast_answer", locale, kcal=f"{delta:+d}") if delta
                               else _t("toast.saved_check", locale))
@@ -1500,16 +1522,16 @@ def handle_draft_callback(conn, cb: dict, profile: dict) -> None:
         chosen = alts[idx - 1]
         previous = draft["analysis"]
         new = candidate_to_analysis(chosen, base=previous)
-        for key in ("asks", "asks_done", "asks_answers"):
-            if key in previous:
-                new[key] = previous[key]
-        meal_drafts.flush_edits(conn, user_id, int(draft_id))
+        new["_learned"] = True
+        # The hand edits so far are recorded first (inside update), then the pick.
+        if not meal_drafts.update(conn, user_id, int(draft_id), new, since=draft.get("updated_at")):
+            answer_callback_query(cb_id, _t("drafts.changed", locale))
+            return
         try:
             personalization_mod.record_correction(conn, user_id, source="pick_alt",
                                                   original=previous, corrected=new)
         except Exception as exc:
             error("record_correction_failed", exc=exc, user_id=user_id)
-        meal_drafts.update(conn, user_id, int(draft_id), new)
         answer_callback_query(cb_id, "✓ " + chosen["name"][:40])
         _redraw_draft(conn, meal_drafts.get(conn, user_id, int(draft_id)) or draft, profile, locale)
         return

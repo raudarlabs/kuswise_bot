@@ -15,5 +15,6 @@
   "drafts.quick_on_btn": "⚡ Quick logging: on",
   "drafts.quick_on_toast": "Quick logging: meals are saved at once, no draft",
   "drafts.quick_off_toast": "A draft first — saved after «✅ Save»",
-  "drafts.purpose_question": "One question so my hints fit you:\n\n<b>What do you want KusWise for?</b>"
+  "drafts.purpose_question": "One question so my hints fit you:\n\n<b>What do you want KusWise for?</b>",
+  "drafts.changed": "The draft has changed meanwhile. Take another look."
 }

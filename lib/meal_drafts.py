@@ -36,6 +36,8 @@ LABEL_MAX = 24
 ID_MAX = 24
 ADD_KCAL_MAX = 800
 ADD_GRAMS_MAX = 400
+SWAP_KCAL_MAX = 2500
+SWAP_GRAMS_MAX = 1500
 SCALE_MIN, SCALE_MAX = 0.5, 2.0
 _NUTRIENTS = ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g")
 _ID_RE = re.compile(r"[^a-z0-9_]+")
@@ -123,13 +125,16 @@ def clean_option(raw: Any, idx: int) -> dict | None:
     if scale is not None and abs(scale - 1.0) >= 0.05:
         opt["scale"] = round(scale, 2)
         return opt
-    kcal = _num(raw.get("calories"), 0, ADD_KCAL_MAX)
-    if kcal:
-        grams = _num(raw.get("grams"), 0, ADD_GRAMS_MAX) or 0
-        add = {"calories": round(kcal), "grams": round(grams)}
+    replaces = _text(raw.get("replaces"), 60)
+    kcal = _num(raw.get("calories"), 0, SWAP_KCAL_MAX if replaces else ADD_KCAL_MAX)
+    if kcal or (replaces and kcal is not None):
+        grams = _num(raw.get("grams"), 0, SWAP_GRAMS_MAX if replaces else ADD_GRAMS_MAX) or 0
+        amount = {"calories": round(kcal), "grams": round(grams)}
         for k in ("protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g"):
-            add[k] = round(_num(raw.get(k), 0, 200) or 0, 1)
-        opt["add"] = add
+            amount[k] = round(_num(raw.get(k), 0, 500 if replaces else 200) or 0, 1)
+        opt["swap" if replaces else "add"] = amount
+        if replaces:
+            opt["replaces"] = replaces
         opt["ingredient"] = _text(raw.get("ingredient"), 60) or label
     return opt
 
@@ -165,34 +170,143 @@ def open_asks(analysis: dict) -> list[dict]:
     return [a for a in (analysis or {}).get("asks") or [] if a.get("id") not in done]
 
 
+_LINK_RE = re.compile(r"\s(з|зі|із|с|со|в|у|на|без|with|in|on|without|and|і|и|та)\s", re.IGNORECASE)  # noqa: i18n
+
+
+def _head(name: Any) -> list[str]:
+    """The words that say what a food is: "coffee with milk" is coffee, not
+    milk (the part before a linking word such as with / in)."""
+    s = " " + str(name or "").lower() + " "
+    s = _LINK_RE.split(s, maxsplit=1)[0]
+    return re.findall(r"[^\W\d_]{3,}", s)
+
+
+def _word_match(a: str, b: str) -> bool:
+    n = max(3, min(5, min(len(a), len(b)) - 1))
+    return a[:n] == b[:n]
+
+
+def _alike(name: Any, other: Any) -> bool:
+    return any(_word_match(a, b) for a in _head(name) for b in _head(other))
+
+
+def _target(ings: list, ask: dict, opt: dict) -> int | None:
+    """The listed ingredient an answer is about, or None.
+
+    A "replaces" answer names it. An "add" answer is taken as a kind answer
+    too (drafts made before "replaces" existed, or a model that still adds)
+    when its food is already listed and either its grams are about the same
+    or another answer of the question is about the same ingredient: "Which
+    cheese? Cottage cheese 100 g" for "cheese 100 g" must not count two."""
+    rows = [(i, g) for i, g in enumerate(ings) if isinstance(g, dict)]
+    if opt.get("swap"):
+        want = opt.get("replaces") or ""
+        exact = [i for i, g in rows if str(g.get("name") or "").strip().lower() == want.lower()]
+        if exact:
+            return exact[0]
+        near = [i for i, g in rows if _alike(g.get("name"), want) or _alike(g.get("name"), opt.get("ingredient"))]
+        if near:
+            return near[0]
+        return rows[0][0] if len(rows) == 1 else None
+    add = opt.get("add")
+    if not add:
+        return None
+    for i, g in rows:
+        if not _alike(g.get("name"), opt.get("ingredient") or opt.get("label")):
+            continue
+        og, ng = float(g.get("estimated_grams") or 0), float(add.get("grams") or 0)
+        if og > 0 and ng > 0 and 0.6 <= ng / og <= 1.6:
+            return i
+        others = [o for o in ask.get("options") or [] if o is not opt and o.get("add")
+                  and _alike(g.get("name"), o.get("ingredient") or o.get("label"))]
+        if others:
+            return i
+    return None
+
+
+def _portion_text(old: Any, grams: float) -> str:
+    """"~350 g" for the new total, in the unit the old text used."""
+    m = re.search(r"\b(г|гр|g|ml|мл)\b", str(old or ""), re.IGNORECASE)  # noqa: i18n
+    unit = m.group(1) if m else "g"
+    return f"~{round(grams)} {unit}"
+
+
+def _sync(out: dict, composition_changed: bool) -> None:
+    """Fields that follow the ingredients: the portion line, and the
+    per-100 g figures of the dish once its make-up changed."""
+    grams = sum(float(g.get("estimated_grams") or 0) for g in out.get("ingredients") or [] if isinstance(g, dict))
+    if grams > 0:
+        out["estimated_portion"] = _portion_text(out.get("estimated_portion"), grams)
+    if composition_changed:
+        out.pop("dish100", None)
+    dish = out.get("_dish")
+    if isinstance(dish, dict) and grams > 0:
+        if composition_changed:
+            out.pop("_dish", None)
+        else:
+            dish["grams"] = round(grams)
+
+
 def apply_option(analysis: dict, ask_id: str, option_id: str) -> dict | None:
     """A copy of ``analysis`` with one answer applied (an added ingredient,
-    or the whole portion scaled), the question marked done. None when the
-    question or answer is unknown or already answered."""
+    another kind of a listed ingredient, or the whole portion scaled), the
+    question marked done. None when the question or answer is unknown or
+    already answered."""
     ask = next((a for a in open_asks(analysis) if a.get("id") == ask_id), None)
     opt = next((o for o in (ask or {}).get("options") or [] if o.get("id") == option_id), None)
     if opt is None:
         return None
     out = json.loads(json.dumps(analysis))
     nut = dict(out.get("nutrition") or {})
+    ings = [g for g in out.get("ingredients") or []]
+    target = _target(ings, ask, opt)
+    changed = None
+    # Answers do not depend on their order: an amount answered after a
+    # portion scale is scaled too, the same as one answered before it.
+    asks_scale = float(out.get("asks_scale") or 1)
     if opt.get("scale"):
         f = float(opt["scale"])
-        for ing in out.get("ingredients") or []:
+        for ing in ings:
             if isinstance(ing, dict):
                 for k in ("estimated_grams", "estimated_calories"):
                     if isinstance(ing.get(k), (int, float)):
                         ing[k] = round(ing[k] * f)
+                if isinstance(ing.get("added"), dict):
+                    ing["added"] = {k: round(float(v or 0) * f, 1) for k, v in ing["added"].items()}
         for k in _NUTRIENTS:
             nut[k] = round(float(nut.get(k) or 0) * f, 1)
+        out["asks_scale"] = round(asks_scale * f, 4)
+        changed = False
+    elif target is not None:
+        new = {k: (v * asks_scale if isinstance(v, (int, float)) else v)
+               for k, v in (opt.get("swap") or opt["add"]).items()}
+        old = ings[target]
+        listed = sum(float(g.get("estimated_calories") or 0) for g in ings if isinstance(g, dict))
+        share = float(old.get("estimated_calories") or 0) / listed if listed > 0 else (1.0 if len(ings) == 1 else 0.0)
+        share = min(max(share, 0.0), 1.0)
+        for k in _NUTRIENTS:
+            nut[k] = round(max(0.0, float(nut.get(k) or 0) * (1 - share)) + float(new.get(k) or 0), 1)
+        name = opt.get("ingredient") or opt["label"]
+        ings[target] = {"name": name, "estimated_grams": round(new.get("grams") or old.get("estimated_grams") or 0),
+                        "estimated_calories": round(new["calories"])}
+        if len(ings) == 1:
+            title = name[:1].upper() + name[1:]
+            out["dish_name"] = title
+            out["description"] = title
+        changed = True
     elif opt.get("add"):
-        add = opt["add"]
-        ings = list(out.get("ingredients") or [])
-        ings.append({"name": opt.get("ingredient") or opt["label"], "estimated_grams": add.get("grams") or 0,
-                     "estimated_calories": add["calories"]})
-        out["ingredients"] = ings
+        add = {k: float(v or 0) * asks_scale for k, v in opt["add"].items()}
+        # "added": what this row put on top, so a picked alternative keeps it.
+        ings.append({"name": opt.get("ingredient") or opt["label"], "estimated_grams": round(add.get("grams") or 0),
+                     "estimated_calories": round(add["calories"]),
+                     "added": {k: round(add.get(k) or 0, 1) for k in _NUTRIENTS}})
         for k in _NUTRIENTS:
             nut[k] = round(float(nut.get(k) or 0) + float(add.get(k) or 0), 1)
+        changed = True
+    out["ingredients"] = ings
     out["nutrition"] = nut
+    if changed is not None:
+        _sync(out, composition_changed=changed)
     out["asks_done"] = list(out.get("asks_done") or []) + [ask_id]
     out.setdefault("asks_answers", {})[ask_id] = option_id
     return out
@@ -346,14 +460,26 @@ def flush_edits(conn, user_id: int, draft_id: int) -> bool:
 
 
 def update(conn, user_id: int, draft_id: int, analysis: dict, raw: str | None = None,
-           meal_type: str | None = None, edits: str = "flush") -> None:
+           meal_type: str | None = None, edits: str = "flush", since: Any = None) -> bool:
     """A changed draft; its 10 minutes start again. ``edits``:
     "manual" — the user changed grams or nutrition by hand; the draft
     before the first such change is kept and becomes one correction on
     save. "keep" — the food did not change (only the meal type). "flush"
-    — any other change: the hand edits so far are recorded first."""
-    if edits == "flush":
-        flush_edits(conn, user_id, draft_id)
+    — any other change: the hand edits so far are recorded first.
+
+    ``since``: the ``updated_at`` the change was made from; when the draft
+    changed after it (another answer, a fix in words) nothing is written.
+    False when nothing was written: changed meanwhile, saved or gone."""
+    if since is not None:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM meal_drafts WHERE id = %s AND user_id = %s AND status = 'open' "
+                        "AND updated_at = %s", (draft_id, user_id, since))
+            fresh = cur.fetchone() is not None
+        conn.commit()
+        if not fresh:
+            return False
+    if edits == "flush" and flush_edits(conn, user_id, draft_id):
+        analysis = {**analysis, "_learned": True}
     sets = ["analysis = %s", "updated_at = now()"]
     if edits == "manual":
         sets.append("edit_base = COALESCE(edit_base, analysis)")
@@ -364,11 +490,15 @@ def update(conn, user_id: int, draft_id: int, analysis: dict, raw: str | None = 
     if meal_type is not None:
         sets.append("meal_type = %s")
         vals.append(meal_type)
+    where = " AND updated_at = %s" if since is not None else ""
     with conn.cursor() as cur:
         cur.execute(f"UPDATE meal_drafts SET {', '.join(sets)} WHERE id = %s AND user_id = %s "
-                    "AND status = 'open'", [*vals, draft_id, user_id])
+                    f"AND status = 'open'{where}", [*vals, draft_id, user_id] + ([since] if since is not None else []))
+        written = (cur.rowcount or 0) > 0
     conn.commit()
-    schedule_autosave(conn, user_id, draft_id)
+    if written:
+        schedule_autosave(conn, user_id, draft_id)
+    return written
 
 
 def discard(conn, user_id: int, draft_id: int) -> bool:
@@ -473,9 +603,11 @@ def confirm(conn, user_id: int, draft_id: int, profile: dict | None = None) -> d
     # Hand edits of grams or nutrition: one correction, model's figures to
     # the saved ones. It already teaches the usual portion (strongly), so
     # the ordinary "eaten as is" learning is skipped for this meal.
+    # A fix in words, a picked alternative or flushed hand edits were
+    # learned when they happened ("_learned"): not a second time here.
     corrected = _record_edits(conn, user_id, edit_base, analysis)
     dh._after_save(conn, user_id, profile, analysis, day=diary.local_dt(profile, created).date().isoformat(),
-                   learn=not corrected)
+                   learn=not (corrected or (analysis or {}).get("_learned")))
     try:
         scheduler.cancel(conn, AUTOSAVE_KIND, user_id, dedupe_key=_job_key(draft_id))
     except Exception:

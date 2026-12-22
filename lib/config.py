@@ -284,11 +284,17 @@ and never ask about something already listed in ingredients or in the user's not
 Each question has 2-4 answers. Every answer is ONE of:
 - an amount added to THIS dish: "grams" plus its "calories", "protein_g",
   "carbs_g", "fat_g", "fiber_g", "sugar_g" and an "ingredient" name;
+- which kind an ingredient already listed is (cottage cheese or hard cheese,
+  which milk, which bread): "replaces" with that ingredient's exact name from
+  "ingredients", plus "ingredient", "grams" and the nutrients for the WHOLE
+  amount of the new kind (they take the place of the old ingredient);
 - a portion scale for the whole meal: "scale" between 0.5 and 2;
 - nothing: "calories": 0 (e.g. "No oil", "Nothing").
-The main nutrition and ingredients above must NOT include what a question asks
-about (they are the "nothing added" case); for a portion question the main
-numbers are the size you see ("scale": 1).
+For an added amount the main nutrition and ingredients above must NOT include
+what the question asks about (they are the "nothing added" case); for a kind
+question they include your best guess of that ingredient; for a portion
+question the main numbers are the size you see ("scale": 1). Never answer a
+kind question with an added amount: that counts the food twice.
 Questions and labels in {language}, gender-neutral (no "you ate" with a gender
 ending), question up to 60 characters, label up to 20 characters. ids: short
 lowercase latin words.
@@ -298,6 +304,10 @@ lowercase latin words.
     {{"id": "oil", "label": "Oil", "ingredient": "sunflower oil", "grams": 10, "calories": 90, "protein_g": 0, "carbs_g": 0, "fat_g": 10, "fiber_g": 0, "sugar_g": 0}},
     {{"id": "butter", "label": "Butter", "ingredient": "butter", "grams": 10, "calories": 72, "protein_g": 0, "carbs_g": 0, "fat_g": 8, "fiber_g": 0, "sugar_g": 0}},
     {{"id": "none", "label": "No oil", "calories": 0}}
+  ]}},
+  {{"id": "kind", "question": "Which cheese?", "options": [
+    {{"id": "cottage", "label": "Cottage cheese", "replaces": "cheese", "ingredient": "cottage cheese 9%", "grams": 100, "calories": 159, "protein_g": 17, "carbs_g": 2, "fat_g": 9, "fiber_g": 0, "sugar_g": 2}},
+    {{"id": "hard", "label": "Hard cheese", "replaces": "cheese", "ingredient": "hard cheese", "grams": 100, "calories": 360, "protein_g": 25, "carbs_g": 0, "fat_g": 29, "fiber_g": 0, "sugar_g": 0}}
   ]}},
   {{"id": "portion", "question": "Portion size?", "options": [
     {{"id": "less", "label": "Smaller", "scale": 0.75}},

@@ -36,11 +36,34 @@ ASKS = [
         {"id": "more", "label": "Більша", "scale": 1.3}]},  # noqa: i18n
     {"id": "third", "question": "Too many", "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
 ]
+# The owner's bug (22.12): «сир», "which cheese?" answered with an added
+# amount the old way, and with "replaces" the new way.
+CHEESE = {"is_food": True, "dish_name": "Сир", "description": "Сир",  # noqa: i18n
+          "estimated_portion": "~100 г, умовно прийнята порція",  # noqa: i18n
+          "ingredients": [{"name": "Сир невизначеного виду", "estimated_grams": 100, "estimated_calories": 330}],  # noqa: i18n
+          "nutrition": {"calories": 330, "protein_g": 25, "carbs_g": 1, "fat_g": 25, "fiber_g": 0, "sugar_g": 1},
+          "glycemic_index": {"level": "low", "note": "-"}, "confidence": 0.6}
+
+
+def cheese_asks(new_form: bool) -> list:
+    rep = {"replaces": "Сир невизначеного виду"} if new_form else {}  # noqa: i18n
+    return [{"id": "kind", "question": "Який сир?", "options": [  # noqa: i18n
+        {"id": "cottage", "label": "Кисломолочний", **rep, "ingredient": "кисломолочний сир", "grams": 100,  # noqa: i18n
+         "calories": 120, "protein_g": 17, "carbs_g": 3, "fat_g": 5, "fiber_g": 0, "sugar_g": 3},
+        {"id": "hard", "label": "Твердий", **rep, "ingredient": "твердий сир", "grams": 100,  # noqa: i18n
+         "calories": 360, "protein_g": 25, "carbs_g": 0, "fat_g": 29, "fiber_g": 0, "sugar_g": 0}]}]
+
+
+CHEESE_FORM = {"new": False}
 _orig_create = e._Completions.create
 
 
 def _create(self, **kw):
     every = json.dumps(kw.get("messages"), ensure_ascii=False, default=str)
+    user = " ".join(str(x.get("content")) for x in kw.get("messages") or [] if x.get("role") == "user").lower()
+    if "QUESTIONS THAT CHANGE THE NUMBERS" in every and re.search(r"\bсир\b", user):  # noqa: i18n
+        e.OPENAI_CALLS.append("asks")
+        return e._Completion(json.dumps({**CHEESE, "asks": cheese_asks(CHEESE_FORM["new"])}, ensure_ascii=False))
     if "QUESTIONS THAT CHANGE THE NUMBERS" in every:
         e.OPENAI_CALLS.append("asks")
         return e._Completion(json.dumps({**e.ANALYSIS, "asks": ASKS}))
@@ -236,6 +259,45 @@ def main():
           pred=lambda b: b["meal"]["id"] == (conf.get("meal") or {}).get("id"))
     check("day counts it now", call(base, tma, {"action": "day"}),
           pred=lambda b: b["totals"]["kcal"] == day0["totals"]["kcal"] + 420 and not any(x["draft"] for x in b["meals"]))
+    for new_form in (False, True):
+        CHEESE_FORM["new"] = new_form
+        how = "replaces" if new_form else "old add form"
+        d = call(base, tma, {"action": "meal_add", "text": "сир", "draft": True})[1]  # noqa: i18n
+        cid = (d.get("meal") or {}).get("id", 0)
+        check(f"cheese draft asks which kind ({how})", (200, d),
+              pred=lambda b: [x["id"] for x in b.get("asks") or []] == ["kind"])
+        check(f"answering the kind replaces the cheese ({how})",
+              call(base, tma, {"action": "meal_answer", "id": cid, "ask": "kind", "value": "cottage"}),
+              pred=lambda b: b["meal"]["kcal"] == 120 and len(b["meal"]["items"]) == 1
+              and b["meal"]["portion"] == "~100 г")  # noqa: i18n
+        check(f"the same answer again changes nothing ({how})",
+              call(base, tma, {"action": "meal_answer", "id": cid, "ask": "kind", "value": "cottage"}), 400)
+        check(f"meal_get shows one cheese ({how})", call(base, tma, {"action": "meal_get", "id": cid}),
+              pred=lambda b: b["meal"]["kcal"] == 120 and len(b["meal"]["items"]) == 1)
+        call(base, tma, {"action": "meal_delete", "id": cid})
+    CHEESE_FORM["new"] = False
+
+    # A change made from an older state of the draft is not written over a newer one.
+    d = call(base, tma, {"action": "meal_add", "text": "борщ з хлібом", "draft": True})[1]  # noqa: i18n
+    sid = -int((d.get("meal") or {}).get("id", 0))
+    stale = meal_drafts.get(conn, uid, sid)
+    check("answer to the draft", call(base, tma, {"action": "meal_answer", "id": -sid, "ask": "fat", "value": "oil"}),
+          pred=lambda b: b["meal"]["kcal"] == 510)
+    late = meal_drafts.apply_option(stale["analysis"], "portion", "more")
+    ok("a change from the older state is refused",
+       meal_drafts.update(conn, uid, sid, late, since=stale["updated_at"]) is False
+       and round(meal_drafts.get(conn, uid, sid)["analysis"]["nutrition"]["calories"]) == 510)
+    check("order: oil then bigger", call(base, tma, {"action": "meal_answer", "id": -sid, "ask": "portion",
+                                                     "value": "more"}), pred=lambda b: b["meal"]["kcal"] == 663)
+    saved = call(base, tma, {"action": "meal_confirm", "id": -sid})[1]
+    smid = (saved.get("meal") or {}).get("id", 0)
+    ok("answer after the save is refused", meal_drafts.update(conn, uid, sid, late) is False)
+    kcal0 = (saved.get("meal") or {}).get("kcal", 0)
+    check("hidden oil on a saved meal", call(base, tma, {"action": "meal_answer", "id": smid, "ask": "hc", "value": "oil"}))
+    check("hidden oil again -> 400", call(base, tma, {"action": "meal_answer", "id": smid, "ask": "hc", "value": "oil"}), 400)
+    check("hidden oil counted once", call(base, tma, {"action": "meal_get", "id": smid}),
+          pred=lambda b: b["meal"]["kcal"] == kcal0 + 90)
+    call(base, tma, {"action": "meal_delete", "id": smid})
     add2 = call(base, tma, {"action": "meal_add", "text": "омлет", "draft": True})[1]  # noqa: i18n
     check("meal_delete a draft", call(base, tma, {"action": "meal_delete", "id": add2["meal"]["id"]}))
     check("…gone", call(base, tma, {"action": "meal_get", "id": add2["meal"]["id"]}), 404)
