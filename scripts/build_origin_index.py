@@ -132,7 +132,7 @@ def enrich(card, recipe, raw, references, macros):
     }
 
 
-def run(parts, partial=False):
+def run(parts, partial=False, review=False):
     def read(path):
         return json.loads((ROOT / path).read_text())
 
@@ -154,8 +154,10 @@ def run(parts, partial=False):
     }
     more = {k: usda_origin(c["name"]) for k, c in usda.items() if not refs[k].get("origin") and c["protein"] > 0}
     write("lib/usda_origins.json", {k: v for k, v in more.items() if v})
-    seen = set()
-    evidence = {}
+    # A review only changes the nutrient table, so the committed ingredient
+    # evidence is enough to refresh the estimates.
+    seen = set(off) if review else set()
+    evidence = read("public/data/off-ingredients.json") if review else {}
     for row in records(parts):
         k = row["code"]
         if k not in off:
@@ -166,7 +168,8 @@ def run(parts, partial=False):
             evidence[k] = recipe
     if not partial and set(off) != seen:
         raise RuntimeError(f"Missing {len(set(off) - seen)} OFF rows")
-    write("public/data/off-ingredients.json", evidence)
+    if not review:
+        write("public/data/off-ingredients.json", evidence)
     extra = {k: enrich(c, evidence.get(k, {}), raw.get(k, {}), refs, macros) for k, c in off.items() if k in seen}
     write("public/data/off-estimates.json", {k: v for k, v in extra.items() if v})
     print(
@@ -186,7 +189,10 @@ def run(parts, partial=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("parts", type=Path, nargs="+")
+    parser.add_argument("parts", type=Path, nargs="*")
     parser.add_argument("--partial", action="store_true")
+    parser.add_argument("--review", action="store_true", help="refresh the estimates without the snapshots")
     args = parser.parse_args()
-    run(args.parts, args.partial)
+    if bool(args.parts) == args.review:
+        parser.error("pass the snapshot parts or --review")
+    run(args.parts, args.partial, args.review)

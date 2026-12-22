@@ -1,4 +1,13 @@
-"""Build separate per-100 reference tables from the same snapshots as build_open_food."""
+"""Build separate per-100 reference tables from the same snapshots as build_open_food.
+
+Open Food Facts is typed in by volunteers, so `reviewed` removes values that cannot
+be true: mechanical rules plus the hand-checked list in off_rejected.json
+({code: {field: [value, reason]}}). Removed means "no data", never zero. A value that
+was corrected at the source since the review is kept.
+
+`python -m scripts.build_nutrient_details --review` applies this to the committed
+table without the snapshots; run `python -m scripts.build_origin_index --review` next.
+"""
 from __future__ import annotations
 
 import csv
@@ -25,6 +34,55 @@ OFF.pop("vitamin-b9")
 # The OFF taxonomy uses vitamin-pp for niacin. Do not substitute folic acid
 # for total folates or phylloquinone for total vitamin K.
 OFF["vitamin-pp"] = "B3_mg"
+
+
+REJECTED = ROOT / "scripts/off_rejected.json"
+
+
+NO_SUGAR = re.compile(r"без(?: додавання| доданого)? цукру|без(?: добавления)? сахара|sugar[- ]free|no (?:added )?sugar"  # noqa: i18n
+                      r"|(?:кукурудза|кукуруза) (?:цукров|сахарн)\w*|sugar (?:snap|beet)", re.I)  # noqa: i18n
+SUGAR = re.compile(r"\bцук[оі]?р(?!озам)|\bсахар(?!озам|ин)|\bsugar|\bzucker|\bsucre\b|\bcukier|\bcukr\b|сироп|syrup|sirup"  # noqa: i18n
+                   r"|\bглюкоз|\bglucose|\bдекстроз|\bdextrose|\bфруктоз|\bfructose|\bмед\b|\bhoney", re.I)  # noqa: i18n
+
+
+def impossible_sodium(card, row):
+    """Salt typed in grams into a milligram field, or more salt than fits in 100 g."""
+    sodium = row.get("sodium_mg")
+    if sodium is None:
+        return False
+    if 0 < sodium < 2:
+        return True
+    return card["unit"] == "g" and card["protein"] + card["fat"] + card["carbs"] + sodium * 2.5 / 1000 > 104
+
+
+def false_zeros(row, ingredients=""):
+    """A form saved with every vitamin and mineral at 0, and "no added sugar"
+    on a product that lists sugar or syrup among its ingredients."""
+    micros = [k for k in row if k.endswith(("_mg", "_ug")) and k != "sodium_mg"]
+    bad = set(micros) if len(micros) >= 8 and not any(row[k] for k in micros) else set()
+    if row.get("added") == 0 and row.get("sugar", 0) > 1 and SUGAR.search(NO_SUGAR.sub(" ", ingredients)):
+        bad.add("added")
+    return bad
+
+
+def reviewed(details, cards, evidence):
+    rejected = json.loads(REJECTED.read_text(encoding="utf-8"))
+    result = {}
+    for code, row in details.items():
+        bad = {k for k, (value, _) in rejected.get(code, {}).items()
+               if k in row and math.isclose(row[k], value, rel_tol=.001, abs_tol=.0001)}
+        bad |= false_zeros(row, evidence.get(code, {}).get("text", ""))
+        if impossible_sodium(cards[code], row):
+            bad.add("sodium_mg")
+        row = {k: v for k, v in row.items() if k not in bad}
+        if row:
+            result[code] = row
+    return result
+
+
+def ingredient_evidence():
+    # From the previous build_origin_index run; new products are covered on the next --review.
+    return json.loads((ROOT / "public/data/off-ingredients.json").read_text())
 
 
 def finish(data):
@@ -93,11 +151,19 @@ def build_off(parts):
             profile.pop("added")
         if profile:
             result[code] = profile
-    return result
+    return reviewed(result, search, ingredient_evidence())
+
+
+def rebuilt(args):
+    if args == ["--review"]:
+        path = "public/data/off-details.json"
+        cards = json.loads((ROOT / "public/data/off-ua.json").read_text())
+        return [(path, reviewed(json.loads((ROOT / path).read_text()), cards, ingredient_evidence()))]
+    return [("lib/usda_details.json", build_usda(args[0])),
+            ("public/data/off-details.json", build_off(map(Path, args[1:])))]
 
 
 if __name__ == "__main__":
-    for file, data in (("lib/usda_details.json", build_usda(sys.argv[1])),
-                       ("public/data/off-details.json", build_off(map(Path, sys.argv[2:])))):
+    for file, data in rebuilt(sys.argv[1:]):
         (ROOT / file).write_text(json.dumps(data, sort_keys=True, separators=(",",":"),allow_nan=False)+"\n")
         print(file, len(data), {k:sum(k in d for d in data.values()) for k in ("sat","sugar","fiber","unsat","calcium_mg")})
