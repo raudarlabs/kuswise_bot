@@ -117,3 +117,17 @@ def test_help_answers_only_where_the_feature_is_on(monkeypatch, question, lang):
     monkeypatch.setenv("FEATURES", "apple_health=on")
     assert product_help.answer(None, profile, question, "chat", lang) == t("product_help.apple_health", locale=lang)
     assert product_help.answer(None, {**profile, "age": 15}, question, "chat", lang) == t("product_help.unknown", locale=lang)
+
+
+@pytest.mark.parametrize("lang", ["uk", "en"])
+def test_privacy_command_tells_about_it_only_where_it_works(monkeypatch, lang):
+    from lib import i18n
+    from lib.handlers import privacy as handler
+    sent = []
+    monkeypatch.setattr(handler, "send_message", lambda chat, text, **kw: sent.append(text))
+    monkeypatch.setattr(handler.privacy, "consent_status", lambda *a, **kw: None)
+    for age, there in ((30, True), (15, False)):
+        monkeypatch.setenv("FEATURES", "privacy_cmds=on,apple_health=on")
+        handler.handle_privacy_command(None, 1, 1, "/privacy", {"lang": lang, "age": age})
+        assert (i18n.t("privacy.apple_health", locale=lang) in sent[-1]) is there
+        assert len(sent[-1]) < 4096
