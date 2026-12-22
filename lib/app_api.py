@@ -264,6 +264,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         "mcp_available": eligible(ctx.profile),
         "teen_mode": bool(ctx.profile.get("_protected") and not age_required),
         "estimated_energy": ctx.profile.get("daily_calorie_target") if ctx.profile.get("_protected") else None,
+        "custom_targets": bool(ctx.profile.get("manual_macros")) and not ctx.profile.get("_protected", False),
         "recover_operations": flags.is_enabled("quota_ledger", ctx.user_id),
         "photo_grace_left": (quota_ledger.grace_left(ctx.conn, ctx.user_id)
                              if flags.is_enabled("quota_ledger", ctx.user_id) else None),
@@ -1109,8 +1110,9 @@ def act_meal_edit(ctx: Ctx, body: dict) -> Result:
     """Meal type and / or grams per ingredient (no model call)."""
     from lib import diary
     from lib.database import recalc_daily_log
+    nutrition = body.get("nutrition")
     mtype, grams = body.get("type"), body.get("grams")
-    if mtype is None and grams is None:
+    if mtype is None and grams is None and nutrition is None:
         return err(400, "bad_request")
     if mtype is not None and mtype not in MEAL_TYPES:
         return err(400, "bad_request")
@@ -1134,15 +1136,23 @@ def act_meal_edit(ctx: Ctx, body: dict) -> Result:
             new = validate_analysis(new) if new is not None else None
             if new is None:
                 return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
+        if nutrition is not None:
+            from lib.manual_nutrition import apply as manual_apply
+            new = manual_apply(new, nutrition)
+            if new is None:
+                return err(400, "bad_request")
         meal_drafts.update(ctx.conn, ctx.user_id, int(draft["id"]), new, meal_type=mtype)
         return _draft_result(ctx, meal_drafts.get(ctx.conn, ctx.user_id, int(draft["id"])) or draft)
     meal, refused = _own_meal(ctx, body)
     if refused:
         return refused
     mid = int(meal["id"])
-    if grams is not None:
+    if grams is not None or nutrition is not None:
         previous = diary.analysis_of_meal(meal)
-        new = _scaled(previous, grams)
+        new = _scaled(previous, grams) if grams is not None else previous
+        if new is not None and nutrition is not None:
+            from lib.manual_nutrition import apply as manual_apply
+            new = manual_apply(new, nutrition)
         if new is None:
             return err(400, "bad_request")
         # Same bounds as a model answer (5000 kcal, 500 g of a macro per meal).
@@ -1764,6 +1774,7 @@ def _body_json(ctx: Ctx) -> dict:
         except (TypeError, ValueError):
             return None
     return {
+        "manual_macros": p.get("manual_macros") if not p.get("_protected") else None,
         "timezone": p.get("tz") or "Europe/Kyiv",
         "sex": sex,
         "age": int(p["age"]) if p.get("age") else None,
@@ -2145,10 +2156,12 @@ from lib import app_api_more as _more  # noqa: E402
 
 ACTIONS.update(_more.ACTIONS)
 
-from lib import product_labels, open_food  # noqa: E402
+from lib import manual_nutrition, product_labels, open_food  # noqa: E402
 from lib import food_library as _food  # noqa: E402
 
 ACTIONS.update({"food_library": _food.library, "food_save": _food.save, "food_hide": _food.hide, "food_unfavourite": _food.unfavourite})
 
 ACTIONS.update({"label_read": product_labels.read, "label_save": product_labels.save,
                 "food_search": open_food.matching})
+
+ACTIONS["nutrition_targets_set"] = manual_nutrition.set_targets

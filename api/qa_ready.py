@@ -106,6 +106,10 @@ def check():
                 result["labels_ready"] = c.execute(
                     "SELECT to_regclass('product_labels') IS NOT NULL AND to_regclass('agreed_products') IS NOT NULL"
                 ).fetchone()[0]
+                result["manual_macros_ready"] = c.execute(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
+                    "AND table_name='user_profiles' AND column_name='manual_macros')"
+                ).fetchone()[0]
                 result["food_catalog_size"] = len(food_library.catalog())
                 result["food_preferences"] = c.execute(
                     "SELECT EXISTS(SELECT 1 FROM information_schema.columns "

@@ -63,6 +63,8 @@ def denied(profile, uid, action, body):
         "auth_logout", "iap_verify",
     }:
         return True
+    if action == "meal_edit" and body.get("nutrition") is not None:
+        return True
     if action in ("profile_set", "settings_set"):
         return ("goals" in body or body.get("goal") not in (None, "keep", "maintain", "diary")
                 or any(body.get(key) is not None for key in (

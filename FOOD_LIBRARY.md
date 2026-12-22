@@ -62,3 +62,22 @@ the displayed account library with the same catalogue ID or normalized
 dish name. The request supplies only a meal ID. Matching and updates are
 scoped to the authenticated account. Diary entries and nutrition remain.
 History cards reflect whether any occurrence is marked as a favourite.
+
+## Personal daily and meal nutrition
+
+Adults can set manual protein, fat and carbohydrate daily targets under
+profile goals. Energy is derived with 4/9/4. Targets are identical every day,
+without a training bonus. Weight/goal updates leave manual values intact.
+Reset clears the profile override and resumes automatic calculation.
+The values belong to user_profiles and follow its export/deletion.
+
+The meal editor accepts explicit portion nutrition with grams in one
+meal_edit transaction. Saved meals update daily totals. Open drafts retain
+the override when confirmed. Validation uses the existing 5000 kcal and
+500 g per-macro meal bounds. These are numerical input limits. They do not
+represent dietary recommendations. Ingredient energy is proportionally
+adjusted, since the override describes the entire portion.
+
+Meal review uses keyboard avoidance on iOS to keep its footer visible.
+Browser tests simulate a reduced viewport; physical iPhone validation
+remains part of the TestFlight check.

@@ -137,6 +137,8 @@ def bonus(profile: dict | None) -> dict:
 
 def base_macros(profile: dict | None, daily_cal_target: int | None = None) -> dict:
     p = profile or {}
+    if not p.get("_protected") and isinstance(p.get("manual_macros"), dict):
+        return dict(p["manual_macros"])
     if p.get("weight_kg") and p.get("goal"):
         return config_mod.macro_gram_targets_from_profile(
             p["weight_kg"], p["goal"], p.get("target_weight_kg"), p.get("age"))
@@ -148,6 +150,10 @@ def day_targets(profile: dict | None, daily_cal_target: int | None, training: bo
     if (profile or {}).get("_protected"):
         return {"calories": profile.get("daily_calorie_target"), "protein": None, "carbs": None,
                 "fat": None, "training": bool(training), "bonus_kcal": 0}
+    manual = (profile or {}).get("manual_macros")
+    if isinstance(manual, dict):
+        from lib.manual_nutrition import energy
+        return {"calories": energy(manual), **manual, "training": bool(training), "bonus_kcal": 0}
     kcal = int(daily_cal_target or 0)
     macros = dict(base_macros(profile, daily_cal_target))
     extra = 0
@@ -203,7 +209,7 @@ def profile_for_day(conn, user_id: int, profile: dict | None, day: str | None = 
 def profile_with(profile: dict | None, training: bool) -> dict:
     """``profile`` copy with the training bonus applied to the norm."""
     p = dict(profile or {})
-    if training and p.get("daily_calorie_target"):
+    if not p.get("manual_macros") and training and p.get("daily_calorie_target"):
         p["daily_calorie_target"] = int(p["daily_calorie_target"]) + bonus(p)["kcal"]
         p["training_day"] = True
     return p
