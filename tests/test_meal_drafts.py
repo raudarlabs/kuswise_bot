@@ -212,3 +212,17 @@ def test_picked_alternative_keeps_answers():
     assert new["nutrition"]["calories"] == 690 and new["nutrition"]["fat_g"] == 40
     assert sum(g["estimated_calories"] for g in new["ingredients"]) == 690
     assert "fat" in new["asks_done"] and meal_drafts.apply_option(new, "fat", "oil") is None
+
+
+def test_kind_answer_keeps_typed_grams():
+    a = _cheese([{"id": "kind", "question": "Який сир?", "options": [  # noqa: i18n
+        {"id": "cottage", "label": "Кисломолочний", "replaces": "Сир невизначеного виду",  # noqa: i18n
+         "ingredient": "кисломолочний сир", "grams": 100, "calories": 120, "protein_g": 17},  # noqa: i18n
+        {"id": "hard", "label": "Твердий", "replaces": "Сир невизначеного виду",  # noqa: i18n
+         "ingredient": "твердий сир", "grams": 100, "calories": 360}]}])  # noqa: i18n
+    from lib.app_api import _scaled
+    typed = _scaled(a, [200])
+    assert typed["estimated_portion"] == "~200 г"  # noqa: i18n
+    out = meal_drafts.apply_option(typed, "kind", "cottage")
+    assert out["ingredients"][0]["estimated_grams"] == 200 and out["nutrition"]["calories"] == 240
+    assert out["nutrition"]["protein_g"] == 34 and out["estimated_portion"] == "~200 г"  # noqa: i18n

@@ -275,7 +275,27 @@ def main():
         check(f"meal_get shows one cheese ({how})", call(base, tma, {"action": "meal_get", "id": cid}),
               pred=lambda b: b["meal"]["kcal"] == 120 and len(b["meal"]["items"]) == 1)
         call(base, tma, {"action": "meal_delete", "id": cid})
+    # The app now sends typed grams (meal_edit) right before an answer.
+    CHEESE_FORM["new"] = True
+    d = call(base, tma, {"action": "meal_add", "text": "сир", "draft": True})[1]  # noqa: i18n
+    cid = (d.get("meal") or {}).get("id", 0)
+    check("typed grams on the cheese", call(base, tma, {"action": "meal_edit", "id": cid, "grams": [200]}),
+          pred=lambda b: b["meal"]["portion"] == "~200 г")  # noqa: i18n
+    check("the kind keeps the typed grams", call(base, tma, {"action": "meal_answer", "id": cid, "ask": "kind",
+                                                              "value": "cottage"}),
+          pred=lambda b: b["meal"]["kcal"] == 240 and [i["grams"] for i in b["meal"]["items"]] == [200]
+          and b["meal"]["portion"] == "~200 г")  # noqa: i18n
+    call(base, tma, {"action": "meal_delete", "id": cid})
     CHEESE_FORM["new"] = False
+    d = call(base, tma, {"action": "meal_add", "text": "борщ з хлібом", "draft": True})[1]  # noqa: i18n
+    bid = (d.get("meal") or {}).get("id", 0)
+    g0 = [i["grams"] for i in d["meal"]["items"]]
+    call(base, tma, {"action": "meal_edit", "id": bid, "grams": [x * 2 for x in g0]})
+    check("typed grams, then a bigger portion: scaled once, portion line follows",
+          call(base, tma, {"action": "meal_answer", "id": bid, "ask": "portion", "value": "more"}),
+          pred=lambda b: b["meal"]["kcal"] == round(420 * 2 * 1.3)
+          and b["meal"]["portion"].startswith(f"~{sum(i['grams'] for i in b['meal']['items'])} "))
+    call(base, tma, {"action": "meal_delete", "id": bid})
 
     # A change made from an older state of the draft is not written over a newer one.
     d = call(base, tma, {"action": "meal_add", "text": "борщ з хлібом", "draft": True})[1]  # noqa: i18n

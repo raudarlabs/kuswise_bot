@@ -278,9 +278,13 @@ def apply_option(analysis: dict, ask_id: str, option_id: str) -> dict | None:
         out["asks_scale"] = round(asks_scale * f, 4)
         changed = False
     elif target is not None:
-        new = {k: (v * asks_scale if isinstance(v, (int, float)) else v)
-               for k, v in (opt.get("swap") or opt["add"]).items()}
         old = ings[target]
+        # The new kind keeps the amount the row has now (typed by hand or
+        # scaled by a portion answer): its figures are per the answer's grams.
+        given = opt.get("swap") or opt["add"]
+        og, ag = float(old.get("estimated_grams") or 0), float(given.get("grams") or 0)
+        f = og / ag if og > 0 and ag > 0 else asks_scale
+        new = {k: (v * f if isinstance(v, (int, float)) else v) for k, v in given.items()}
         listed = sum(float(g.get("estimated_calories") or 0) for g in ings if isinstance(g, dict))
         share = float(old.get("estimated_calories") or 0) / listed if listed > 0 else (1.0 if len(ings) == 1 else 0.0)
         share = min(max(share, 0.0), 1.0)
