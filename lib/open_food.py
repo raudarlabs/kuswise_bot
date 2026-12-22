@@ -11,6 +11,10 @@ from lib import off, product_labels as labels
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {"off": ROOT / "public/data/off-ua.json", "usda": ROOT / "lib/usda_search.json"}
+# Ukrainian names for basic USDA foods, by FDC code: [name, synonyms]
+# (Ukrainian and Russian word forms people type). Kept apart from the
+# generated usda_search.json, so a rebuild keeps them.
+UK_NAMES = ROOT / "lib/data/usda_uk.json"
 
 
 @lru_cache(maxsize=2)
@@ -18,13 +22,29 @@ def records(source):
     return json.loads(SOURCES[source].read_text(encoding="utf-8"))
 
 
+@lru_cache(maxsize=1)
+def uk_names():
+    try:
+        return json.loads(UK_NAMES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def norm(text):
     text = text.casefold().translate(str.maketrans("іїыё", "ииие", "'’ʼ"))  # noqa: i18n
     return " ".join(re.findall(r"[^\W_]+", text))
 
 
-def title(c):
+def title(c, code=None, lang="en"):
+    uk = uk_names().get(code) if code and lang != "en" else None
+    if uk:
+        return uk[0]
     return c["name"] + (" · " + c["brand"] if c["brand"] and c["brand"].casefold() not in c["name"].casefold() else "")
+
+
+def _uk_text(source, code):
+    uk = uk_names().get(code) if source == "usda" else None
+    return (" " + uk[0] + " " + (uk[1] if len(uk) > 1 else "")) if uk else ""
 
 
 def key(source, code, card):
@@ -34,7 +54,7 @@ def key(source, code, card):
 
 @lru_cache(maxsize=1)
 def index():
-    return [(norm(title(c) + " " + c.get("aliases", "") + " " + code), source, code, c)
+    return [(norm(title(c) + _uk_text(source, code) + " " + c.get("aliases", "") + " " + code), source, code, c)
             for source in SOURCES for code, c in records(source).items()
             if code not in off.VERIFIED_BARCODES and not (source == "off" and labels.store_code(code))]
 
@@ -64,9 +84,15 @@ def matching(ctx, body):
                 continue
             if not all(word in text for word in terms):
                 continue
-            rank = (source not in ("private", "pending"), not text.startswith(q), source == "usda", len(text))
+            # A generic food with a Ukrainian name comes before packaged
+            # products that match as well (sour cream first, then brands);
+            # untranslated USDA rows still come after both.
+            uk = source == "usda" and code in uk_names()
+            starts = text.startswith(q) or (uk and norm(uk_names()[code][0]).startswith(q))
+            size = len(uk_names()[code][0]) if uk else len(text)
+            rank = (source not in ("private", "pending"), not starts, source == "usda" and not uk, not uk, size)
             hits.append((rank, source, code, c))
-    items = [dict(code=key(source, code, c), name=title(c), aliases=c.get("aliases", "")+" "+code,
+    items = [dict(code=key(source, code, c), name=title(c, code, ctx.lang), aliases=c.get("aliases", "")+" "+code,
                   source=source, grams=100, **{k: c[k] for k in (*labels.FIELDS, "unit")})
              for _, source, code, c in sorted(hits, key=lambda r: r[0])[:16]]
     return 200, {"items": items}
@@ -93,7 +119,7 @@ def resolve(ctx, token):
     from lib.nutrient_details import table
     row = table(source).get(code, {}) if source in SOURCES else c.get("details", {})
     extra = {k:c[k] for k in ("composition","details") if k in c}
-    return dict(name=title(c), unit=c["unit"], label_data=extra), [c[k] for k in labels.FIELDS] + [row.get("fiber", 0), row.get("sugar", 0)]
+    return dict(name=title(c, code, getattr(ctx, "lang", "en")), unit=c["unit"], label_data=extra), [c[k] for k in labels.FIELDS] + [row.get("fiber", 0), row.get("sugar", 0)]
 
 
 def local_lookup(ctx, ean):
