@@ -1094,16 +1094,20 @@ def _scaled(analysis: dict, grams: list[int]) -> dict | None:
     if not isinstance(ings, list) or len(ings) != len(grams) or not ings:
         return None
     old_kcal = new_kcal = 0.0
+    ratios = set()
     for ing, g in zip(ings, grams):
         if not isinstance(ing, dict):
             return None
         og = float(ing.get("estimated_grams") or 0)
         oc = float(ing.get("estimated_calories") or 0)
+        ratios.add(round(g / og, 5) if og > 0 else None)
         nc = oc * g / og if og > 0 else oc
         old_kcal += oc
         new_kcal += nc
         ing["estimated_grams"] = g
         ing["estimated_calories"] = round(nc)
+    if len(ratios) != 1 or None in ratios:
+        out.pop("dish100", None)
     nut = out.setdefault("nutrition", {})
     total = float(nut.get("calories") or 0)
     ratio = new_kcal / old_kcal if old_kcal > 0 else 1.0

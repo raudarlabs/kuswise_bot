@@ -27,6 +27,12 @@ For recognizable mixed foods with no exact recipe, estimate plant and animal
 protein from typical ingredient proportions and protein densities. Use the user's
 stated recipe first. Percent by weight is not percent of protein. Do not split
 an unidentified food arbitrarily. Omit unsupported fields and never use 0 for unknown.
+If you recognize a dish but cannot break down all its ingredients, also give
+a compact top-level dish100 using the same keys PER 100 g of the entire dish.
+Use the typical recipe for that specific preparation, adjusted to the known
+ingredients. Include both protein sources for mixed dishes if plausible.
+Do not invent an average for a completely unidentified item. Only give minerals
+or vitamins when supported. Never include added sugar or sodium in dish100.
 Never output protein_recipe. Do not infer added sugar from total sugar.
 Keep estimates consistent with ingredient grams and meal totals. Do not output
 catalog_id, _source, off_amount, label_data or manual_nutrition.
