@@ -162,7 +162,10 @@ def test_grants(pg, monkeypatch):
             assert c.get(url + "?op=issuer").json() == auth.METADATA
             for client in (CLIENT, SECOND):
                 form = params(client)
-                assert c.get(url, params={**form, "op": "authorize"}).status_code == 200
+                page = c.get(url, params={**form, "op": "authorize"})
+                assert page.status_code == 200
+                # With no-referrer a browser sends "Origin: null" from this form.
+                assert page.headers["referrer-policy"] == "same-origin"
                 pair = access(client, "pair")[1]["pairing_code"]
                 assert not auth.approve(
                     pg, params(SECOND if client == CLIENT else CLIENT), pair

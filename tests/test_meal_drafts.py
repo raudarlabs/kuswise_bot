@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 
 from lib import config, meal_drafts, privacy
 
@@ -113,3 +114,17 @@ def test_meal_photo_has_no_local_base64_import():
     # function, so the non-draft branch crashed with UnboundLocalError.
     from lib import app_api
     assert "import base64" not in inspect.getsource(app_api.act_meal_photo)
+
+
+def test_logged_numbers_win_over_the_first_model_answer():
+    """An older meal, edited as a draft, has the model's 400 kcal in the raw JSON."""
+    from lib import diary
+    raw = {"dish_name": "rice", "estimated_portion": "a bowl",
+           "nutrition": {"calories": 400, "protein_g": 8, "sodium_mg": 5},
+           "ingredients": [{"name": "rice", "estimated_grams": 200, "estimated_calories": 400}]}
+    logged = [{"name": "rice", "estimated_grams": 100, "estimated_calories": 200}]
+    a = diary.analysis_of_meal({"ai_raw_response": json.dumps(raw), "calories": 200.0, "protein_g": 4.0,
+                                "ingredients": logged})
+    assert a["nutrition"] == {"calories": 200.0, "protein_g": 4.0, "sodium_mg": 5}
+    assert a["ingredients"] == logged and a["dish_name"] == "rice"
+    assert diary.analysis_of_meal({"ai_raw_response": json.dumps(raw)}) == raw

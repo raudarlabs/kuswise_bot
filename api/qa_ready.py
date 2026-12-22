@@ -108,6 +108,11 @@ def check():
                 ).fetchone()[0]
                 if stage_qa.active() and result["db_verified"] and result["has_schema"]:
                     # Only aggregate counts, no profile identifiers, payloads or meal content.
+                    from lib import staging_ai
+                    used, waiting = c.execute("SELECT coalesce(sum(coalesce(settled,held)),0), coalesce(sum(held) "
+                                              "FILTER (WHERE settled IS NULL),0) FROM qa_ai_calls").fetchone()
+                    result["ai_budget_usd"] = {"limit": staging_ai.LIMIT / 1e6, "used": round(int(used) / 1e6, 2),
+                                               "unconfirmed": round(int(waiting) / 1e6, 2)}
                     result["history_ready"] = c.execute(
                         "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
                         "AND table_name='meals' AND column_name='history_hidden')").fetchone()[0]

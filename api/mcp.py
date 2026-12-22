@@ -82,7 +82,9 @@ class handler(BaseHTTPRequestHandler):
             "default-src 'none'; style-src 'unsafe-inline'; "
             "frame-ancestors 'none'; base-uri 'none'",
         )
-        self.send_header("Referrer-Policy", "no-referrer")
+        # Under no-referrer a browser posts the consent form with "Origin: null",
+        # which do_POST refuses. Same-origin still tells other sites nothing.
+        self.send_header("Referrer-Policy", "same-origin" if page else "no-referrer")
         for key, val in headers.items():
             self.send_header(key.replace("_", "-"), val)
         self.end_headers()

@@ -3,7 +3,11 @@
 Micro-USD. Amounts are conservative ceilings, not provider invoices.
 Only models with a reviewed ceiling can run. Hold the whole reservation
 on timeout, missing usage or uncertain delivery. SDK retries are disabled.
+LIMIT covers the whole rollout, so a hold is sized to its own request: a
+flat model ceiling let some thirty lost calls use up the $20.
 """
+import json
+
 from lib import config, database, stage_qa
 
 LIMIT = 20_000_000
@@ -12,6 +16,36 @@ DB = "kuswise_staging"
 
 class Unavailable(RuntimeError):
     pass
+
+
+# The API refuses an image over 30,000 patches, and models bill about 1.2 tokens a patch.
+IMAGE_TOKENS = 100_000
+# Opus at its lowest rate, 6 kbit/s: the longest audio these bytes can hold.
+AUDIO_BYTES_PER_MINUTE = 45_000
+
+
+def chat_bound(request):
+    """Ceiling for one chat request. A token is at least one UTF-8 byte."""
+    images = 0
+
+    def strip(value):
+        nonlocal images
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        if isinstance(value, dict):
+            if value.get("type") == "image_url":
+                images += 1
+                return {}
+            return {k: strip(v) for k, v in value.items()}
+        return value
+
+    text = strip([request.get(k) for k in ("messages", "tools", "response_format")])
+    tokens = 2000 + len(json.dumps(text, ensure_ascii=False, default=str).encode()) + images * IMAGE_TOKENS
+    return (tokens * 40 + int(request["max_completion_tokens"]) * 125 + 99) // 100
+
+
+def audio_bound(size):
+    return (size // AUDIO_BYTES_PER_MINUTE + 1) * 5000
 
 
 def quote(model, kind):
@@ -54,21 +88,42 @@ def cost(kind, response):
     return None
 
 
-def invoke(model, kind, call):
+def settle(attempt, actual):
+    with database.get_conn() as c:
+        c.execute("SET LOCAL statement_timeout='4s'")
+        # A bill above its hold still counts in full.
+        c.execute("UPDATE qa_ai_calls SET held=greatest(held,%s), settled=%s WHERE id=%s AND settled IS NULL",
+                  (actual, actual, attempt))
+
+
+def refused(exc):
+    """The provider turned the request down before any work: nothing is billed."""
+    status = getattr(exc, "status_code", None)
+    return type(status) is int and 400 <= status < 500 and status != 408
+
+
+def invoke(model, kind, call, bound=None):
     if not stage_qa.active():
         return call()
     if not config.OPENAI_API_KEY or config.OPENAI_MAX_RETRIES != 0:
         raise Unavailable("QA AI is not configured")
     held = quote(model, kind)
+    if bound:
+        held = min(held, bound())
     attempt = reserve(kind, held)
-    result = call()
+    try:
+        result = call()
+    except Exception as exc:
+        if refused(exc):
+            try:
+                settle(attempt, 0)
+            except Exception:
+                pass  # Keep the hold.
+        raise
     try:
         actual = cost(kind, result)
-        if actual is not None and 0 < actual <= held:
-            with database.get_conn() as c:
-                c.execute("SET LOCAL statement_timeout='4s'")
-                c.execute("UPDATE qa_ai_calls SET settled=%s WHERE id=%s AND settled IS NULL",
-                          (actual, attempt))
+        if actual is not None and actual > 0:
+            settle(attempt, actual)
     except Exception:
         # Keep the full hold and return an already paid-for response.
         pass

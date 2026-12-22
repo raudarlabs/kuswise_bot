@@ -105,3 +105,21 @@ def test_scoring_preserves_skips_and_separates_mock():
     assert group["skipped"] == 39 and group["unpriced"] == 1
     with pytest.raises(ValueError):
         summarize(cases(), result, mode="live", model="test", prompt_version="fixture")
+
+
+def test_a_hold_fits_its_request():
+    """A photo with a full prompt used to hold $0.60; $20 lasted 33 lost calls."""
+    from lib import staging_ai
+    photo = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "A" * 2_000_000}}
+    request = {"messages": [{"role": "system", "content": "x" * 20_000},
+                            {"role": "user", "content": [{"type": "text", "text": "суп"}, photo]}],  # noqa: i18n
+               "max_completion_tokens": 6000}
+    assert 50_000 < staging_ai.chat_bound(request) < 70_000
+    # Never below what the provider can bill: a token is at least one byte.
+    words = {"messages": [{"role": "user", "content": "ї" * 5000}], "max_completion_tokens": 1}  # noqa: i18n
+    assert staging_ai.chat_bound(words) >= 10_000 * 40 // 100
+    assert staging_ai.audio_bound(0) == 5000 and staging_ai.audio_bound(2 * 1024 * 1024) < 1_000_000
+    for status, free in ((400, True), (429, True), (408, False), (500, False), (None, False)):
+        exc = RuntimeError()
+        exc.status_code = status
+        assert staging_ai.refused(exc) is free

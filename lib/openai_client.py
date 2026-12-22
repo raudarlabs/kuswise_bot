@@ -94,7 +94,8 @@ def chat_completion(
     if response_format is not None:
         kwargs["response_format"] = response_format
     guard(model, "chat")
-    resp = staging_ai.invoke(model, 'chat', lambda: get_client().chat.completions.create(**kwargs))
+    resp = staging_ai.invoke(model, 'chat', lambda: get_client().chat.completions.create(**kwargs),
+                             lambda: staging_ai.chat_bound(kwargs))
     return resp.choices[0].message.content or ""
 
 
@@ -209,7 +210,8 @@ def chat_with_tools(
         if OPENAI_REASONING_EFFORT:
             kwargs["reasoning_effort"] = OPENAI_REASONING_EFFORT
         guard(model, "chat")
-        resp = staging_ai.invoke(model, 'chat', lambda: get_client().chat.completions.create(**kwargs))
+        resp = staging_ai.invoke(model, 'chat', lambda: get_client().chat.completions.create(**kwargs),
+                                 lambda: staging_ai.chat_bound(kwargs))
         result.steps += 1
         _add_usage(result, resp)
         msg = resp.choices[0].message

@@ -64,11 +64,17 @@ def reserve(conn, uid, bucket, limit):
     day = _today_str()
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (uid,))
-        cur.execute("SELECT 1 FROM quota_operations WHERE user_id=%s AND operation=%s",
+        cur.execute("SELECT state FROM quota_operations WHERE user_id=%s AND operation=%s",
                     (uid, req.operation))
-        if cur.fetchone():
+        row = cur.fetchone()
+        if row and row[0] != "returned":
             conn.rollback()
             return "duplicate", None
+        if row:
+            # That attempt failed, saved nothing and gave its unit back, so the
+            # same request may run again. Its row stays for the per-minute limit.
+            cur.execute("UPDATE quota_operations SET operation=%s WHERE user_id=%s AND operation=%s",
+                        (f"{req.operation}#{uuid4().hex}", uid, req.operation))
         cur.execute("SELECT count(*) FROM quota_operations WHERE user_id=%s "
                     "AND created_at>now()-interval '1 minute'", (uid,))
         if cur.fetchone()[0] >= PER_MINUTE:

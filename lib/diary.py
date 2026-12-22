@@ -528,14 +528,22 @@ def count_meals(conn, user_id: int) -> int:
     return int(row[0]) if row else 0
 
 
+_LOGGED = ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g")
+
+
 def analysis_of_meal(meal: dict) -> dict:
     """The analysis dict behind a saved meal (raw model JSON when it has
-    ingredients, else rebuilt from columns)."""
+    ingredients, else rebuilt from columns). The columns hold what was
+    logged, so they win: a draft edited before saving used to keep the
+    model's first numbers in the raw JSON."""
     raw = meal.get("ai_raw_response") or ""
     if raw:
         try:
             parsed = json.loads(raw)
-            if isinstance(parsed, dict) and parsed.get("nutrition"):
+            if isinstance(parsed, dict) and isinstance(parsed.get("nutrition"), dict) and parsed["nutrition"]:
+                parsed["nutrition"].update({k: meal[k] for k in _LOGGED if meal.get(k) is not None})
+                if isinstance(meal.get("ingredients"), list) and meal["ingredients"]:
+                    parsed["ingredients"] = meal["ingredients"]
                 return parsed
         except (TypeError, ValueError):
             pass
@@ -543,8 +551,7 @@ def analysis_of_meal(meal: dict) -> dict:
         "dish_name": meal.get("description") or "",
         "description": meal.get("description") or "",
         "ingredients": meal.get("ingredients") or [],
-        "nutrition": {k: meal.get(k) or 0 for k in
-                      ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g")},
+        "nutrition": {k: meal.get(k) or 0 for k in _LOGGED},
         "allergen_flags": meal.get("allergen_warnings") or [],
         "crohn_flags": meal.get("crohn_warnings") or [],
     }

@@ -51,6 +51,14 @@ def main():
         assert changed["kcal"]==420 and changed["protein"]==31 and changed["draft"]
         saved=call("meal_confirm",id=draft["id"])["meal"]
         assert saved["kcal"]==420 and saved["protein"]==31
+        # «Add again» logs what the card shows, not the model's first numbers.
+        amount=next(r for r in call("food_library")["history"] if r["id"]==saved["id"])["grams"]
+        for factor in (1,2):
+            again=call("food_save",type="dinner",items=[dict(id=saved["id"],grams=amount*factor)])["ids"][0]
+            copy=call("meal_get",id=again)["meal"]
+            assert (copy["kcal"],copy["protein"],copy["fat"],copy["carbs"])==(420*factor,31*factor,12*factor,47*factor)
+            assert sum(i["grams"] for i in copy["items"])==amount*factor
+            call("meal_delete",id=again)
         day=call("day",date=saved["date"])
         assert day["totals"]["kcal"]>=840
         apple = call("food_save",type="snack",items=[dict(code="fdc171688",grams=150)])["ids"][0]

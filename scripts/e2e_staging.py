@@ -224,6 +224,26 @@ def main():
                 text="a pear", usage=SimpleNamespace(seconds=4))
             assert openai_voice.transcribe_voice(b"test", locale="en") == "a pear"
             assert conn.execute("SELECT sum(settled) FROM qa_ai_calls").fetchone()[0] == 5053
+            # A refused request costs nothing, a timeout keeps a hold of its own size.
+            def ask_model(failure):
+                fake.side_effect = failure
+                try:
+                    openai_client.chat_completion(model=config.OPENAI_MODEL_TEXT,
+                        messages=[{"role": "user", "content": "apple"}], max_output_tokens=10)
+                    raise AssertionError("failure point not reached")
+                except type(failure):
+                    fake.side_effect = None
+            busy = RuntimeError("busy")
+            busy.status_code = 429
+            ask_model(busy)
+            assert conn.execute("SELECT settled FROM qa_ai_calls ORDER BY id DESC LIMIT 1").fetchone()[0] == 0
+            ask_model(TimeoutError("slow"))
+            held, settled = conn.execute("SELECT held, settled FROM qa_ai_calls ORDER BY id DESC LIMIT 1").fetchone()
+            assert settled is None and 53 < held < 5000, held
+            conn.execute("DELETE FROM qa_ai_calls WHERE settled IS NULL")
+            conn.commit()
+            fake.reset_mock()
+            fake()
             with patch.object(staging_ai, "LIMIT", 605053):
                 def race(_):
                     try:

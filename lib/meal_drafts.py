@@ -375,7 +375,8 @@ def confirm(conn, user_id: int, draft_id: int, profile: dict | None = None) -> d
         analysis = dict(draft["analysis"] or {})
         for k in ("asks", "asks_done", "asks_answers"):
             analysis.pop(k, None)
-        raw = draft.get("raw") or json.dumps(analysis, ensure_ascii=False)
+        # What is logged, not the model's first answer: later edits start here.
+        raw = json.dumps(analysis, ensure_ascii=False)
         created = (draft["created_at"] if isinstance(draft["created_at"], datetime)
                    else diary.parse_iso(draft["created_at"]) or _now())
         saved = dh.save_analysed(conn, user_id, profile, analysis, raw, note=draft.get("note") or "",

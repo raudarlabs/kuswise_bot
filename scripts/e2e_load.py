@@ -28,7 +28,8 @@ def main():
                 uid = e.UID + n
                 started = perf_counter()
                 # Every request has one identical redelivery. One of the six
-                # unique operations per account fails and must be returned.
+                # unique operations per account fails and must be returned. Its
+                # redelivery is refused while the first runs, and tried again after.
                 token = ledger.begin("meal_add", f"slot_{i // 2}")
                 reason, _ = ledger.reserve(db, uid, "meal_analysis", 6)
                 ledger.finish(db, token, ok=i >= 2)
@@ -45,10 +46,12 @@ def main():
                 for durations, counts in pool.map(run, range(WORKERS)):
                     timings.extend(durations)
                     totals.update(counts)
-        assert totals == Counter(ok=USERS * 6, duplicate=USERS * 6)
+        assert set(totals) == {"ok", "duplicate"} and totals.total() == USERS * WORKERS
+        failed = totals["ok"] - USERS * 5
+        assert USERS <= failed <= USERS * 2, totals
         assert conn.execute("SELECT count(*) FROM usage_quota WHERE count=5").fetchone()[0] == USERS
         states = dict(conn.execute("SELECT state, count(*) FROM quota_operations GROUP BY state").fetchall())
-        assert states == {"spent": USERS * 5, "returned": USERS}
+        assert states == {"spent": USERS * 5, "returned": failed}
         assert conn.execute("SELECT count(*) FROM usage_quota").fetchone()[0] == USERS
         print("ok paired deliveries, exact per-account charges and no dangling operations")
         q = quantiles(timings, n=100, method="inclusive")

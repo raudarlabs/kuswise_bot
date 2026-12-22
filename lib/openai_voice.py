@@ -43,5 +43,5 @@ def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", locale: st
         model=OPENAI_MODEL_TRANSCRIBE,
         file=(filename, audio_bytes, content_type),
         **_transcription_kwargs(OPENAI_MODEL_TRANSCRIBE, locale),
-    ))
+    ), lambda: staging_ai.audio_bound(len(audio_bytes)))
     return (getattr(resp, "text", "") or "").strip()

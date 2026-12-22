@@ -83,10 +83,26 @@ def main():
     with patch.object(diary, "analyse_meal", return_value=(None, "", "errors.photo_analysis_failed")):
         a.check("technical error", photo("tech"), 502)
     assert count(uid, "meal_photo") == 1
+    # «Try again» after a failure sends the same operation (app build 39 too).
+    broken = {"action": "meal_add", "text": "omelette", "operation_id": "again"}
+    with patch.object(diary, "analyse_meal", return_value=(None, "", "errors.photo_analysis_failed")):
+        a.check("first attempt fails", a.call(base, auth, broken), 502)
+        a.check("second attempt runs and fails too", a.call(base, auth, broken), 502)
+    assert count(uid, "meal_analysis") == 0
+    rows = c.execute("SELECT count(*) FROM quota_operations WHERE user_id=%s AND operation LIKE 'meal_add:again%%'",
+                     (uid,)).fetchone()[0]
+    c.commit()
+    assert rows == 2  # every attempt still counts towards the per-minute limit
+    before = c.execute("SELECT count(*) FROM meals WHERE user_id=%s", (uid,)).fetchone()[0]
+    a.check("third attempt works", a.call(base, auth, broken))
+    a.check("and is never repeated", a.call(base, auth, broken), 409)
+    assert c.execute("SELECT count(*) FROM meals WHERE user_id=%s", (uid,)).fetchone()[0] == before + 1
+    assert count(uid, "meal_analysis") == 1
+    c.commit()
     add = {"action":"meal_add", "text":"borscht", "operation_id":"delivery"}
     a.check("first delivery", a.call(base, auth, add))
     a.check("lost response, redelivery", a.call(base, auth, add), 409)
-    assert count(uid, "meal_analysis") == 1
+    assert count(uid, "meal_analysis") == 2
     uid = free+6
     auth = "tma " + m.init_data(uid)
     e.text("/start", uid=uid)
