@@ -75,11 +75,11 @@ def portion(a, meal):
             source, code = "usda", token
         elif token.startswith(("usda:", "off:")):
             source, code, _ = token.split(":", 2)
-        elif barcode.get("database") == "off":
+        elif barcode.get("kind") == "barcode" and (a.get("off_amount") or barcode.get("database") == "off"):
             source, code = "off", barcode["ean"]
         else:
             return None
-        grams = _portion_grams_from_analysis(dict(a, ingredients=ingredients)) or barcode.get("amount", 0)
+        grams = _portion_grams_from_analysis(dict(a, ingredients=ingredients)) or a.get("off_amount") or barcode.get("amount", 0)
         values = scaled(source, code, grams)
     else:
         source = "estimate"

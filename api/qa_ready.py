@@ -112,6 +112,7 @@ def check():
                         "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
                         "AND table_name='meals' AND column_name='history_hidden')").fetchone()[0]
                     from lib import nutrient_details, wellbeing
+                    result["nutrient_revision"] = 2
                     result["nutrient_rows"] = {k: len(nutrient_details.table(k)) for k in ("usda","off")}
                     result["nutrient_sample"] = nutrient_details.scaled("usda","fdc171688",150).get("fiber")
                     result["wellbeing_flags"] = [flags.mode(k) for k in (wellbeing.FLAG, wellbeing.PRIVACY_FLAG)]
