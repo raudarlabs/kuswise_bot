@@ -276,7 +276,7 @@ def build_user_recap(
         end_date_obj.isoformat(),
     )
     # The card is made to be shared: weigh-ins from Apple Health stay out of it.
-    weights_recent = [w for w in get_weight_history(conn, user_id, limit=20) if w["source"] != "apple_health"]
+    weights_recent = get_weight_history(conn, user_id, limit=20, imported=False)
     try:
         streak_row = get_streak(conn, user_id)
     except Exception:

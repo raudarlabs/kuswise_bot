@@ -117,6 +117,8 @@ def setup_sentry(component: str) -> None:
             environment=os.environ.get("VERCEL_ENV", "development"),
             release=os.environ.get("VERCEL_GIT_COMMIT_SHA"),
             send_default_pii=False,
+            # Local variables hold meals, weights and other health data.
+            include_local_variables=False,
             # 2.6 / 2.7: errors, transactions (httpx spans carry the request
             # URL) and breadcrumbs are all scrubbed of the bot token.
             before_send=_sentry_before_send,

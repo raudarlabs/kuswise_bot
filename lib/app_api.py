@@ -391,8 +391,9 @@ def act_progress(ctx: Ctx, body: dict) -> Result:
     """The Progress screen: ``{period: week|month|all|range, from?, to?}``
     (lib/progress.py ``bounds``)."""
     from lib import progress
+    from lib.datehelpers import user_tz
     from lib.database import get_streak
-    got = progress.bounds(ctx.conn, ctx.user_id, body, ctx.today())
+    got = progress.bounds(ctx.conn, ctx.user_id, body, ctx.today(), user_tz(ctx.profile or {}).key)
     if got is None:
         return err(400, "bad_request")
     period, frm, to = got

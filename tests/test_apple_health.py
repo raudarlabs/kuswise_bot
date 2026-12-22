@@ -131,3 +131,15 @@ def test_privacy_command_tells_about_it_only_where_it_works(monkeypatch, lang):
         handler.handle_privacy_command(None, 1, 1, "/privacy", {"lang": lang, "age": age})
         assert (i18n.t("privacy.apple_health", locale=lang) in sent[-1]) is there
         assert len(sent[-1]) < 4096
+
+
+def test_an_error_report_has_no_local_variables(monkeypatch):
+    sentry_sdk = pytest.importorskip("sentry_sdk")
+    from lib import log
+    options = {}
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: options.update(kw))
+    monkeypatch.setattr(log, "_sentry_initialized", False)
+    monkeypatch.setattr(log, "_sentry_active", False)
+    monkeypatch.setenv("SENTRY_DSN", "https://x@example.invalid/1")
+    log.setup_sentry("qa")
+    assert options["include_local_variables"] is False

@@ -1,6 +1,8 @@
 """Apple Health against a real database (lib/apple_health.py). Run with qa_local.py only."""
 import os
+import time
 from datetime import date, datetime, timedelta, timezone
+from threading import Thread
 from unittest.mock import patch
 
 import e2e_app_api as a
@@ -93,16 +95,40 @@ def main():
         # ---- weight
         call("apple_health_sync", **window, weights=[
             {"date": ago(5), "kg": 72.4, "at": noon(5)}, {"date": ago(2), "kg": 71.6, "at": noon(2)}])
+        assert call("profile_get")["weight_kg"] == 70, "typed on an unknown day, maybe later than these"
+        conn.execute("INSERT INTO weight_history (user_id, weight_kg, source, recorded_at) "
+                     "VALUES (%s, 70, 'app', now() - interval '20 days')", (uid,))
+        conn.commit()
+        two = [{"date": ago(5), "kg": 72.4, "at": noon(5)}, {"date": ago(2), "kg": 71.6, "at": noon(2)}]
+        call("apple_health_sync", **window, weights=two)
         assert call("profile_get")["weight_kg"] == 71.6
         from lib.config import calorie_target_from_profile
         assert call("me")["targets"]["kcal"] == calorie_target_from_profile(71.6, "maintain", None, 30)
-        assert [w["kg"] for w in call("progress", period="month")["weight"]] == [72.4, 71.6]
+        assert [w["kg"] for w in call("progress", period="month")["weight"]] == [70, 72.4, 71.6]
+
+        # A failure between the weigh-ins and the profile leaves neither.
+        wrong = {"date": ago(1), "kg": 107, "at": noon(1)}
+        with patch.object(apple_health, "_apply_weight", side_effect=RuntimeError("QA")):
+            call("apple_health_sync", **window, weights=[*two, wrong], expected=500)
+        assert one("SELECT count(*) FROM weight_history WHERE health_day = %s", ago(1)) == 0
+        # A guest on the scale, then deleted in Apple Health.
+        call("apple_health_sync", **window, weights=[*two, wrong])
+        assert call("profile_get")["weight_kg"] == 107
+        call("apple_health_sync", **window)
+        assert call("profile_get")["weight_kg"] == 107, "an empty list changes nothing"
+        call("apple_health_sync", **window, weights=two)
+        assert call("profile_get")["weight_kg"] == 71.6
+        # Another time zone: the same weigh-ins on other days, not twice.
+        moved = [{**w, "date": (date.fromisoformat(w["date"]) - timedelta(days=1)).isoformat()} for w in two]
+        call("apple_health_sync", **window, weights=moved)
+        assert [w["date"] for w in call("progress", period="month")["weight"]][1:] == [ago(6), ago(3)]
+        call("apple_health_sync", **window, weights=two)
         call("weight_add", kg=71.0)
-        call("apple_health_sync", **window, weights=[{"date": ago(2), "kg": 71.8, "at": noon(2)}])
+        call("apple_health_sync", **window, weights=[two[0], {"date": ago(2), "kg": 71.8, "at": noon(2)}])
         assert call("profile_get")["weight_kg"] == 71.0, "an older weigh-in does not replace today's"
         assert one("SELECT count(*) FROM weight_history WHERE health_day IS NOT NULL") == 2
         now = datetime.now(timezone.utc).isoformat()
-        call("apple_health_sync", **window, weights=[{"date": today, "kg": 73, "at": now}])
+        call("apple_health_sync", **window, weights=[*two, {"date": today, "kg": 73, "at": now}])
         assert call("profile_get")["weight_kg"] == 71.0, "typed in KusWise today"
         assert one("SELECT count(*) FROM weight_history WHERE health_day = %s", today) == 0
         print("ok weight")
@@ -111,7 +137,7 @@ def main():
         database.update_profile(conn, uid, daily_calorie_target=1777)
         conn.execute("DELETE FROM weight_history WHERE health_day IS NULL")
         conn.commit()
-        call("apple_health_sync", **window, weights=[{"date": today, "kg": 74, "at": now}])
+        call("apple_health_sync", **window, weights=[*two, {"date": today, "kg": 74, "at": now}])
         p = database.get_profile(conn, uid)
         assert p["weight_kg"] == 74 and p["daily_calorie_target"] == 1777
         assert p["recommended_calorie_target"] == calorie_target_from_profile(74, "maintain", None, 30)
@@ -129,7 +155,12 @@ def main():
         from lib import recap, summary
         with patch.object(recap, "render_recap_png", return_value=b"") as card:
             recap.build_user_recap(conn, uid, p, "QA")
-        assert "74" not in str(card.call_args), "the picture to share"
+            from api import admin_stats, cron_weekly_weight_checkin as cron
+            database.save_meal(conn, uid, "lunch", {"description": "QA", "nutrition": {"calories": 500}}, "", "", day=today)
+            with patch.object(cron, "send_photo", return_value={"ok": True}):
+                assert cron._send_weekly_recap_for(conn, uid)
+        assert card.call_count == 2 and all(c.args[0]["weight_delta"] is None for c in card.call_args_list), "pictures to share"
+        assert "74.0" not in admin_stats.build_html()
         assert summary.weights_between(conn, uid, ago(29), today)
         assert not summary.weights_between(conn, uid, ago(29), today, imported=False)
         assert not [x for x in database.get_recent_events(conn) if x["kind"] == "weight"]
@@ -146,7 +177,7 @@ def main():
         tables = privacy.export_user_data(conn, uid)["tables"]
         assert {"health_days", "health_workouts", "apple_health_links"} <= set(tables)
         assert privacy.export_json_bytes({"x": tables})
-        with patch.object(apple_health, "_save_weights", side_effect=RuntimeError("QA")):
+        with patch.object(apple_health, "_mark_training", side_effect=RuntimeError("QA")):
             call("apple_health_sync", **window, days=[{"date": today, "steps": 1}], expected=500)
         assert one("SELECT steps FROM health_days WHERE user_id = %s AND date = %s", uid, today) == 6000
         call("apple_health_set", user=other, on=True)
@@ -162,6 +193,15 @@ def main():
         assert call("profile_get")["weight_kg"] == 74
         call("weight_add", kg=73.5)
         assert database.get_profile(conn, uid)["weight_from_health"] is False
+        conn.execute("UPDATE weight_history SET recorded_at = now() - interval '9 days' WHERE user_id = %s", (uid,))
+        conn.commit()
+        call("apple_health_set", on=True)
+        call("apple_health_sync", **window, weights=two)
+        assert call("profile_get")["weight_kg"] == 71.6
+        call("apple_health_set", on=False, weights=True)
+        p = database.get_profile(conn, uid)
+        assert p["weight_kg"] == 73.5 and not p["weight_from_health"], "back to the weight typed in KusWise"
+        assert p["recommended_calorie_target"] == calorie_target_from_profile(73.5, "maintain", None, 30)
         print("ok export, failure and switching off")
 
         # ---- withdrawing the general health consent takes it too; delete leaves nothing
@@ -173,6 +213,34 @@ def main():
         call("apple_health_set", user=other, on=True)
         call("apple_health_sync", user=other, **window, workouts=[run], days=days,
              weights=[{"date": ago(1), "kg": 80, "at": noon(1)}])
+        # Withdrawing consent while a sync is running: the sync leaves nothing behind.
+        save, threads = apple_health._save_days, []
+
+        def revoke():
+            with database.get_conn() as second:
+                privacy.revoke_health_consent(second, other)
+
+        def slow(cur, user_id, rows):
+            threads.append(Thread(target=revoke))
+            threads[0].start()
+            time.sleep(0.5)
+            save(cur, user_id, rows)
+
+        with patch.object(apple_health, "_save_days", slow):
+            call("apple_health_sync", user=other, **window, workouts=[run], days=days, weights=two)
+        threads[0].join(10)
+        left = ("SELECT (SELECT count(*) FROM health_days WHERE user_id = %s) + (SELECT count(*) FROM health_workouts "
+                "WHERE user_id = %s) + (SELECT count(*) FROM weight_history WHERE user_id = %s AND health_day IS NOT NULL)")
+        assert one(left, other, other, other) == 0
+        # The age turned out to be under 18.
+        call("apple_health_set", user=other, on=True)
+        call("apple_health_sync", user=other, **window, workouts=[run], days=days, weights=two)
+        assert one(left, other, other, other) == 10
+        database.update_profile(conn, other, age=16)
+        assert one(left, other, other, other) == 0 and apple_health.link(conn, other) is None
+        database.update_profile(conn, other, age=41)
+        call("apple_health_set", user=other, on=True)
+        call("apple_health_sync", user=other, **window, workouts=[run], days=days, weights=two)
         call("account_delete", user=other, confirm="DELETE")
         for table in ("health_days", "health_workouts", "apple_health_links", "training_marks", "weight_history"):
             assert one(f"SELECT count(*) FROM {table} WHERE user_id = %s", other) == 0, table

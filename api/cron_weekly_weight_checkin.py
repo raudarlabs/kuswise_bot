@@ -115,9 +115,14 @@ def run_weekly_checkin() -> dict:
             try:
                 from lib import apple_health, notify
                 known = apple_health.fresh_weight(conn, user_id)
-                text = _i18n_t("weight.checkin_from_health" if known else "weight.checkin_prompt", locale=u["lang"])
-                outcome = notify.deliver(conn, user_id, "weight_checkin", text,
-                                         send_fn=lambda: send_with_autoblock(conn, user_id, text))
+                if known and notify.enabled(user_id) and notify.decide(conn, user_id, "weight_checkin").channel == "push":
+                    # Nothing to ask, and the app gets no recap.
+                    mark_weekly_checkin_sent(conn, user_id)
+                    continue
+                text = _i18n_t("weight.checkin_prompt", locale=u["lang"])
+                # ``known``: no question, only the recap and the review below.
+                outcome = notify.deliver(conn, user_id, "weight_checkin", text, push_ok=not known, send_fn=lambda: (
+                    "sent" if known else send_with_autoblock(conn, user_id, text)))
                 if outcome == "blocked":
                     c["skipped_blocked"] += 1
                     continue
@@ -214,7 +219,8 @@ def _send_weekly_recap_for(conn, user_id: int, end_date: _date | None = None) ->
     if not meals_7d:
         return False
 
-    weights_recent = get_weight_history(conn, user_id, limit=20)
+    # Sent on its own and made to be shared: no weigh-ins from Apple Health.
+    weights_recent = get_weight_history(conn, user_id, limit=20, imported=False)
     try:
         streak_row = get_streak(conn, user_id)
     except Exception:

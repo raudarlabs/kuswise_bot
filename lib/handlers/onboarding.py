@@ -441,6 +441,7 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         # 2026-12-17 (owner): height and trainings-per-week are no longer
         # asked — neither fed the norm. Users already parked on those
         # steps are still handled below.
+        insert_weight(conn, user_id, w, source="onboarding")
         update_profile(conn, user_id, weight_kg=w, onboarding_step="awaiting_goal")
         send_message(chat_id, _t("onboarding.ask_goal", profile),
                      reply_markup=goal_keyboard(locale=i18n_mod.locale_of(profile)))

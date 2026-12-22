@@ -579,7 +579,7 @@ def build_html(nonce: str = "") -> str:
             """
             SELECT u.user_id, COALESCE(u.username, ''), u.created_at,
                    COUNT(m.id) AS meals, MAX(m.created_at) AS last_meal,
-                   p.age, p.sex, p.weight_kg, p.height_cm,
+                   p.age, p.sex, CASE WHEN p.weight_from_health THEN NULL ELSE p.weight_kg END, p.height_cm,
                    p.gym_per_week, p.goal, p.daily_calorie_target,
                    p.target_weight_kg, p.lang, p.tz,
                    COALESCE(u.first_name, ''),
@@ -589,7 +589,7 @@ def build_html(nonce: str = "") -> str:
             LEFT JOIN meals m ON m.user_id = u.user_id
             LEFT JOIN user_profiles p ON p.user_id = u.user_id
             GROUP BY u.user_id, u.username, u.first_name, u.source, u.created_at,
-                     p.age, p.sex, p.weight_kg, p.height_cm,
+                     p.age, p.sex, CASE WHEN p.weight_from_health THEN NULL ELSE p.weight_kg END, p.height_cm,
                      p.gym_per_week, p.goal, p.daily_calorie_target,
                      p.target_weight_kg, p.lang, p.tz,
                      p.blocked_at, p.nudge_optout

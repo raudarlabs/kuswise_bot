@@ -283,7 +283,10 @@ def handle_privacy_callback(conn, cb: dict) -> None:
         send_message(chat_id, _t("consent.health.deleted_existing", profile))
         return
     if action == "rv":
-        send_message(chat_id, _t("consent.health.revoke_confirm", profile), reply_markup={
+        text = _t("consent.health.revoke_confirm", profile)
+        if apple_health.link(conn, user_id):
+            text += "\n\n" + _t("consent.health.revoke_apple", profile)
+        send_message(chat_id, text, reply_markup={
             "inline_keyboard": [
                 [_btn(_t("consent.health.btn_revoke_yes", profile), f"{PREFIX}hc:rvy")],
                 [_btn(_t("consent.health.btn_revoke_no", profile), f"{PREFIX}hc:rvn")],
