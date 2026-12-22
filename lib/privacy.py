@@ -152,6 +152,9 @@ HEALTH_TABLES: dict[str, str] = {
     "app_operations": "user_id",  # answers to repeated requests, a day at most (lib/app_once.py)
     "user_health_profile": "user_id",
     "wellbeing_logs": "user_id",      # stream F: wellbeing marks (N3)
+    "apple_health_links": "user_id",  # Apple Health is on (lib/apple_health.py)
+    "health_days": "user_id",         # steps a day, from Apple Health
+    "health_workouts": "user_id",     # workouts, from Apple Health
 }
 
 # Columns of otherwise-kept tables that are derived from health data and
@@ -253,7 +256,7 @@ def has_health_consent(conn, user_id: int) -> bool:
 
 
 def set_consent(conn, user_id: int, status: str, kind: str = HEALTH,
-                commit: bool = True) -> None:
+                commit: bool = True, version: str = HEALTH_CONSENT_VERSION) -> None:
     """Record a decision (granted / declined / revoked) with the text version."""
     with conn.cursor() as cur:
         cur.execute(
@@ -263,7 +266,7 @@ def set_consent(conn, user_id: int, status: str, kind: str = HEALTH,
                    status = EXCLUDED.status,
                    text_version = EXCLUDED.text_version,
                    decided_at = EXCLUDED.decided_at""",
-            (user_id, kind, status, HEALTH_CONSENT_VERSION),
+            (user_id, kind, status, version),
         )
     if commit:
         conn.commit()
@@ -321,6 +324,9 @@ def delete_health_data(conn, user_id: int, commit: bool = True) -> dict[str, int
     discussed symptoms; it expires in an hour anyway)."""
     counts: dict[str, int] = {}
     with conn.cursor() as cur:
+        if _table_exists(cur, "apple_health_links"):
+            from lib import apple_health
+            apple_health.forget(conn, user_id, weights=True)
         for table, col in HEALTH_TABLES.items():
             if not _table_exists(cur, table):
                 continue
@@ -454,6 +460,8 @@ def _erase(conn, user_id, uncertain=None, *, now=None):
                             "AND state IN ('active','failed') AND expires_at > now()", (user_id,))
                 if uncertain or cur.rowcount:
                     counts["cancel_pending"] = 1
+            # First, as in lib/apple_health.py: a sync running now ends before this or finds no profile.
+            cur.execute("SELECT 1 FROM user_profiles WHERE user_id = %s FOR UPDATE", (user_id,))
             for table, col in deletable_tables():
                 if not _table_exists(cur, table):
                     continue

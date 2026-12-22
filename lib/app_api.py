@@ -254,6 +254,8 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         prem.get("active") or prem.get("paid"))
     until = prem.get("until")
     max_days, lock_days = _history_policy(ctx)
+    from lib import apple_health
+    health_ready = not age_required and apple_health.available(ctx.profile, ctx.user_id)
     from lib.identity import has_telegram
     try:
         from lib import apple_login
@@ -306,7 +308,10 @@ def act_me(ctx: Ctx, body: dict) -> Result:
                     "trial": prem.get("source") == "trial" and not prem.get("paid")},
         "history": {"max_days": max_days, "lock_days": lock_days},
         "features": {f: flags.is_enabled(f, ctx.user_id)
-                     for f in ("wellbeing", "memory", "routine", "billing", "insights")},
+                     for f in ("wellbeing", "memory", "routine", "billing", "insights")}
+        | {"apple_health": health_ready},
+        # The iPhone app reads Apple Health only while this is true.
+        "apple_health_on": health_ready and apple_health.link(ctx.conn, ctx.user_id) is not None,
     }
 
 
@@ -386,8 +391,9 @@ def act_progress(ctx: Ctx, body: dict) -> Result:
     """The Progress screen: ``{period: week|month|all|range, from?, to?}``
     (lib/progress.py ``bounds``)."""
     from lib import progress
+    from lib.datehelpers import user_tz
     from lib.database import get_streak
-    got = progress.bounds(ctx.conn, ctx.user_id, body, ctx.today())
+    got = progress.bounds(ctx.conn, ctx.user_id, body, ctx.today(), user_tz(ctx.profile or {}).key)
     if got is None:
         return err(400, "bad_request")
     period, frm, to = got
@@ -399,6 +405,12 @@ def act_progress(ctx: Ctx, body: dict) -> Result:
     else:
         # A past range: its own longest run of days with entries.
         streak = progress.longest_run([d["date"] for d in s["kcal_by_day"]])
+    from lib import apple_health
+    if apple_health.available(ctx.profile, ctx.user_id):
+        moved = apple_health.activity(ctx.conn, ctx.user_id, frm, to, ctx.today(),
+                                      keep=lambda d: not _locked(ctx, d, lock_days))
+        if moved:
+            s["activity"] = moved
     return 200, {"period": period, "from": frm, "to": to, "streak": streak, **s}
 
 
@@ -1594,7 +1606,8 @@ def _training_json(ctx: Ctx) -> dict:
     return {
         "days": sorted(days),
         "today": {"date": today, "scheduled": scheduled, "mark": mark,
-                  "trained": mark if mark is not None else scheduled},
+                  "trained": mark if mark is not None else scheduled,
+                  "from_health": mark is True and targets.mark_source(ctx.conn, ctx.user_id, today) == "health"},
         "bonus_kcal": 0 if ctx.profile.get("_protected") else targets.bonus(ctx.profile)["kcal"],
     }
 
@@ -2202,3 +2215,7 @@ ACTIONS.update({"label_read": product_labels.read, "label_save": product_labels.
                 "food_search": open_food.matching})
 
 ACTIONS["nutrition_targets_set"] = manual_nutrition.set_targets
+
+from lib import apple_health as _apple_health  # noqa: E402
+
+ACTIONS.update(_apple_health.ACTIONS)

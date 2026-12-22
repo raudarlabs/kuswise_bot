@@ -439,6 +439,16 @@ def test_weekly_checkin_failed_send_is_retried_not_stamped(monkeypatch):
     assert out["failed"] == 1 and log == [("send", 2)]
 
 
+def test_weekly_checkin_asks_nothing_when_apple_health_has_the_weight(monkeypatch):
+    from lib import apple_health
+    mod, log = _weekly_setup(monkeypatch, [
+        {"user_id": 2, "lang": "uk", "awaiting_input_type": None, "local_date": None},
+    ])
+    monkeypatch.setattr(apple_health, "fresh_weight", lambda conn, uid: True)
+    out = mod.run_weekly_checkin()
+    assert log == [("stamp", 2)] and out["recaps_sent"] == 1
+
+
 def test_vercel_json_schedules_and_max_duration():
     import json
     cfg = json.load(open(os.path.join(_ROOT, "vercel.json")))

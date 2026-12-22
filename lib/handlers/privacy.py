@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 import httpx
 
 from lib import i18n as i18n_mod
-from lib import privacy
+from lib import apple_health, privacy
 from lib.database import consume_quota, profile_is_complete, set_awaiting_input
 from lib.log import error
 from lib.telegram_helpers import (
@@ -130,7 +130,10 @@ def send_privacy(conn, chat_id: int, user_id: int, profile) -> None:
         row = [_btn(_t("privacy.btn_revoke", profile), f"{PREFIX}hc:rv")]
     else:
         row = [_btn(_t("privacy.btn_health", profile), f"{PREFIX}hc:ask")]
-    send_message(chat_id, _t("privacy.short", profile, **privacy.legal_values()),
+    text = _t("privacy.short", profile, **privacy.legal_values())
+    if apple_health.available(profile, user_id):
+        text += "\n\n" + _t("privacy.apple_health", profile)
+    send_message(chat_id, text,
                  reply_markup={"inline_keyboard": [row]})
 
 
@@ -280,7 +283,10 @@ def handle_privacy_callback(conn, cb: dict) -> None:
         send_message(chat_id, _t("consent.health.deleted_existing", profile))
         return
     if action == "rv":
-        send_message(chat_id, _t("consent.health.revoke_confirm", profile), reply_markup={
+        text = _t("consent.health.revoke_confirm", profile)
+        if apple_health.link(conn, user_id):
+            text += "\n\n" + _t("consent.health.revoke_apple", profile)
+        send_message(chat_id, text, reply_markup={
             "inline_keyboard": [
                 [_btn(_t("consent.health.btn_revoke_yes", profile), f"{PREFIX}hc:rvy")],
                 [_btn(_t("consent.health.btn_revoke_no", profile), f"{PREFIX}hc:rvn")],

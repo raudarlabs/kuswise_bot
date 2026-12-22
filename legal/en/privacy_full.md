@@ -27,6 +27,8 @@ Data contact: {support_contact}.
 
 We never see bank cards or payment details: Stars are bought and spent inside Telegram.
 
+**Apple Health (iPhone only, optional).** After separate consent the app reads from Apple Health and sends us, for the last 30 days: your weight (the first weigh-in of a day), daily step count, and the type, day and length of workouts. We do not read burned calories, heart rate, sleep or anything else, and we write nothing there. We use this data only for your diary: to show weight and movement in Progress, to update your norm from your weight and to account for a training day. We do not pass it to OpenAI, advertising or analytics services, do not use it for advertising and do not sell it. OpenAI receives only the daily calorie and nutrient norm, which we work out from your weight and the training day, among other things. We keep it until you switch Apple Health off in "Profile → Body, goal & health → Apple Health", withdraw your health-data consent or delete your account. When you switch it off, steps and workouts are deleted at once, and weight if you tick it; when you withdraw consent, all of it is deleted. If there is no weight entered in KusWise, the last weight stays in the profile to work out the norm. Access to Apple Health itself is changed in the Health app on iPhone.
+
 ## 3. Why, and on what legal basis
 
 | Purpose | Basis |

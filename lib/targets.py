@@ -6,7 +6,8 @@ gets ``TRAINING_KCAL_PER_KG`` × current weight on top — roughly one hour of
 ordinary strength training — mostly as carbohydrates.
 
 A day is a training day when the user marked it with the
-"🏋️ Training today" button (``training_marks``), otherwise when its weekday
+"🏋️ Training today" button or Apple Health had a workout
+(``training_marks``, lib/apple_health.py), otherwise when its weekday
 is one of the usual training days (``training_prefs.days``, Monday = 0).
 """
 from __future__ import annotations
@@ -84,11 +85,25 @@ def get_mark(conn, user_id: int, day: str) -> bool | None:
         return None
 
 
+def mark_source(conn, user_id: int, day: str) -> str | None:
+    """Who marked the day: ``user`` (the button) or ``health`` (a workout in
+    Apple Health, lib/apple_health.py)."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT source FROM training_marks WHERE user_id = %s AND date = %s", (user_id, day))
+            row = cur.fetchone()
+        return row[0] if row else None
+    except Exception as exc:
+        error("training_source_read_failed", exc=exc, user_id=user_id)
+        _rollback(conn)
+        return None
+
+
 def set_mark(conn, user_id: int, day: str, trained: bool) -> None:
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO training_marks (user_id, date, trained, updated_at) VALUES (%s, %s, %s, NOW())
-               ON CONFLICT (user_id, date) DO UPDATE SET trained = EXCLUDED.trained, updated_at = NOW()""",
+               ON CONFLICT (user_id, date) DO UPDATE SET trained = EXCLUDED.trained, source = 'user', updated_at = NOW()""",
             (user_id, day, bool(trained)),
         )
     conn.commit()
@@ -220,7 +235,13 @@ def profile_for_day(conn, user_id: int, profile: dict | None, day: str | None = 
     except Exception as exc:
         error("training_profile_for_day_failed", exc=exc, user_id=user_id)
         return p
-    return profile_with(p, tg["training"])
+    out = profile_with(p, tg["training"])
+    if out.get("training_day"):
+        from lib.datehelpers import today_str_user
+        # A workout from Apple Health is not mentioned in AI prompts.
+        if mark_source(conn, user_id, day or today_str_user(p)) == "health":
+            out["_training_from_health"] = True
+    return out
 
 
 def profile_with(profile: dict | None, training: bool) -> dict:

@@ -618,6 +618,7 @@ PROFILE_COLUMNS = [
     "last_nudge_sent_at", "nudge_optout",
     "blocked_at", "last_morning_sent_at", "activation_step",
     "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev", "activity_level",
+    "weight_from_health",
 ]
 
 
@@ -668,14 +669,18 @@ _ALLOWED_PROFILE_FIELDS = {
     # 2026-05: stamped by the mid-onboarding rescue script after sending
     # the "one step away" kicker, so re-runs are idempotent.
     "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
+    # lib/apple_health.py: the weight came from Apple Health.
+    "weight_from_health",
 }
 
 
-def update_profile(conn, user_id: int, **fields) -> None:
+def update_profile(conn, user_id: int, *, commit: bool = True, **fields) -> None:
     """Update one or more profile fields. Whitelisted columns only."""
     fields = {k: v for k, v in fields.items() if k in _ALLOWED_PROFILE_FIELDS}
     if not fields:
         return
+    if "weight_kg" in fields:
+        fields.setdefault("weight_from_health", False)  # entered in KusWise
     from lib.age_policy import pilot, teen, valid
     if pilot(user_id) and fields.keys() & {
         "age", "goal", "target_weight_kg", "weekly_delta_kg", "daily_calorie_target",
@@ -695,7 +700,12 @@ def update_profile(conn, user_id: int, **fields) -> None:
     values = list(fields.values()) + [user_id]
     with conn.cursor() as cur:
         cur.execute(f"UPDATE user_profiles SET {sets} WHERE user_id = %s", values)
-    conn.commit()
+    if type(fields.get("age")) is int and fields["age"] < 18:
+        from lib import apple_health  # adults only: what an account had goes
+        if apple_health.link(conn, user_id):
+            apple_health.forget(conn, user_id, weights=True)
+    if commit:
+        conn.commit()
 
 
 def profile_is_complete(profile: Optional[dict]) -> bool:
@@ -705,8 +715,10 @@ def profile_is_complete(profile: Optional[dict]) -> bool:
 
 def delete_user_all_data(conn, user_id: int) -> bool:
     """Delete a user and all their data. Returns True if the user existed."""
+    from lib.privacy import HEALTH_TABLES
     with conn.cursor() as cur:
         for table in (
+            *HEALTH_TABLES, "training_marks", "user_consents",
             "pending_photos", "pending_analyses", "chat_sessions", "saved_chats", "app_plans",
             "daily_recommendations", "daily_logs", "meals", "user_profiles",
             "water_logs", "water_prefs", "weight_history",
@@ -1641,7 +1653,7 @@ def set_water_target(conn, user_id: int, target_ml: int, overridden: bool = True
     conn.commit()
 
 
-def upsert_water_target_from_profile(conn, user_id: int, weight_kg: float) -> int:
+def upsert_water_target_from_profile(conn, user_id: int, weight_kg: float, commit: bool = True) -> int:
     """Compute estimated target; upsert only if row missing or not user-overridden."""
     if not weight_kg:
         return get_water_target(conn, user_id)
@@ -1659,7 +1671,8 @@ def upsert_water_target_from_profile(conn, user_id: int, weight_kg: float) -> in
                WHERE water_prefs.target_overridden = 0""",
             (user_id, estimated, _now_iso()),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
     return estimated
 
 
@@ -1753,16 +1766,18 @@ def insert_weight(conn, user_id: int, weight_kg: float, source: str = "manual") 
     conn.commit()
 
 
-def get_weight_history(conn, user_id: int, limit: int = 20) -> list[dict]:
+def get_weight_history(conn, user_id: int, limit: int = 20, imported: bool = True) -> list[dict]:
+    """Newest first. ``health_day``: the local day of a weigh-in from Apple
+    Health; ``imported=False`` leaves those out (a picture made to be shared)."""
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT weight_kg, source, recorded_at FROM weight_history
-               WHERE user_id = %s
+            f"""SELECT weight_kg, source, recorded_at, health_day FROM weight_history
+               WHERE user_id = %s{"" if imported else " AND health_day IS NULL"}
                ORDER BY recorded_at DESC LIMIT %s""",
             (user_id, int(limit)),
         )
         rows = cur.fetchall()
-    return [{"weight_kg": r[0], "source": r[1], "recorded_at": r[2]} for r in rows]
+    return [{"weight_kg": r[0], "source": r[1], "recorded_at": r[2], "health_day": r[3]} for r in rows]
 
 
 def set_awaiting_input(conn, user_id: int, input_type: Optional[str]) -> None:
@@ -3172,6 +3187,7 @@ def get_weight_outcomes(conn, days: int = 30) -> dict:
                      REGR_SLOPE(weight_kg, EXTRACT(EPOCH FROM recorded_at)) AS slope_per_sec
               FROM weight_history
               WHERE recorded_at > NOW() - INTERVAL '{int(days)} days'
+                AND health_day IS NULL  -- Apple Health is not for our statistics
               GROUP BY user_id
               HAVING COUNT(*) >= 2
             )
@@ -3180,7 +3196,7 @@ def get_weight_outcomes(conn, days: int = 30) -> dict:
             FROM series s
             JOIN user_profiles p ON p.user_id = s.user_id
             WHERE p.target_weight_kg IS NOT NULL
-              AND p.goal IN ('lose', 'gain')
+              AND p.goal IN ('lose', 'gain') AND NOT p.weight_from_health
             """
         )
         rows = cur.fetchall()
@@ -3223,7 +3239,7 @@ def get_recent_events(conn, limit: int = 50) -> list[dict]:
             UNION ALL
             ( SELECT 'weight'::text, user_id, recorded_at,
                      weight_kg::text
-              FROM weight_history
+              FROM weight_history WHERE health_day IS NULL
               ORDER BY recorded_at DESC LIMIT {int(limit)} )
             UNION ALL
             ( SELECT 'nudge'::text, user_id, last_nudge_sent_at::timestamptz,

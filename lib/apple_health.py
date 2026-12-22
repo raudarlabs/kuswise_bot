@@ -1,0 +1,416 @@
+"""Apple Health: what the iPhone app reads there and how KusWise uses it.
+
+The phone reads, the server never does. The app sends the last days (``sync``)
+each time it opens; the server replaces what it knew about them, so sending the
+same window again changes nothing.
+
+One rule for each kind of data:
+
+* **Weight** becomes a normal weigh-in, one a day: the first, usually the
+  morning one. A weigh-in entered in KusWise on that day wins. The newest one
+  updates the profile's weight and the norm, unless the user set their own norm.
+* **Workouts** decide whether the day is a training day, so the usual training
+  bonus is added on the days that really had one (``trains``). The user's own
+  "training today" button always wins. Days before the connection keep the norm
+  they had.
+* **Steps** are only shown.
+
+Burned calories are not read at all: watches miss by about a quarter, the body
+makes up for part of them, and the bonus already covers a workout.
+
+Apple's rules: nothing from here goes to an AI provider (``config
+.profile_summary_line``, ``memory.HistoryTools``), to analytics, or into
+messages the bot sends on its own. AI does see the day's norm, as in the app,
+and the norm follows the weight: the connect screen and the policy say so. Adults only. Consent is its own kind (``CONSENT``) and
+switching off deletes the data.
+"""
+from __future__ import annotations
+
+import math
+import re
+from datetime import date, datetime, timedelta, timezone
+
+from lib import flags
+
+FLAG = "apple_health"
+CONSENT = "apple_health"
+CONSENT_VERSION = "2026-12-22"  # the text on the app's connect screen; change them together
+WINDOW_MAX = 31              # days in one sync (iOS may share only the last 30)
+WORKOUTS_MAX = 200           # in one sync
+SOURCE = "apple_health"      # weight_history.source
+
+# A day counts as a training day from this many minutes of real training.
+TRAIN_MINUTES = 30
+GENTLE = frozenset({"walking", "yoga", "stretching", "breathing", "golf", "other"})
+KINDS = frozenset({
+    "walking", "running", "cycling", "swimming", "strength", "hiit", "hiking", "yoga",
+    "pilates", "dance", "rowing", "elliptical", "stairs", "team_sport", "racket", "martial",
+    "water", "multisport", "winter", "climbing", "stretching", "breathing", "golf", "other",
+})
+_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+
+
+def available(profile: dict | None, user_id: int) -> bool:
+    age = (profile or {}).get("age")
+    return (flags.is_enabled(FLAG, user_id) and type(age) is int and age >= 18
+            and not (profile or {}).get("_protected"))
+
+
+# ---------- reading the request ----------
+
+def _day(value) -> str | None:
+    try:
+        return date.fromisoformat(value).isoformat() if isinstance(value, str) and len(value) == 10 else None
+    except ValueError:
+        return None
+
+
+def _number(value, low: float, high: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value) if low <= value <= high else None
+
+
+def parse(body: dict, today: str) -> dict | None:
+    """The sync request, checked. None = a bad request. A single odd record
+    (a negative weight, an unknown day) is skipped, not the whole sync."""
+    frm, to = _day(body.get("from")), _day(body.get("to"))
+    limit = date.fromisoformat(today)
+    if not frm or not to or frm > to or to > (limit + timedelta(days=1)).isoformat():
+        return None
+    if frm < (limit - timedelta(days=WINDOW_MAX)).isoformat():
+        return None
+    raw = {k: body.get(k, []) for k in ("days", "workouts", "weights")}
+    if not all(isinstance(v, list) and all(isinstance(x, dict) for x in v) for v in raw.values()):
+        return None
+    if len(raw["days"]) > WINDOW_MAX + 2 or len(raw["weights"]) > WINDOW_MAX + 2 or len(raw["workouts"]) > WORKOUTS_MAX:
+        return None
+
+    def inside(value) -> str | None:
+        d = _day(value)
+        return d if d and frm <= d <= to else None
+
+    days, workouts, weights = {}, {}, {}
+    for x in raw["days"]:
+        d = inside(x.get("date"))
+        steps = _number(x.get("steps"), 1, 200_000)
+        if d and steps:
+            days[d] = round(steps)
+    for x in raw["workouts"]:
+        d, minutes = inside(x.get("date")), _number(x.get("minutes"), 1, 24 * 60)
+        wid = x.get("id")
+        if d and minutes and isinstance(wid, str) and _ID_RE.match(wid):
+            kind = x.get("kind")
+            workouts[wid] = (d, kind if isinstance(kind, str) and kind in KINDS else "other", round(minutes))
+    now = datetime.now(timezone.utc)
+    for x in raw["weights"]:
+        d, kg = inside(x.get("date")), _number(x.get("kg"), 30, 300)
+        try:
+            at = datetime.fromisoformat(str(x.get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if not d or not kg or at.tzinfo is None or at > now + timedelta(minutes=5):
+            continue
+        if abs((at.date() - date.fromisoformat(d)).days) > 1:
+            continue
+        if d not in weights or at < weights[d][0]:
+            weights[d] = (at, round(kg, 1))
+    return {"from": frm, "to": to, "days": days, "workouts": workouts, "weights": weights}
+
+
+def trains(workouts: list[tuple]) -> bool:
+    """Is a day with these ``(kind, minutes)`` a training day?"""
+    return sum(minutes for kind, minutes in workouts if kind not in GENTLE) >= TRAIN_MINUTES
+
+
+# ---------- on / off ----------
+
+def link(conn, user_id: int) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT since, synced_at FROM apple_health_links WHERE user_id = %s", (user_id,))
+        row = cur.fetchone()
+    return {"since": row[0], "synced_at": row[1]} if row else None
+
+
+def connect(conn, user_id: int, today: str) -> None:
+    from lib import privacy
+    try:
+        with conn.cursor() as cur:
+            if _lock_profile(cur, user_id):
+                privacy.set_consent(conn, user_id, privacy.STATUS_GRANTED, kind=CONSENT, commit=False,
+                                    version=CONSENT_VERSION)
+                cur.execute("INSERT INTO apple_health_links (user_id, since) VALUES (%s, %s) "
+                            "ON CONFLICT (user_id) DO NOTHING", (user_id, today))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def forget(conn, user_id: int, weights: bool) -> None:
+    """Switch off and delete what came from Apple Health (no commit).
+
+    ``weights``: the imported weigh-ins too. The profile goes back to the last
+    weight entered in KusWise; without one it keeps its weight, the norm needs it."""
+    from lib import privacy
+    with conn.cursor() as cur:
+        profile = _lock_profile(cur, user_id)
+        for table in ("apple_health_links", "health_days", "health_workouts"):
+            cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
+        cur.execute("DELETE FROM training_marks WHERE user_id = %s AND source = 'health'", (user_id,))
+        cur.execute("UPDATE user_consents SET status = %s, decided_at = now() "
+                    "WHERE user_id = %s AND kind = %s AND status = %s",
+                    (privacy.STATUS_REVOKED, user_id, CONSENT, privacy.STATUS_GRANTED))
+        if weights:
+            cur.execute("DELETE FROM weight_history WHERE user_id = %s AND health_day IS NOT NULL", (user_id,))
+            if profile:
+                _settle_weight(conn, cur, user_id, profile)
+
+
+def disconnect(conn, user_id: int, weights: bool = False) -> None:
+    try:
+        forget(conn, user_id, weights)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+_PROFILE = ("goal", "target_weight_kg", "age", "daily_calorie_target", "recommended_calorie_target",
+            "weight_kg", "weight_from_health")
+
+
+def _lock_profile(cur, user_id: int) -> dict | None:
+    """The profile as it is now, locked until the commit. Everything that writes
+    or deletes this data takes the lock first (also ``privacy``), so a sync
+    cannot bring back what a deletion removed or undo a weight just typed."""
+    cur.execute(f"SELECT {', '.join(_PROFILE)} FROM user_profiles WHERE user_id = %s FOR UPDATE", (user_id,))
+    row = cur.fetchone()
+    return dict(zip(_PROFILE, row)) if row else None
+
+
+# ---------- sync ----------
+
+def sync(conn, user_id: int, data: dict, tz: str) -> bool:
+    """Store one window. False when Apple Health is switched off here (another
+    device did it): then nothing is saved."""
+    try:
+        with conn.cursor() as cur:
+            profile = _lock_profile(cur, user_id)
+            cur.execute("SELECT since FROM apple_health_links WHERE user_id = %s", (user_id,))
+            row = cur.fetchone()
+            if not row or not profile:
+                conn.rollback()
+                return False
+            _save_days(cur, user_id, data["days"])
+            _save_workouts(cur, user_id, data)
+            _mark_training(cur, user_id, max(row[0], data["from"]), data["to"])
+            if data["weights"]:
+                _save_weights(cur, user_id, data, tz)
+                _settle_weight(conn, cur, user_id, profile, since=row[0])
+            cur.execute("UPDATE apple_health_links SET synced_at = now() WHERE user_id = %s", (user_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return True
+
+
+def _save_days(cur, user_id: int, days: dict) -> None:
+    for d, steps in days.items():
+        cur.execute(
+            """INSERT INTO health_days (user_id, date, steps) VALUES (%s, %s, %s)
+               ON CONFLICT (user_id, date) DO UPDATE SET steps = EXCLUDED.steps, updated_at = now()""",
+            (user_id, d, steps))
+
+
+def _save_workouts(cur, user_id: int, data: dict) -> None:
+    """The window's workouts replace the stored ones. An empty list changes
+    nothing: iOS answers the same way when the user closed the access."""
+    if not data["workouts"]:
+        return
+    cur.execute("DELETE FROM health_workouts WHERE user_id = %s AND ((date >= %s AND date <= %s) OR workout_id = ANY(%s))",
+                (user_id, data["from"], data["to"], list(data["workouts"])))
+    for wid, (d, kind, minutes) in data["workouts"].items():
+        cur.execute("INSERT INTO health_workouts (user_id, workout_id, date, kind, minutes) "
+                    "VALUES (%s, %s, %s, %s, %s)", (user_id, wid, d, kind, minutes))
+
+
+def _mark_training(cur, user_id: int, frm: str, to: str) -> None:
+    cur.execute("SELECT date, kind, minutes FROM health_workouts "
+                "WHERE user_id = %s AND date >= %s AND date <= %s", (user_id, frm, to))
+    by_day: dict[str, list] = {}
+    for d, *workout in cur.fetchall():
+        by_day.setdefault(d, []).append(tuple(workout))
+    trained = [d for d, workouts in by_day.items() if trains(workouts)]
+    cur.execute("DELETE FROM training_marks WHERE user_id = %s AND source = 'health' "
+                "AND date >= %s AND date <= %s AND NOT (date = ANY(%s))", (user_id, frm, to, trained))
+    for d in trained:
+        cur.execute("INSERT INTO training_marks (user_id, date, trained, source) VALUES (%s, %s, TRUE, 'health') "
+                    "ON CONFLICT (user_id, date) DO NOTHING", (user_id, d))
+
+
+def _save_weights(cur, user_id: int, data: dict, tz: str) -> None:
+    """The window's weigh-ins replace the imported ones in it, so one deleted
+    in Apple Health goes here too (not when the list is empty, as above)."""
+    cur.execute("SELECT DISTINCT (recorded_at AT TIME ZONE %s)::date::text FROM weight_history "
+                "WHERE user_id = %s AND health_day IS NULL", (tz, user_id))
+    typed = {row[0] for row in cur.fetchall()}
+    weights = {d: w for d, w in data["weights"].items() if d not in typed}
+    # By time too: after a time zone change the same weigh-in may have another day.
+    cur.execute("DELETE FROM weight_history WHERE user_id = %s AND health_day IS NOT NULL "
+                "AND ((health_day >= %s AND health_day <= %s) OR recorded_at >= %s) AND NOT (health_day = ANY(%s))",
+                (user_id, data["from"], data["to"], min(at for at, _ in data["weights"].values()), list(weights)))
+    for d, (at, kg) in weights.items():
+        cur.execute(
+            """INSERT INTO weight_history (user_id, weight_kg, source, recorded_at, health_day)
+               VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (user_id, health_day) WHERE health_day IS NOT NULL
+               DO UPDATE SET weight_kg = EXCLUDED.weight_kg, recorded_at = EXCLUDED.recorded_at""",
+            (user_id, kg, SOURCE, at, d))
+
+
+def _settle_weight(conn, cur, user_id: int, profile: dict, since: str = "") -> None:
+    """The profile follows the newest weigh-in when that one is from Apple
+    Health, or when the profile's weight was and is no longer the newest."""
+    cur.execute("SELECT weight_kg, health_day FROM weight_history WHERE user_id = %s "
+                "ORDER BY recorded_at DESC, id DESC LIMIT 1", (user_id,))
+    row = cur.fetchone()
+    if not row:
+        return
+    kg, day = round(float(row[0]), 1), row[1]
+    old, from_health = profile["weight_kg"], profile["weight_from_health"]
+    if day is None and not from_health:
+        return
+    if day and old and not from_health:
+        # The chat's first questions used to save the weight only in the profile.
+        # Its date is unknown: a weigh-in from before the connection may be older.
+        cur.execute("SELECT 1 FROM weight_history WHERE user_id = %s AND health_day IS NULL LIMIT 1", (user_id,))
+        if day < since and not cur.fetchone():
+            return
+    if old is None or round(float(old), 1) != kg or from_health != bool(day):
+        _apply_weight(conn, user_id, profile, kg, bool(day))
+
+
+def _apply_weight(conn, user_id: int, profile: dict, kg: float, from_health: bool) -> None:
+    """The new weight moves the norm only when the norm is ours: a number the
+    user chose stays (recognised as in ``targets.recompute_norm``). No commit."""
+    from lib.config import calorie_target_from_profile
+    from lib.database import update_profile, upsert_water_target_from_profile
+    from lib.diary import PLACEHOLDER_CAL_TARGET
+    goal, target_weight, age = profile["goal"] or "maintain", profile["target_weight_kg"], profile["age"]
+    fields = {"weight_kg": kg, "weight_from_health": from_health}
+    if profile["goal"]:
+        recommended, old = profile["recommended_calorie_target"], profile["weight_kg"]
+        ours = {None, 0, recommended or PLACEHOLDER_CAL_TARGET}
+        if old:
+            ours.add(calorie_target_from_profile(float(old), goal, target_weight, age))
+        new = calorie_target_from_profile(kg, goal, target_weight, age)
+        fields["recommended_calorie_target"] = new
+        if profile["daily_calorie_target"] in ours:
+            fields["daily_calorie_target"] = new
+    update_profile(conn, user_id, commit=False, **fields)
+    upsert_water_target_from_profile(conn, user_id, kg, commit=False)
+
+
+# ---------- reading back ----------
+
+def _rows(conn, user_id: int, frm: str, to: str) -> tuple[list, list]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT date, steps FROM health_days WHERE user_id = %s "
+                    "AND date >= %s AND date <= %s ORDER BY date", (user_id, frm, to))
+        days = cur.fetchall()
+        cur.execute("SELECT date, kind, minutes FROM health_workouts WHERE user_id = %s "
+                    "AND date >= %s AND date <= %s ORDER BY date, workout_id", (user_id, frm, to))
+        return days, cur.fetchall()
+
+
+def activity(conn, user_id: int, frm: str, to: str, today: str, keep=lambda d: True) -> dict | None:
+    """Movement in a period for the Progress screen; None when there is none.
+    Averages skip today: it is not over yet."""
+    days, workouts = _rows(conn, user_id, frm, to)
+    days = [r for r in days if keep(r[0])]
+    workouts = [r for r in workouts if keep(r[0])]
+    if not days and not workouts:
+        return None
+    full = [r[1] for r in days if r[0] < today] or [r[1] for r in days]
+    return {
+        "avg_steps": round(sum(full) / len(full)) if full else None,
+        "steps_by_day": [{"date": r[0], "steps": r[1]} for r in days],
+        "workouts": len(workouts),
+        "workout_minutes": sum(r[2] for r in workouts),
+    }
+
+
+def status(conn, user_id: int, profile: dict, today: str) -> dict:
+    """The «Apple Health» screen: the switch, today and the last week."""
+    if not available(profile, user_id):
+        return {"available": False, "on": False}
+    got = link(conn, user_id)
+    if not got:
+        return {"available": True, "on": False}
+    week = (date.fromisoformat(today) - timedelta(days=6)).isoformat()
+    days, workouts = _rows(conn, user_id, week, today)
+    steps = next((r[1] for r in days if r[0] == today), None)
+    with conn.cursor() as cur:
+        cur.execute("SELECT weight_kg, health_day FROM weight_history WHERE user_id = %s AND health_day IS NOT NULL "
+                    "ORDER BY recorded_at DESC LIMIT 1", (user_id,))
+        weight = cur.fetchone()
+        cur.execute("SELECT 1 FROM training_marks WHERE user_id = %s AND date = %s AND source = 'health'", (user_id, today))
+        marked = cur.fetchone() is not None
+    return {
+        "available": True, "on": True, "since": got["since"],
+        "synced_at": got["synced_at"].isoformat() if got["synced_at"] else None,
+        "today": {"steps": steps, "training_from_health": marked},
+        "workouts": [{"date": r[0], "kind": r[1], "minutes": r[2]} for r in reversed(workouts)][:10],
+        "week": activity(conn, user_id, week, today, today),
+        "weight": {"kg": round(float(weight[0]), 1), "date": weight[1]} if weight else None,
+    }
+
+
+def fresh_weight(conn, user_id: int, days: int = 7) -> bool:
+    """A weigh-in arrived by itself lately, so the Monday question is not needed."""
+    if not flags.is_enabled(FLAG, user_id) or not link(conn, user_id):
+        return False
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM weight_history WHERE user_id = %s AND health_day IS NOT NULL "
+                    "AND recorded_at > now() - %s * interval '1 day' LIMIT 1", (user_id, days))
+        return cur.fetchone() is not None
+
+
+# ---------- app actions (lib/app_api.py ACTIONS) ----------
+
+def act_get(ctx, body: dict):
+    return 200, status(ctx.conn, ctx.user_id, ctx.profile, ctx.today())
+
+
+def act_set(ctx, body: dict):
+    """``{on: true}`` after the user agreed on the screen; ``{on: false,
+    weights?: true}`` switches off and deletes."""
+    from lib.app_api import err
+    on = body.get("on")
+    if not isinstance(on, bool):
+        return err(400, "bad_request")
+    if on:
+        if not available(ctx.profile, ctx.user_id):
+            return err(403, "unavailable")
+        connect(ctx.conn, ctx.user_id, ctx.today())
+    else:
+        disconnect(ctx.conn, ctx.user_id, body.get("weights") is True)
+    return act_get(ctx, body)
+
+
+def act_sync(ctx, body: dict):
+    from lib.app_api import err
+    from lib.datehelpers import user_tz
+    if not available(ctx.profile, ctx.user_id):
+        return err(403, "unavailable")
+    data = parse(body, ctx.today())
+    if data is None:
+        return err(400, "bad_request")
+    if not sync(ctx.conn, ctx.user_id, data, user_tz(ctx.profile).key):
+        return err(409, "conflict")
+    return act_get(ctx, body)
+
+
+ACTIONS = {"apple_health_get": act_get, "apple_health_set": act_set, "apple_health_sync": act_sync}

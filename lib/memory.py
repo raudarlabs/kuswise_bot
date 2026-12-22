@@ -426,7 +426,10 @@ class HistoryTools:
     assistant offered to remember.
     """
 
-    def __init__(self, conn, user_id: int, today: date, window_from: date | None, tz=None):
+    def __init__(self, conn, user_id: int, today: date, window_from: date | None, tz=None,
+                 imported_weights: bool = False):
+        """``imported_weights``: include weigh-ins from Apple Health. Only for
+        our own reports and charts: they are never sent to an AI provider."""
         self.conn = conn
         self.user_id = int(user_id)
         self.today = today
@@ -434,6 +437,7 @@ class HistoryTools:
         self.tz = tz
         self.locked_rows = 0
         self.proposals: list[tuple[int, str]] = []
+        self._weights_sql = "" if imported_weights else " AND health_day IS NULL"
         self._wellbeing = _wellbeing_reader()
 
     # ----- specs -----
@@ -694,7 +698,7 @@ class HistoryTools:
                 cur.execute(
                     f"""WITH z AS (SELECT {tz} AS etz)
                         SELECT COUNT(*) FROM weight_history, z
-                        WHERE user_id = %s AND {local} >= %s::date AND {local} <= %s::date""",
+                        WHERE user_id = %s AND {local} >= %s::date AND {local} <= %s::date{self._weights_sql}""",
                     (self.user_id, self.user_id, d_from.isoformat(), d_to.isoformat()),
                 )
                 row = cur.fetchone()
@@ -702,7 +706,7 @@ class HistoryTools:
             cur.execute(
                 f"""WITH z AS (SELECT {tz} AS etz)
                     SELECT {local}, weight_kg FROM weight_history, z
-                    WHERE user_id = %s AND {local} >= %s::date AND {local} <= %s::date
+                    WHERE user_id = %s AND {local} >= %s::date AND {local} <= %s::date{self._weights_sql}
                     ORDER BY recorded_at ASC LIMIT 100""",
                 (self.user_id, self.user_id, d_from.isoformat(), d_to.isoformat()),
             )
@@ -732,7 +736,8 @@ class HistoryTools:
         if visible is not None:
             reply["entries"] = self._weights(*visible)
             if not reply["entries"]:
-                reply["note"] = "no weight entries in this range"
+                reply["note"] = ("no weight entries in this range; weigh-ins from Apple Health are not "
+                                 "available to you, the user sees them in Progress")
         return reply
 
     def _t_water_log(self, date_from=None, date_to=None):

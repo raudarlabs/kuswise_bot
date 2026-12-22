@@ -380,9 +380,9 @@ def load_meals(conn, user_id: int, d_from: str, d_to: str) -> list[dict]:
     } for r in rows]
 
 
-def _history_tools(conn, user_id: int, today: date):
+def _history_tools(conn, user_id: int, today: date, imported: bool = True):
     from lib.memory import HistoryTools
-    return HistoryTools(conn, user_id, today, None)
+    return HistoryTools(conn, user_id, today, None, imported_weights=imported)
 
 
 def water_by_day(conn, user_id: int, d_from: str, d_to: str) -> dict[str, int]:
@@ -392,9 +392,10 @@ def water_by_day(conn, user_id: int, d_from: str, d_to: str) -> dict[str, int]:
     return {str(d["date"]): int(d.get("ml") or 0) for d in reply.get("days") or []}
 
 
-def weights_between(conn, user_id: int, d_from: str, d_to: str) -> list[dict]:
-    """``[{date, kg}]`` (stream H's ``weight_log`` query)."""
-    tools = _history_tools(conn, user_id, date.fromisoformat(d_to))
+def weights_between(conn, user_id: int, d_from: str, d_to: str, imported: bool = True) -> list[dict]:
+    """``[{date, kg}]`` (stream H's ``weight_log`` query). ``imported=False``
+    leaves out Apple Health: for messages that the bot sends on its own."""
+    tools = _history_tools(conn, user_id, date.fromisoformat(d_to), imported)
     reply = tools.run("weight_log", {"date_from": d_from, "date_to": d_to}) or {}
     return list(reply.get("entries") or [])
 

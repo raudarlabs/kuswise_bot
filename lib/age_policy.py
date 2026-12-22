@@ -53,6 +53,8 @@ def denied(profile, uid, action, body):
         return True
     if not (teen(old) or teen(new)):
         return False
+    if action == "apple_health_set" and body.get("on") is False:
+        return False
     # The preview exposes only reviewed routes. New adult actions stay off.
     if action not in {
         "me", "day", "month", "meal_add", "meal_photo", "meal_get", "meal_delete",
