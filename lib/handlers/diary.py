@@ -635,6 +635,9 @@ def _remember_card(conn, meal_id: int, user_id: int, resp) -> None:
 
 def _after_save(conn, user_id: int, profile: dict, analysis: dict, *, day: str | None = None) -> None:
     """Side effects the legacy ✅ Accept path has (streak, usual portions)."""
+    if not (profile or {}).get("_protected"):
+        from lib import nutrient_priority
+        nutrient_priority.record(conn, analysis)
     try:
         update_streak_for_meal(conn, user_id, day or today_str_user(profile))
     except Exception as exc:

@@ -119,7 +119,7 @@ def _rows(ctx):
             kind = diary.meal_type_for_hour(int(clock[:2])) if clock else "snack"
         out.append(dict(id=m["id"], name=name[:160], date=m["date"], type=kind,
                         minute=int(clock[:2])*60+int(clock[3:]) if clock else None,
-                        grams=round(_portion_grams_from_analysis(a) or a.get("off_amount") or 0),
+                        grams=round(_portion_grams_from_analysis(a) or a.get("off_amount") or a.get("label_amount") or 0),
                         unit="ml" if a.get("portion_unit") == "ml" else "g",
                         product=code if isinstance(code, str) and code in catalog() else None,
                         has_photo=m["id"] in photos or bool(m["photo_file_id"]),
@@ -222,7 +222,8 @@ def _prepare(ctx, item):
                 return None
             p, values = match
         nutrition = {k: round(v * amount / 100, 2) for k, v in zip(NUTRIENTS, values)}
-        return dict(dish_name=p["name"], description=p["name"], catalog_id=code,
+        return dict(**({"label_data":p["label_data"],"label_amount":amount} if p.get("label_data") else {}),
+                    dish_name=p["name"], description=p["name"], catalog_id=code,
                     portion_unit=p["unit"], estimated_portion=f"{amount} {p['unit']}",
                     ingredients=[dict(name=p["name"], estimated_grams=amount,
                                       estimated_calories=nutrition["calories"])], nutrition=nutrition), ""
@@ -233,7 +234,7 @@ def _prepare(ctx, item):
         return None
     a = diary.analysis_of_meal(m)
     a["dish_name"] = _meal_name(m)
-    base = round(_portion_grams_from_analysis(a) or a.get("off_amount") or 0)
+    base = round(_portion_grams_from_analysis(a) or a.get("off_amount") or a.get("label_amount") or 0)
     if amount != base:
         if not base or not amount:
             return None
@@ -243,6 +244,8 @@ def _prepare(ctx, item):
                 for k in ("estimated_grams", "estimated_calories"):
                     if ing.get(k):
                         ing[k] = round(float(ing[k]) * factor, 2)
+        if "label_amount" in a:
+            a["label_amount"] = amount
         if "off_amount" in a:
             a["off_amount"] = amount
         a["estimated_portion"] = f"{amount} " + ("ml" if a.get("portion_unit") == "ml" else "g")

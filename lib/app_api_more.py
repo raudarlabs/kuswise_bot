@@ -129,6 +129,7 @@ def _product_json(product: dict) -> dict:
         "serving_g": _plain_num(serving) if serving else None,
         "unit": product.get("unit", "g"),
         "source": product.get("source", "off"),
+        **product.get("label_data", {}),
     }
 
 

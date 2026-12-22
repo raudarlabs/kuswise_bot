@@ -9,12 +9,27 @@ from lib.config import (
     analyze_menu_prompt,
 )
 from lib.openai_client import chat_completion
+from lib.nutrient_values import AI_HINT
 
 
 # F-6: ambiguity threshold. If the model's top guess has confidence below
 # this AND there are 2+ candidates, surface a picker instead of forcing
 # the user to either accept or recalculate.
 CONFIDENCE_THRESHOLD = 0.85
+
+
+def _meal_json(raw):
+    obj=json.loads(_strip_fences(raw))
+    if isinstance(obj,dict):
+        # Only trusted catalogue and barcode code can set provenance.
+        for field in ("catalog_id","_source","label_data","off_amount","label_amount","manual_nutrition"):
+            obj.pop(field,None)
+        from lib.nutrient_values import validate
+        for item in obj.get("ingredients") if isinstance(obj.get("ingredients"), list) else []:
+            if isinstance(item,dict) and "details100" in item:
+                item["details100"]=validate(item["details100"])
+        return obj,json.dumps(obj,ensure_ascii=False)
+    return obj,raw
 
 
 def normalize_candidates(analysis: dict) -> list[dict]:
@@ -183,7 +198,7 @@ def analyze_photo(
         system_prompt = f"{system_prompt}\n\n{personalization_addendum}"
 
     messages = [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": system_prompt + AI_HINT},
         {
             "role": "user",
             "content": [
@@ -198,12 +213,12 @@ def analyze_photo(
 
     raw = chat_completion(
         model=OPENAI_MODEL_VISION,
-        max_output_tokens=2000 if asks else 1500,
+        max_output_tokens=2900 if asks else 2400,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
     try:
-        return json.loads(_strip_fences(raw)), raw
+        return _meal_json(raw)
     except json.JSONDecodeError:
         pass
 
@@ -215,11 +230,11 @@ def analyze_photo(
     })
     raw2 = chat_completion(
         model=OPENAI_MODEL_VISION,
-        max_output_tokens=2000 if asks else 1500,
+        max_output_tokens=2900 if asks else 2400,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
-    return json.loads(_strip_fences(raw2)), raw2
+    return _meal_json(raw2)
 
 
 def _build_modification_prompt(prior: dict, user_correction: str) -> str:
@@ -312,18 +327,18 @@ def analyze_text(
         system_prompt = f"{system_prompt}\n\n{personalization_addendum}"
 
     messages = [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": system_prompt + AI_HINT},
         {"role": "user", "content": user_prompt},
     ]
 
     raw = chat_completion(
         model=OPENAI_MODEL_TEXT,
-        max_output_tokens=2000 if asks else 1500,
+        max_output_tokens=2900 if asks else 2400,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
     try:
-        return json.loads(_strip_fences(raw)), raw
+        return _meal_json(raw)
     except json.JSONDecodeError:
         pass
 
@@ -334,11 +349,11 @@ def analyze_text(
     })
     raw2 = chat_completion(
         model=OPENAI_MODEL_TEXT,
-        max_output_tokens=2000 if asks else 1500,
+        max_output_tokens=2900 if asks else 2400,
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
-    return json.loads(_strip_fences(raw2)), raw2
+    return _meal_json(raw2)
 
 
 # ---------- F-9: menu OCR ----------

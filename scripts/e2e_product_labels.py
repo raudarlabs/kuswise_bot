@@ -69,6 +69,30 @@ def main():
             row = call("food_search", q=key)["items"][0]
             assert row["source"] == source
             call("food_save", type="lunch", items=[dict(code=row["code"], grams=100)])
+        # Nutrient review and aggregate counters
+        rich=dict(card,composition="milk",details=dict(calcium_mg=120,sat=2,sugar=4,added=0))
+        save(u,dict(card,details=dict(sugar=25)),expected=400)
+        receipt=photo(u,rich,b"new photo")["receipt"]
+        assert receipt and not labels.evidence(u,ean,dict(rich,details={"calcium_mg":140}),receipt,2)
+        assert save(u,rich)["status"]=="private"
+        assert "label_data" not in call("barcode_lookup",w,ean=ean)["product"]
+        logged=call("barcode_log",ean=ean,grams=200)
+        details=next(row["details"] for row in call("day")["meals"] if row["id"]==logged["id"])
+        assert details["values"]==dict(animal=6,plant=0,sugar=8,sat=4,calcium_mg=240,added=0),details
+        code=call("food_search",q="KusTest")["items"][0]["code"]
+        call("food_save",type="lunch",items=[dict(code=code,grams=150)])
+        assert any(row.get("details",{}).get("values",{}).get("calcium_mg")==180 for row in call("day")["meals"])
+        save(u,card)
+        assert next(row["details"] for row in call("day")["meals"] if row["id"]==logged["id"])==details
+        from lib import stage_qa, nutrient_priority
+        with patch.object(stage_qa,"active",return_value=True):
+            for n in range(5):
+                call("food_save",type="lunch",items=[dict(code="fdc171688",grams=100)])
+                gaps=nutrient_priority.backlog(conn)
+                if n<4:
+                    assert not gaps["priority"]
+            assert len(gaps["priority"])==1 and gaps["priority"][0]["hits"]==5,gaps
+            assert "added" in gaps["priority"][0]["missing"]
         print("ok independent label votes, private profiles, revisions, diary snapshots and open catalogues")
 
 

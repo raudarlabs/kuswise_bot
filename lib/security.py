@@ -85,6 +85,9 @@ def validate_analysis(analysis) -> dict | None:
         if not isinstance(item, dict):
             continue
         row = dict(item)
+        if "details100" in row:
+            from lib.nutrient_values import validate
+            row["details100"] = validate(row["details100"])
         row["name"] = str(item.get("name") or "")[:120]
         ok = True
         for key in ("estimated_grams", "estimated_calories"):

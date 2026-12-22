@@ -3,7 +3,7 @@
     "api/*.py": {
       "runtime": "@vercel/python@4.3.0",
       "maxDuration": 300,
-      "includeFiles": "public/{app/index.html,data/off-ua.json,data/off-details.json}"
+      "includeFiles": "public/{app/index.html,data/off-ua.json,data/off-details.json,data/off-estimates.json}"
     }
   },
   "crons": [

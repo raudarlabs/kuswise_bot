@@ -327,5 +327,6 @@ def product_to_analysis(product: dict, grams: float, locale: str = "en") -> dict
         "overall_assessment": "",
         # Marker so we can distinguish barcode-sourced meals later.
         "_source": {"kind": "barcode", "ean": product["ean"]},
+        **({"label_data": product["label_data"], "label_amount": grams} if product.get("label_data") else {}),
         **({"off_amount": grams} if product.get("source") == "off" else {}),
     }

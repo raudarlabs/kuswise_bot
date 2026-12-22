@@ -22,6 +22,9 @@ for name in list(USDA.values())[16:-1]:
     OFF["vitamin-" + name.split("_")[0].lower()] = name
 OFF["folates"] = "B9_ug"
 OFF.pop("vitamin-b9")
+# The OFF taxonomy uses vitamin-pp for niacin. Do not substitute folic acid
+# for total folates or phylloquinone for total vitamin K.
+OFF["vitamin-pp"] = "B3_mg"
 
 
 def finish(data):

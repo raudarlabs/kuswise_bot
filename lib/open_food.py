@@ -84,14 +84,15 @@ def resolve(ctx, token):
             return None
         n = p["per_100g"]
         c = dict(name=p["name"], brand=p["brand"], unit=p["unit"], kcal=n["calories"],
-                 protein=n["protein_g"], fat=n["fat_g"], carbs=n["carbs_g"])
+                 protein=n["protein_g"], fat=n["fat_g"], carbs=n["carbs_g"], **p.get("label_data", {}))
     else:
         return None
     if not c or key(source, code, c) != token:
         return None
     from lib.nutrient_details import table
-    row = table(source).get(code, {}) if source in SOURCES else {}
-    return dict(name=title(c), unit=c["unit"]), [c[k] for k in labels.FIELDS] + [row.get("fiber", 0), row.get("sugar", 0)]
+    row = table(source).get(code, {}) if source in SOURCES else c.get("details", {})
+    extra = {k:c[k] for k in ("composition","details") if k in c}
+    return dict(name=title(c), unit=c["unit"], label_data=extra), [c[k] for k in labels.FIELDS] + [row.get("fiber", 0), row.get("sugar", 0)]
 
 
 def local_lookup(ctx, ean):

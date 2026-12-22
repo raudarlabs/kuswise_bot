@@ -181,6 +181,7 @@ ROOT_TABLE = ("users", "user_id")
 # Tables with no per-user column, and how user ids inside them are handled.
 NON_USER_TABLES: dict[str, str] = {
     "product_gaps": "daily barcode miss counts, no account identifiers",
+    "nutrient_usage": "monthly public catalogue use counts only, no account identifiers",
     "agreed_products": "confirmed package facts only, no photos, user IDs or votes",
     "trial_markers": "pseudonymous trial only, no account id",
     "trial_marker_config": "single global key check",
