@@ -14,8 +14,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,
@@ -491,15 +489,6 @@ def handle_target_weight_input(
             return
 
     update_profile(conn, user_id, target_weight_kg=float(tw))
-    # A lower target changes the "lose" norm (it is based on the target
-    # weight). Recompute unless the user set their own calorie number.
-    if goal == "lose" and current_w is not None:
-        old_rec = profile.get("recommended_calorie_target")
-        rec = calorie_target_from_profile(float(current_w), goal, float(tw), profile.get("age"))
-        fields = {"recommended_calorie_target": rec}
-        if not profile.get("daily_calorie_target") or profile.get("daily_calorie_target") == old_rec:
-            fields["daily_calorie_target"] = rec
-        update_profile(conn, user_id, **fields)
     set_awaiting_input(conn, user_id, None)
     send_message(
         chat_id,
@@ -598,25 +587,19 @@ def handle_profile_edit_callback(conn, cb: dict, profile: dict) -> None:
         if new_goal not in _VALID_GOALS:
             answer_callback_query(cb_id, _t("toast.invalid", profile))
             return
-        weight = profile.get("weight_kg") or 70
-        new_cal = calorie_target_from_profile(float(weight), new_goal, age=profile.get("age"))
-        # Any goal change invalidates the motivation target — clear it.
-        # For lose/gain we'll prompt for a fresh one right after.
-        update_profile(
-            conn, user_id,
-            goal=new_goal,
-            daily_calorie_target=new_cal,
-            recommended_calorie_target=new_cal,
-            target_weight_kg=None,
-        )
+        from lib import energy
+        update_profile(conn, user_id, goal=new_goal, target_weight_kg=None)
+        changed = get_profile(conn, user_id) or {}
+        new_cal = energy.reference(changed) if energy.ready(changed) else None
         answer_callback_query(cb_id, _t("toast.goal_updated", profile))
-        macros = macro_gram_targets_from_profile(float(weight), new_goal, age=profile.get("age"))
+        macros = energy.macros(changed, new_cal)
         locale = i18n_mod.locale_of(profile)
         goal_label = _goal_label(new_goal, locale=locale)
         send_message(
             chat_id,
             f"{_t('goal.updated', profile, goal=goal_label)}\n"
-            + _t("profile.recompute_msg", profile, cal=new_cal, p=macros["protein"], c=macros["carbs"], f=macros["fat"]),
+            + (_t("profile.recompute_msg", profile, cal=new_cal, p=macros["protein"], c=macros["carbs"], f=macros["fat"])
+               if new_cal else _t("energy.missing", profile)),
             reply_markup=main_menu_keyboard(locale=locale),
         )
         if new_goal in ("lose", "gain"):

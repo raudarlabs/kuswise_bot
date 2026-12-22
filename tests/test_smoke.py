@@ -467,12 +467,9 @@ def test_onboarding_intro_localizes():
 
 
 def test_onboarding_ask_age_localizes():
-    """2026-12-17: age left the basic survey (it is asked in the extended
-    onboarding); the string stays for users parked on the old step and
-    carries no step counter."""
     en = i18n_mod.t("onboarding.ask_age", locale="en")
     uk = i18n_mod.t("onboarding.ask_age", locale="uk")
-    assert not en[0].isdigit() and not uk[0].isdigit()
+    assert en.startswith("3/5") and uk.startswith("3/5")
     assert "old" in en.lower()
     assert "років" in uk.lower()
 
@@ -483,8 +480,8 @@ def test_onboarding_ask_sex_is_question_one():
     on the first interaction."""
     en = i18n_mod.t("onboarding.ask_sex", locale="en")
     uk = i18n_mod.t("onboarding.ask_sex", locale="uk")
-    assert en.startswith("1/3")   # 2026-12-17: sex → weight → goal
-    assert uk.startswith("1/3")
+    assert en.startswith("1/5")
+    assert uk.startswith("1/5")
 
 
 def test_onboarding_done_format_kwargs():
@@ -4447,8 +4444,7 @@ def test_backfill_finish_onboarding_is_idempotent_on_empty():
 
 
 def test_onb_sex_callback_advances_to_awaiting_weight():
-    """2026-12-17: the basic survey is sex → weight → goal. Age moved to
-    the extended onboarding, so the sex callback goes straight to weight."""
+    """Weight is the second question after sex."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = _webhook_source(here)
@@ -4461,17 +4457,15 @@ def test_onb_sex_callback_advances_to_awaiting_weight():
     assert "ask_age" not in block
 
 
-def test_awaiting_age_text_handler_advances_to_weight():
-    """The age text handler must advance to awaiting_weight (Q3)
-    after the 2026-05 reorder. Previously it advanced to
-    awaiting_sex (Q2)."""
+def test_awaiting_age_text_handler_uses_known_weight():
+    """Continue to height unless an older profile is still missing weight."""
     import os
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = _webhook_source(here)
     after = src.split('if step == "awaiting_age":', 1)[1]
     block = after.split("\n    elif step", 1)[0]
-    assert 'onboarding_step="awaiting_weight"' in block
-    assert '_t("onboarding.ask_weight"' in block
+    assert 'next_field = "height" if profile.get("weight_kg") else "weight"' in block
+    assert 'onboarding_step="awaiting_" + next_field' in block
 
 
 def test_happy_path_finalises_without_confirm_or_tz_screens():

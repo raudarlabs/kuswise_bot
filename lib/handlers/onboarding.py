@@ -14,8 +14,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,
@@ -420,9 +418,9 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         if not (10 <= age <= 100):
             send_message(chat_id, _t("onboarding.age_range", profile))
             return
-        # 2026-05: sex moved to Q1, so age (Q2) advances to weight (Q3).
-        update_profile(conn, user_id, age=age, onboarding_step="awaiting_weight")
-        send_message(chat_id, _t("onboarding.ask_weight", profile))
+        next_field = "height" if profile.get("weight_kg") else "weight"
+        update_profile(conn, user_id, age=age, onboarding_step="awaiting_" + next_field)
+        send_message(chat_id, _t("onboarding.ask_" + next_field, profile))
 
     elif step == "awaiting_sex":
         send_message(chat_id, _t("onboarding.need_button", profile), reply_markup=sex_keyboard(locale=i18n_mod.locale_of(profile)))
@@ -435,12 +433,9 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         if not (30 <= w <= 300):
             send_message(chat_id, _t("onboarding.weight_range", profile))
             return
-        # 2026-12-17 (owner): height and trainings-per-week are no longer
-        # asked — neither fed the norm. Users already parked on those
-        # steps are still handled below.
-        update_profile(conn, user_id, weight_kg=w, onboarding_step="awaiting_goal")
-        send_message(chat_id, _t("onboarding.ask_goal", profile),
-                     reply_markup=goal_keyboard(locale=i18n_mod.locale_of(profile)))
+        next_field = "height" if profile.get("age") else "age"
+        update_profile(conn, user_id, weight_kg=w, onboarding_step="awaiting_" + next_field)
+        send_message(chat_id, _t("onboarding.ask_" + next_field, profile))
 
     elif step == "awaiting_height":
         h = _parse_int(text)
@@ -450,8 +445,9 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         if not (100 <= h <= 250):
             send_message(chat_id, _t("onboarding.height_range", profile))
             return
-        update_profile(conn, user_id, height_cm=h, onboarding_step="awaiting_gym")
-        send_message(chat_id, _t("onboarding.ask_gym", profile), reply_markup=gym_keyboard())
+        update_profile(conn, user_id, height_cm=h, onboarding_step="awaiting_goal")
+        send_message(chat_id, _t("onboarding.ask_goal", profile),
+                     reply_markup=goal_keyboard(locale=i18n_mod.locale_of(profile)))
 
     elif step == "awaiting_gym":
         send_message(chat_id, _t("onboarding.need_button", profile), reply_markup=gym_keyboard())
@@ -481,7 +477,8 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
         # finalise immediately. Same rationale as the maintain
         # branch in the goal callback: each extra step at the finish
         # line was bouncing users.
-        rec = calorie_target_from_profile(float(current_w or 70), goal, float(tw), profile.get("age"))
+        from lib.energy import reference
+        rec = reference({**profile, "goal": goal}) or 2000
         update_profile(
             conn, user_id,
             target_weight_kg=float(tw),
@@ -506,7 +503,7 @@ def handle_onboarding_text(conn, chat_id: int, user_id: int, first_name: str | N
             return
         update_profile(
             conn, user_id,
-            daily_calorie_target=cal,
+            daily_calorie_target=cal, energy_manual=True,
             onboarding_step="awaiting_tz",
         )
         send_message(chat_id, _t("onboarding.ask_tz", profile), reply_markup=tz_keyboard(prefix="onb:tz", locale=i18n_mod.locale_of(profile)))
@@ -637,7 +634,8 @@ def handle_onboarding_callback(conn, cb: dict) -> None:
         # was bouncing users at the finish line. Defaults are good
         # enough; the user can change timezone via /profile or the
         # daily_calorie_target via the same screen later.
-        rec = calorie_target_from_profile(float(updated["weight_kg"]), goal, age=updated.get("age"))
+        from lib.energy import reference
+        rec = reference({**updated, "goal": goal}) or 2000
         update_profile(
             conn, user_id,
             goal=goal,

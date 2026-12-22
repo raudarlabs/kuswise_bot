@@ -220,7 +220,7 @@ def _meal_times(ctx: Ctx, ids: list[int]) -> dict[int, Any]:
 # ------------------------------------------------------------------ reads --
 
 def act_me(ctx: Ctx, body: dict) -> Result:
-    from lib import billing, targets
+    from lib import billing, energy, targets
     from lib.database import get_streak, get_water_target
     today = ctx.today()
     day_t = targets.for_day(ctx.conn, ctx.user_id, ctx.profile, today)
@@ -266,6 +266,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
             "sugar": sugar,
             "water_ml": int(get_water_target(ctx.conn, ctx.user_id) or 2000),
         },
+        "energy_ready": energy.ready(ctx.profile),
         "training_today": bool(day_t.get("training")),
         "streak": {"days": int(streak.get("current_streak") or 0),
                    "freezes": int(streak.get("freeze_days_remaining") or 0)},
@@ -305,7 +306,12 @@ def act_day(ctx: Ctx, body: dict) -> Result:
     items += [d for d in _drafts_json(ctx) if d.get("_date") == day]
     for d in items:
         d.pop("_date", None)
+    from lib import targets
+    day_t = targets.for_day(ctx.conn, ctx.user_id, ctx.profile, day)
     return 200, {"date": day, "meals": items, "totals": totals,
+                 "targets": {"kcal": day_t["calories"], "protein": day_t["protein"],
+                             "carbs": day_t["carbs"], "fat": day_t["fat"]},
+                 "training": day_t["training"],
                  "water_ml": int(get_water_for_date(ctx.conn, ctx.user_id, day) or 0),
                  "summary": _day_summary(ctx, day)}
 
@@ -465,7 +471,7 @@ def act_weight_add(ctx: Ctx, body: dict) -> Result:
     from lib.handlers.body import _apply_new_weight
     p = ctx.profile
     _apply_new_weight(ctx.conn, ctx.user_id, kg, p.get("goal") or "maintain", "app",
-                      p.get("target_weight_kg"), p.get("age"))
+                      p.get("target_weight_kg"), p.get("age"), profile=p)
     ctx.conn.commit()
     _finish_onboarding(ctx)
     return 200, {"ok": True}
@@ -1685,7 +1691,7 @@ def act_wellbeing_add(ctx: Ctx, body: dict) -> Result:
 # ------------------------------------------------------- parity: profile --
 
 def _body_json(ctx: Ctx) -> dict:
-    from lib import goals, targets
+    from lib import energy, goals, targets
     from lib.database import get_profile, get_water_prefs
     p = get_profile(ctx.conn, ctx.user_id) or ctx.profile or {}
     water = get_water_prefs(ctx.conn, ctx.user_id) or {}
@@ -1704,6 +1710,9 @@ def _body_json(ctx: Ctx) -> dict:
     return {
         "timezone": p.get("tz") or "Europe/Kyiv",
         "sex": sex,
+        "activity": p.get("energy_activity"),
+        "manual": energy.manual(p),
+        "energy": energy.estimate(p),
         "age": int(p["age"]) if p.get("age") else None,
         "height_cm": int(p["height_cm"]) if p.get("height_cm") else None,
         "weight_kg": num(p.get("weight_kg")),
@@ -1717,6 +1726,20 @@ def _body_json(ctx: Ctx) -> dict:
         "projection": ({"weeks": proj.weeks_to_goal, "date": proj.projected_date.isoformat()}
                        if proj.reason == "ok" and proj.projected_date else None),
     }
+
+
+def act_energy_review(ctx: Ctx, body: dict) -> Result:
+    from lib.energy_review import review
+    if not ctx.profile.get("user_id"):
+        return 200, {"status": "missing"}
+    return 200, review(ctx.conn, ctx.profile)
+
+
+def act_energy_decide(ctx: Ctx, body: dict) -> Result:
+    from lib.energy_review import decide
+    if not decide(ctx.conn, ctx.user_id, body.get("token"), body.get("decision")):
+        return err(409, "expired")
+    return 200, {"ok": True}
 
 
 def act_profile_get(ctx: Ctx, body: dict) -> Result:
@@ -1734,7 +1757,7 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
     from lib import targets
     from lib.database import get_profile, set_water_target, update_profile
     from lib.datehelpers import is_valid_tz
-    keys = ("timezone", "sex", "age", "height_cm", "target_weight_kg", "weekly_delta_kg", "water_ml", "goal")
+    keys = ("activity", "timezone", "sex", "age", "height_cm", "target_weight_kg", "weekly_delta_kg", "water_ml", "goal")
     if not any(k in body for k in keys):
         return err(400, "bad_request")
     fields: dict[str, Any] = {}
@@ -1762,6 +1785,11 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
         if not isinstance(body["timezone"], str) or not is_valid_tz(body["timezone"]):
             return err(400, "bad_request")
         fields["tz"] = body["timezone"]
+    if "activity" in body:
+        from lib import energy
+        if not isinstance(body["activity"], str) or body["activity"] not in energy.ACTIVITY:
+            return err(400, "bad_request")
+        fields["energy_activity"] = body["activity"]
     if "sex" in body:
         if body["sex"] not in ("m", "f"):
             return err(400, "bad_request")
@@ -1803,7 +1831,7 @@ def act_profile_set(ctx: Ctx, body: dict) -> Result:
         update_profile(ctx.conn, ctx.user_id, **fields)
     if "water_ml" in body:
         set_water_target(ctx.conn, ctx.user_id, int(water), overridden=True)
-    if "age" in fields or "target_weight_kg" in fields or "goal" in fields:
+    if fields.keys() & {"age", "height_cm", "sex", "energy_activity", "goal"}:
         fresh = get_profile(ctx.conn, ctx.user_id) or {}
         try:
             targets.recompute_norm(ctx.conn, ctx.user_id, fresh)
@@ -1834,7 +1862,7 @@ def _finish_onboarding(ctx: Ctx) -> None:
     """The app's own onboarding (an Apple-only account): once sex, age,
     height, weight and goal are all set, compute the norm as the bot's
     onboarding does and mark the profile done."""
-    from lib.config import calorie_target_from_profile
+    from lib.energy import reference
     from lib.database import get_profile, update_profile
     p = get_profile(ctx.conn, ctx.user_id) or {}
     if (p.get("onboarding_step") != "done" and not p.get("goal")
@@ -1846,7 +1874,7 @@ def _finish_onboarding(ctx: Ctx) -> None:
     if p.get("onboarding_step") == "done" or not all(p.get(f) for f in ONBOARDING_FIELDS):
         ctx.profile = p or ctx.profile
         return
-    rec = calorie_target_from_profile(float(p["weight_kg"]), p["goal"], p.get("target_weight_kg"), p.get("age"))
+    rec = reference(p) or 2000
     update_profile(ctx.conn, ctx.user_id, recommended_calorie_target=rec, daily_calorie_target=rec,
                    onboarding_step="done")
     ctx.profile = get_profile(ctx.conn, ctx.user_id) or p
@@ -1961,6 +1989,8 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "wellbeing_day": act_wellbeing_day,
     "wellbeing_add": act_wellbeing_add,
     "profile_get": act_profile_get,
+    "energy_review": act_energy_review,
+    "energy_decide": act_energy_decide,
     "profile_set": act_profile_set,
     "meal_confirm": act_meal_confirm,
     "auth_apple_link": act_auth_apple_link,

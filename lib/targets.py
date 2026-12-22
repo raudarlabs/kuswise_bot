@@ -1,10 +1,6 @@
 """Daily calorie and macro targets, including training days.
 
-The base norm is grams per kg × goal (``lib/config.py``; for ``lose`` the
-target weight, see ``config.basis_weight``). On a training day the norm
-gets ``TRAINING_KCAL_PER_KG`` × current weight on top — roughly one hour of
-ordinary strength training — mostly as carbohydrates.
-
+The rest target uses Mifflin–St Jeor and non-workout activity.
 A day is a training day when the user marked it with the
 "🏋️ Training today" button (``training_marks``), otherwise when its weekday
 is one of the usual training days (``training_prefs.days``, Monday = 0).
@@ -13,7 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from lib import config as config_mod
+from lib import config as config_mod, energy
 from lib.log import error
 
 TRAINING_KCAL_PER_KG = 4.0
@@ -129,18 +125,15 @@ def is_training_day(days: set[int], day, mark: bool | None = None) -> bool:
 def bonus(profile: dict | None) -> dict:
     """Extra kcal / carbs / protein for one training day (current weight)."""
     w = config_mod._clamp_weight((profile or {}).get("weight_kg"))
-    kcal = int(round(w * TRAINING_KCAL_PER_KG / 10.0) * 10)
-    carbs = round(kcal * TRAINING_CARB_SHARE / 4)
-    protein = round(kcal * (1 - TRAINING_CARB_SHARE) / 4)
+    kcal = energy.rounded(w * TRAINING_KCAL_PER_KG / 10.0) * 10
+    carbs = energy.rounded(kcal * TRAINING_CARB_SHARE / 4)
+    protein = energy.rounded(kcal * (1 - TRAINING_CARB_SHARE) / 4)
     return {"kcal": kcal, "carbs": carbs, "protein": protein}
 
 
 def base_macros(profile: dict | None, daily_cal_target: int | None = None) -> dict:
     p = profile or {}
-    if p.get("weight_kg") and p.get("goal"):
-        return config_mod.macro_gram_targets_from_profile(
-            p["weight_kg"], p["goal"], p.get("target_weight_kg"), p.get("age"))
-    return config_mod.macro_gram_targets(daily_cal_target)
+    return energy.macros(p, daily_cal_target or energy.reference(p))
 
 
 def day_targets(profile: dict | None, daily_cal_target: int | None, training: bool) -> dict:
@@ -161,7 +154,7 @@ def for_day(conn, user_id: int, profile: dict | None, day: str,
             daily_cal_target: int | None = None) -> dict:
     """Targets for ``day`` (local ``YYYY-MM-DD``) with the training bonus
     when it applies. Never raises: on a DB error the day counts as rest."""
-    target = daily_cal_target if daily_cal_target is not None else (profile or {}).get("daily_calorie_target")
+    target = daily_cal_target if daily_cal_target is not None else energy.reference(profile or {})
     training = False
     if conn is not None and user_id:
         training = is_training_day(get_days(conn, user_id), day, get_mark(conn, user_id, day))
@@ -200,6 +193,9 @@ def profile_for_day(conn, user_id: int, profile: dict | None, day: str | None = 
 def profile_with(profile: dict | None, training: bool) -> dict:
     """``profile`` copy with the training bonus applied to the norm."""
     p = dict(profile or {})
+    if p.pop("training_day", False) and p.get("daily_calorie_target"):
+        p["daily_calorie_target"] -= bonus(p)["kcal"]
+    energy.apply(p)
     if training and p.get("daily_calorie_target"):
         p["daily_calorie_target"] = int(p["daily_calorie_target"]) + bonus(p)["kcal"]
         p["training_day"] = True
@@ -212,7 +208,7 @@ def macros_for(profile: dict | None) -> dict:
     profile = a rest day). Every AI prompt takes its targets from here, so the
     assistant and the app never disagree (audit 2026-12-19)."""
     p = profile or {}
-    kcal = int(p.get("daily_calorie_target") or 0) or 2000
+    kcal = (int(p.get("daily_calorie_target") or 0) if p.get("training_day") else energy.reference(p)) or 2000
     training = bool(p.get("training_day"))
     base = kcal - bonus(p)["kcal"] if training else kcal
     return day_targets(p, base, training)
@@ -229,21 +225,15 @@ def profiles_by_day(conn, user_id: int, profile: dict | None, days) -> dict[str,
 
 
 def recompute_norm(conn, user_id: int, profile: dict | None) -> int | None:
-    """Recalculate the norm after an input changed (age, target weight).
-
-    ``recommended_calorie_target`` always follows the formula; the daily
-    target follows it too unless the user set their own number (then it
-    differs from the old recommendation and is left alone). Returns the new
-    recommendation, or None when there is no weight to compute from."""
+    """Refresh the stored recommendation while retaining a manual target."""
     from lib.database import update_profile
     p = profile or {}
-    if not p.get("weight_kg"):
+    calc = energy.estimate(p)
+    if not calc:
         return None
-    rec = config_mod.calorie_target_from_profile(
-        float(p["weight_kg"]), p.get("goal") or "maintain", p.get("target_weight_kg"), p.get("age"))
-    old_rec, daily = p.get("recommended_calorie_target"), p.get("daily_calorie_target")
+    rec = calc["kcal"]
     fields = {"recommended_calorie_target": rec}
-    if not daily or daily == old_rec:
+    if not energy.manual(p):
         fields["daily_calorie_target"] = rec
     update_profile(conn, user_id, **fields)
     return rec

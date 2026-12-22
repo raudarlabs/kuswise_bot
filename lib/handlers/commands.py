@@ -14,8 +14,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,
@@ -283,6 +281,10 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
         send_message(chat_id, help_text, reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))
         return
 
+    if cmd == "/energy":
+        from lib.handlers.energy import show
+        show(conn, user_id, profile)
+        return
     if cmd == "/profile":
         # Four sections, the same as the app's Profile screen
         # (lib/handlers/profile_menu.py); each opens in place.
@@ -294,7 +296,10 @@ def handle_command(conn, message: dict, text: str, first_name: str | None, profi
             training_days = _targets.get_days(conn, user_id)
         except Exception as exc:
             error("profile_training_failed", exc=exc, user_id=user_id)
-        send_message(chat_id, format_profile(profile, locale=i18n_mod.locale_of(profile),
+        from lib import energy, tone
+        visible = energy.ready(profile) and not tone.hide_numbers(profile, conn)
+        display = profile if visible else {**profile, "daily_calorie_target": None}
+        send_message(chat_id, format_profile(display, locale=i18n_mod.locale_of(profile),
                                              training_days=training_days), reply_markup=kb)
         return
 

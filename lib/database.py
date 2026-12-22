@@ -604,11 +604,13 @@ PROFILE_COLUMNS = [
     "last_nudge_sent_at", "nudge_optout",
     "blocked_at", "last_morning_sent_at", "activation_step",
     "admin_notified_at", "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
+    "energy_activity", "energy_offset", "energy_reviewed", "energy_manual",
 ]
 
 
 def _profile_row_to_dict(row) -> dict:
-    return dict(zip(PROFILE_COLUMNS, row))
+    from lib.energy import apply
+    return apply(dict(zip(PROFILE_COLUMNS, row)))
 
 
 def get_profile(conn, user_id: int) -> Optional[dict]:
@@ -652,6 +654,7 @@ _ALLOWED_PROFILE_FIELDS = {
     # 2026-05: stamped by the mid-onboarding rescue script after sending
     # the "one step away" kicker, so re-runs are idempotent.
     "nudge_mid_flow_sent_at", "tg_menu_rev", "tg_keyboard_rev",
+    "energy_activity", "energy_offset", "energy_reviewed", "energy_manual",
 }
 
 
@@ -660,6 +663,27 @@ def update_profile(conn, user_id: int, **fields) -> None:
     fields = {k: v for k, v in fields.items() if k in _ALLOWED_PROFILE_FIELDS}
     if not fields:
         return
+    # Recompute only when an input changes. Never persist a training bonus.
+    if fields.keys() & {"goal", "sex", "age", "height_cm", "weight_kg", "energy_activity", "energy_manual"}:
+        from lib import energy
+        current = get_profile(conn, user_id) or {}
+        if any(k in fields and current.get(k) != fields[k] for k in ("goal", "energy_activity", "sex", "height_cm", "energy_manual")):
+            from lib.datehelpers import today_str_user
+            # Never review a window collected for a different goal. The first
+            # explicit activity selection may use an existing diary.
+            changed = any(k in fields and current.get(k) is not None and current[k] != fields[k]
+                          for k in ("goal", "energy_activity", "sex", "height_cm", "energy_manual"))
+            fields["energy_offset"] = 0
+            if changed:
+                fields["energy_reviewed"] = today_str_user(current)
+        next_profile = {**current, **fields}
+        if "energy_manual" not in fields:
+            next_profile["energy_manual"] = energy.manual(current)
+        calc = energy.estimate(next_profile)
+        if calc:
+            fields["recommended_calorie_target"] = calc["kcal"]
+            fields["energy_manual"] = energy.manual(next_profile)
+            fields["daily_calorie_target"] = (next_profile.get("daily_calorie_target") if fields["energy_manual"] else None) or calc["kcal"]
     fields["updated_at"] = _now_iso()
     sets = ", ".join(f"{k} = %s" for k in fields)
     values = list(fields.values()) + [user_id]
@@ -2394,7 +2418,6 @@ def get_adherence_stats(conn, user_id: int, *,
     from datetime import date as _date, timedelta as _td
     from lib.config import (
         macro_gram_targets,
-        macro_gram_targets_from_profile,
     )
 
     if profile is None:
@@ -2403,8 +2426,8 @@ def get_adherence_stats(conn, user_id: int, *,
     weight = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight and goal:
-        macros = macro_gram_targets_from_profile(float(weight), goal, profile.get("target_weight_kg"),
-                                                 profile.get("age"))
+        from lib.energy import profile_macros
+        macros = profile_macros(profile)
     else:
         macros = macro_gram_targets(cal_target)
     p_target = macros.get("protein") or 1

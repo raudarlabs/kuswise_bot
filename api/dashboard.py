@@ -27,7 +27,6 @@ from lib.config import (
     LOCAL_TZ,
     TELEGRAM_BOT_USERNAME,
     macro_gram_targets,
-    macro_gram_targets_from_profile,
 )
 from lib.database import (
     get_conn,
@@ -1030,8 +1029,8 @@ def _load_initial_data(user: dict, locale: str = "en", start: str = "") -> dict:
     weight_kg = profile.get("weight_kg")
     goal = profile.get("goal")
     if weight_kg and goal:
-        macros = macro_gram_targets_from_profile(float(weight_kg), goal, profile.get("target_weight_kg"),
-                                                 profile.get("age"))
+        from lib.energy import profile_macros
+        macros = profile_macros(profile)
     else:
         macros = macro_gram_targets(cal_target)
 

@@ -14,8 +14,6 @@ from lib.config import (
     WEBHOOK_SECRET,
     ALLOWED_USER_IDS,
     ADMIN_NOTIFY_CHAT_ID,
-    calorie_target_from_profile,
-    macro_gram_targets_from_profile,
     macro_gram_targets,
     language_for_locale,
     recalc_prompt,
@@ -312,7 +310,8 @@ def _build_and_send_plan(
     weight_kg = profile.get("weight_kg")
     goal = profile.get("goal") or "maintain"
     if weight_kg:
-        macros = macro_gram_targets_from_profile(weight_kg, goal, profile.get("target_weight_kg"), profile.get("age"))
+        from lib.energy import profile_macros
+        macros = profile_macros(profile)
     else:
         macros = macro_gram_targets(cal_target)
 

@@ -38,15 +38,10 @@ PURPOSE_GOAL = {"lose": "lose", "gain": "gain", "train": "maintain"}
 # Profile questions per purpose, in order. "sex" and "gym" are buttons,
 # the rest are numbers typed by the user.
 QUESTIONS: dict[str, tuple[str, ...]] = {
-    # 2026-12-17 (owner): height is no longer asked — the norm never used it
-    # (only the direct tone's BMI check does, and asks it then). "train"
-    # asks the usual training weekdays ("days") instead of a weekly count:
-    # training days get a higher norm (lib/targets.py).
-    # Same day, later: age and the target weight moved to the extended
-    # onboarding (lib/routine.py) so the first photo comes sooner.
-    "lose": ("sex", "weight"),
-    "gain": ("sex", "weight"),
-    "train": ("sex", "weight", "days"),
+    # Required only when someone chooses a goal with a numerical reference.
+    "lose": ("sex", "weight", "age", "height"),
+    "gain": ("sex", "weight", "age", "height"),
+    "train": ("sex", "weight", "age", "height", "days"),
 }
 # awaiting_input_type value while a typed answer is expected.
 INPUT_PREFIX = "onb_"
