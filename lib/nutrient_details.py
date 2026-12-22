@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from lib import protein_estimates
+from lib import dish_estimates, protein_estimates
 from lib.food_origins import norm, simple_origin
 from lib.nutrient_values import scale, validate
 from functools import lru_cache
@@ -85,9 +85,12 @@ def _ingredient_phrases():
             index[key] = "fdc" + code
 
     for egg, cooked, chicken in (
-        ("яйце", "варене", "куряче"), ("яйця", "варені", "курячі"),  # noqa: i18n
-        ("яйцо", "вареное", "куриное"), ("яйца", "вареные", "куриные"),  # noqa: i18n
-        ("egg", "boiled", "chicken"), ("eggs", "boiled", "chicken"),
+        ("яйце", "варене", "куряче"),  # noqa: i18n
+        ("яйця", "варені", "курячі"),  # noqa: i18n
+        ("яйцо", "вареное", "куриное"),  # noqa: i18n
+        ("яйца", "вареные", "куриные"),  # noqa: i18n
+        ("egg", "boiled", "chicken"),
+        ("eggs", "boiled", "chicken"),
     ):
         for kind in ("", chicken):
             add("173424", f"{cooked} {kind} {egg}")
@@ -98,16 +101,24 @@ def _ingredient_phrases():
             else:
                 add("173424", f"{kind} {egg} круто", f"{kind} {egg} {cooked} круто")  # noqa: i18n
     for food, cooked, modifiers in (
-        ("макарони", "варені відварені", ("", "з твердих сортів пшениці","з твердої пшениці")),  # noqa: i18n
-        ("макароны", "вареные отварные", ("", "из твердых сортов пшеницы","из твердой пшеницы")),  # noqa: i18n
+        ("макарони", "варені відварені", ("", "з твердих сортів пшениці", "з твердої пшениці")),  # noqa: i18n
+        ("макароны", "вареные отварные", ("", "из твердых сортов пшеницы", "из твердой пшеницы")),  # noqa: i18n
         ("pasta", "cooked boiled", ("", "durum wheat")),
     ):
         for prep in cooked.split():
             for modifier in modifiers:
-                add("169737",f"{food} {prep} {modifier}")
-    add("168409","свіжий огірок","свіжі огірки","свежий огурец","свежие огурцы","fresh cucumber","fresh cucumbers")  # noqa: i18n
-    add("172684","житній хліб","ржаной хлеб","rye bread")  # noqa: i18n
-    add("173430","вершкове масло","сливочное масло","несолоне вершкове масло","unsalted butter")  # noqa: i18n
+                add("169737", f"{food} {prep} {modifier}")
+    add(
+        "168409",
+        "свіжий огірок",  # noqa: i18n
+        "свіжі огірки",  # noqa: i18n
+        "свежий огурец",  # noqa: i18n
+        "свежие огурцы",  # noqa: i18n
+        "fresh cucumber",
+        "fresh cucumbers",
+    )  # noqa: i18n
+    add("172684", "житній хліб", "ржаной хлеб", "rye bread")  # noqa: i18n
+    add("173430", "вершкове масло", "сливочное масло", "несолоне вершкове масло", "unsalted butter")  # noqa: i18n
     return index
 
 
@@ -187,6 +198,13 @@ def portion(a, meal):
             return None
         source = "label"
         values, evidence = package(a["label_data"], grams, meal, a.get("portion_unit", "g"))
+    elif (
+        token.startswith(("private:", "pending:", "verified:"))
+        or (barcode.get("kind") == "barcode" and not a.get("off_amount") and barcode.get("database") != "off")
+    ) and a.get("dish_name"):
+        source = "label"
+        grams = _portion_grams_from_analysis(dict(a, ingredients=ingredients)) or a.get("label_amount")
+        values = {}
     elif token or barcode.get("kind") == "barcode":
         if token.startswith("fdc"):
             source, code = "usda", token
@@ -221,6 +239,7 @@ def portion(a, meal):
         values = {}
         approximate = set()
         recipe_parts = set()
+        total_grams = _portion_grams_from_analysis(dict(a, ingredients=ingredients))
         for ing in ingredients[:60]:
             name = str(ing.get("name") or "").strip()[:120]
             code = ingredient_code(name)
@@ -245,19 +264,39 @@ def portion(a, meal):
                 if k not in data:
                     data[k] = v
                     evidence[k] = "ai"
+            if not code and not ing.get("protein_recipe") and len(ingredients) > 1:
+                profile = dish_estimates.reference(name)
+                kcal = float(ing.get("estimated_calories") or 0) * 100 / grams
+                if profile and (not kcal or abs(profile["kcal"] - kcal) <= max(25, 0.25 * kcal)):
+                    for k, v in scale(validate(profile), grams).items():
+                        if (
+                            k in data
+                            or k in ("added", "sodium_mg", "iodine_ug")
+                            or k in dish_estimates.PROTEIN
+                            and dish_estimates.PROTEIN.intersection(predictions)
+                            or k in dish_estimates.FAT
+                            and dish_estimates.FAT.intersection(predictions)
+                        ):
+                            continue
+                        data[k] = v
+                        evidence.setdefault(k, "analogue")
+                        if k == "animal":
+                            approximate.add(len(parts))
             if not {"animal", "plant"}.intersection(data):
                 split, method = protein_estimates.estimate(ing, code, table("usda"))
                 if split:
                     data.update(scale(split, grams))
                     approximate.add(len(parts))
-                    if method == 'recipe':
+                    if method == "recipe":
                         recipe_parts.add(len(parts))
                     for k in split:
                         if method == "recipe" or k not in evidence:
                             evidence[k] = method
             if data:
                 parts.append({"name": name, "values": data})
-        protein_estimates.fit(parts, approximate, recipe_parts, len(ingredients), float(meal.get("protein_g") or 0))
+        protein_estimates.fit(
+            parts, approximate, recipe_parts, len(ingredients), float(meal.get("protein_g") or 0)
+        )
         for part in parts:
             for key, v in part["values"].items():
                 values[key] = values.get(key, 0) + v
@@ -278,6 +317,9 @@ def portion(a, meal):
                 partial.discard(key)
                 for part in parts:
                     part["values"].pop(key, None)
+    dish_estimates.fill(
+        a, meal, total_grams if source == "estimate" else grams, source, values, partial, evidence, parts
+    )
     # Never attribute more than the recorded macro to a subset of ingredients.
     for keys, macro in [
         (("plant", "animal"), "protein"),

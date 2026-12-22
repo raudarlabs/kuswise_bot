@@ -118,7 +118,10 @@ def check():
                         "AND table_name='meals' AND column_name='history_hidden')").fetchone()[0]
                     from lib import nutrient_details, wellbeing
                     from lib import nutrient_priority
-                    result["nutrient_revision"] = 5
+                    result["nutrient_revision"] = 6
+                    from lib import dish_estimates
+                    result["dish_reference_count"] = sum(k.isdigit() for k in dish_estimates.tables()[1])
+                    result["dish_protein_count"] = sum(k.isdigit() and "plant" in row for k,row in dish_estimates.tables()[1].items())
                     result["nutrient_enrichment"] = {k:len(nutrient_details.enrichment(k)) for k in ("off","usda")}
                     if result["schema_current"]:
                         result["nutrient_gaps"] = nutrient_priority.backlog(c)

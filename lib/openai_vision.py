@@ -25,6 +25,8 @@ def _meal_json(raw):
         for field in ("catalog_id","_source","label_data","off_amount","label_amount","manual_nutrition"):
             obj.pop(field,None)
         from lib.nutrient_values import validate
+        if "dish100" in obj:
+            obj["dish100"]=validate(obj["dish100"])
         for item in obj.get("ingredients") if isinstance(obj.get("ingredients"), list) else []:
             if isinstance(item, dict):
                 item.pop("protein_recipe", None)
