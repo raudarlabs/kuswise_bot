@@ -152,7 +152,7 @@ def _meal_name(m: dict, extras: dict[int, tuple[str, bool]] | None = None) -> st
     return name or m.get("description") or ""
 
 
-def _meal_extras(ctx: Ctx, ids: list[int]) -> dict[int, tuple[str, bool]]:
+def _meal_extras(ctx: Ctx, ids: list[int], raw=None) -> dict[int, tuple[str, bool]]:
     """meal id -> (dish name, has a photo) for list screens, whose queries
     do not select the model's JSON or the photo."""
     if not ids:
@@ -165,6 +165,8 @@ def _meal_extras(ctx: Ctx, ids: list[int]) -> dict[int, tuple[str, bool]]:
                         "WHERE user_id = %s AND id = ANY(%s)", (ctx.user_id, ids))
             rows = cur.fetchall() or []
         for r in rows:
+            if raw is not None:
+                raw[int(r[0])] = r[1]
             out[int(r[0])] = (_dish_name(r[1]), bool(r[2]))
     except Exception:
         try:
@@ -327,8 +329,13 @@ def act_day(ctx: Ctx, body: dict) -> Result:
         if int(m["id"]) in times:
             m["eaten_at"] = times[int(m["id"])]
     favs = _favourite_ids(ctx, ids)
-    extras = _meal_extras(ctx, ids)
+    raw = {}
+    extras = _meal_extras(ctx, ids, raw)
     items = [_meal_json(ctx, m, favs, extras) for m in meals]
+    if not ctx.profile.get("_protected"):
+        from lib.nutrient_details import attach
+        for item, meal in zip(items, meals):
+            attach(item, meal, raw.get(item["id"]))
     totals = {k: sum(i[k] for i in items) for k in ("kcal", "protein", "carbs", "fat", "fiber", "sugar")}
     totals["meals"] = len(items)
     # Open drafts of this day are listed (greyed out in the app), never counted.

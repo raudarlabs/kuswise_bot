@@ -89,7 +89,9 @@ def resolve(ctx, token):
         return None
     if not c or key(source, code, c) != token:
         return None
-    return dict(name=title(c), unit=c["unit"]), [c[k] for k in labels.FIELDS] + [0, 0]
+    from lib.nutrient_details import table
+    row = table(source).get(code, {}) if source in SOURCES else {}
+    return dict(name=title(c), unit=c["unit"]), [c[k] for k in labels.FIELDS] + [row.get("fiber", 0), row.get("sugar", 0)]
 
 
 def local_lookup(ctx, ean):

@@ -180,9 +180,11 @@ def save(ctx, body):
 
 
 def as_product(ean, c, source):
+    from lib.nutrient_details import table
+    extra = table("off").get(ean, {}) if source == "off" else {}
     return dict(ean=ean, name=c["name"], brand=c["brand"], unit=c["unit"], source=source,
                 per_100g=dict(calories=c["kcal"], protein_g=c["protein"], fat_g=c["fat"],
-                              carbs_g=c["carbs"], fiber_g=0, sugar_g=0))
+                              carbs_g=c["carbs"], fiber_g=extra.get("fiber", 0), sugar_g=extra.get("sugar", 0)))
 
 
 def personal(ctx, ean):

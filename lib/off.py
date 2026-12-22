@@ -326,5 +326,6 @@ def product_to_analysis(product: dict, grams: float, locale: str = "en") -> dict
         "glycemic_index":    {"level": "", "note": ""},
         "overall_assessment": "",
         # Marker so we can distinguish barcode-sourced meals later.
-        "_source": {"kind": "barcode", "ean": product["ean"]},
+        "_source": {"kind": "barcode", "ean": product["ean"],
+                    "database": product.get("source"), "amount": grams},
     }

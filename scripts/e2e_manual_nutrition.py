@@ -53,11 +53,23 @@ def main():
         assert saved["kcal"]==420 and saved["protein"]==31
         day=call("day",date=saved["date"])
         assert day["totals"]["kcal"]>=840
+        apple = call("food_save",type="snack",items=[dict(code="fdc171688",grams=150)])["ids"][0]
+        def entry():
+            return next(x for x in call("day")["meals"] if x["id"] == apple)
+        assert entry()["details"]["values"]["fiber"] == 3.6
+        assert entry()["details"]["values"]["plant"] == 0.39
+        assert not any(m["id"] == apple for m in call("day", user=uid+1)["meals"])
+        call("meal_edit", id=apple, grams=[100])
+        assert entry()["details"]["values"]["fiber"] == 2.4
+        call("meal_edit", id=apple, nutrition=nutrition)
+        assert "details" not in entry()
+        call("food_save", user=uid+1,type="snack",items=[dict(code="fdc171688",grams=150)])
         # Existing adolescent mode cannot be bypassed with manual targets.
         os.environ["FEATURES"] += ",teen_mode=on"
         database.update_profile(conn,uid+1,age=16)
         call("nutrition_targets_set",user=uid+1,status=403,macros=custom)
         call("meal_edit",user=uid+1,status=403,id=mid,nutrition=nutrition)
+        assert not any("details" in m for m in call("day", user=uid+1)["meals"])
         print("ok custom daily macros, reset, account isolation, saved and draft meal overrides")
 
 

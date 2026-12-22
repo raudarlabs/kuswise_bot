@@ -111,6 +111,17 @@ def check():
                     result["history_ready"] = c.execute(
                         "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
                         "AND table_name='meals' AND column_name='history_hidden')").fetchone()[0]
+                    from lib import nutrient_details, wellbeing
+                    result["nutrient_rows"] = {k: len(nutrient_details.table(k)) for k in ("usda","off")}
+                    result["nutrient_sample"] = nutrient_details.scaled("usda","fdc171688",150).get("fiber")
+                    result["wellbeing_flags"] = [flags.mode(k) for k in (wellbeing.FLAG, wellbeing.PRIVACY_FLAG)]
+                    result["wellbeing_channels"] = c.execute("""
+                        SELECT count(*) FILTER (WHERE channel='telegram' AND status='sent'),
+                               count(*) FILTER (WHERE channel='push' AND status='pushed'),
+                               count(*) FILTER (WHERE status='failed'),
+                               count(*) FILTER (WHERE opened_at IS NOT NULL)
+                        FROM notify_log WHERE kind='wellbeing' AND reason='staging'
+                        AND created_at > now()-interval '24 hours'""").fetchone()
                     result["followups"] = c.execute("""
                         SELECT count(*) FILTER (WHERE status='pending' AND due_at < now()
                             AND payload->>'stage_followup' IS DISTINCT FROM 'true'),
