@@ -39,3 +39,39 @@ def test_off_code_and_barcode():
     token = open_food.key("off",code,card)
     _, macros = open_food.resolve(None,token)
     assert macros[-2] == table("off")[code]["fiber"]
+
+
+def test_plain_egg_inflections_only():
+    from lib.nutrient_details import ingredient_code
+    for name in ("Яйця варені", "Варені курячі яйця", "Куряче яйце (варене)",
+                 "Варёные   яйца", "Яйца куриные вкрутую", "hard-boiled eggs"):
+        assert ingredient_code(name) == "fdc173424"
+    for name in ("Яйця варені з майонезом", "boiled quail eggs", "Курячий паштет",
+                 "Макарони з сиром", "Варені яйця без жовтка", "egg salad"):
+        assert ingredient_code(name) is None
+
+
+def test_legacy_estimated_dish_is_bounded_by_saved_protein():
+    meal = dict(ingredients=[
+        dict(name="Варені макарони з твердих сортів пшениці", estimated_grams=100),
+        dict(name="Курячі яйця варені", estimated_grams=100)],
+        protein_g=17, carbs_g=32, fat_g=12)
+    out = portion({}, meal)
+    assert out["values"]["animal"] > 11 and out["values"]["plant"] > 5
+    assert abs(out["values"]["animal"] + out["values"]["plant"] - 17) < .001
+    assert {"plant", "animal"} <= set(out["estimates"])
+    assert not {"plant", "animal"} & set(out["partial"])
+    assert out["parts"][1]["values"]["animal"] == out["values"]["animal"]
+    assert meal["protein_g"] == 17
+
+
+def test_unclassified_spread_is_neither_animal_only_nor_zero():
+    meal = dict(ingredients=[
+        dict(name="Свіжий огірок", estimated_grams=50),
+        dict(name="Курячий паштет", estimated_grams=40)],
+        protein_g=6, carbs_g=7, fat_g=9)
+    out = portion({}, meal)
+    assert "animal" not in out["values"]
+    assert "plant" in out["partial"] and out["values"]["plant"] > 0
+    meal["ingredients"][1]["details100"] = {"plant":1, "animal":10}
+    assert portion({}, meal)["values"]["animal"] == 4

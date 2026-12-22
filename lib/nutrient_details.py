@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from lib.food_origins import simple_origin
+from lib.food_origins import norm, simple_origin
 from lib.nutrient_values import scale, validate
 from functools import lru_cache
 from pathlib import Path
@@ -70,6 +70,52 @@ def names():
     for code, card in records("usda").items():
         result.setdefault(card["name"].casefold(), code)
     return result
+
+
+# Full ingredient phrases only. Keep preparation and species, and never match
+# an entire recipe just because one word (e.g. "egg") appears inside it.
+@lru_cache(maxsize=1)
+def _ingredient_phrases():
+    index = {}
+
+    def add(code, *phrases):
+        for phrase in phrases:
+            key = tuple(sorted(norm(phrase).replace("ё", "е").split()))  # noqa: i18n
+            index[key] = "fdc" + code
+
+    for egg, cooked, chicken in (
+        ("яйце", "варене", "куряче"), ("яйця", "варені", "курячі"),  # noqa: i18n
+        ("яйцо", "вареное", "куриное"), ("яйца", "вареные", "куриные"),  # noqa: i18n
+        ("egg", "boiled", "chicken"), ("eggs", "boiled", "chicken"),
+    ):
+        for kind in ("", chicken):
+            add("173424", f"{cooked} {kind} {egg}")
+            if egg in ("egg", "eggs"):
+                add("173424", f"hard boiled {kind} {egg}")
+            elif egg in ("яйцо", "яйца"):  # noqa: i18n
+                add("173424", f"{kind} {egg} вкрутую", f"{kind} {egg} {cooked} вкрутую")  # noqa: i18n
+            else:
+                add("173424", f"{kind} {egg} круто", f"{kind} {egg} {cooked} круто")  # noqa: i18n
+    for food, cooked, modifiers in (
+        ("макарони", "варені відварені", ("", "з твердих сортів пшениці","з твердої пшениці")),  # noqa: i18n
+        ("макароны", "вареные отварные", ("", "из твердых сортов пшеницы","из твердой пшеницы")),  # noqa: i18n
+        ("pasta", "cooked boiled", ("", "durum wheat")),
+    ):
+        for prep in cooked.split():
+            for modifier in modifiers:
+                add("169737",f"{food} {prep} {modifier}")
+    add("168409","свіжий огірок","свіжі огірки","свежий огурец","свежие огурцы","fresh cucumber","fresh cucumbers")  # noqa: i18n
+    add("172684","житній хліб","ржаной хлеб","rye bread")  # noqa: i18n
+    add("173430","вершкове масло","сливочное масло","несолоне вершкове масло","unsalted butter")  # noqa: i18n
+    return index
+
+
+def ingredient_code(name):
+    exact = names().get(name.casefold())
+    if exact:
+        return exact
+    key = tuple(sorted(norm(name).replace("ё", "е").split()))  # noqa: i18n
+    return _ingredient_phrases().get(key)
 
 
 @lru_cache(maxsize=2)
@@ -168,16 +214,24 @@ def portion(a, meal):
         values = {}
         for ing in ingredients[:60]:
             name = str(ing.get("name") or "").strip()[:120]
-            code = names().get(name.casefold())
+            code = ingredient_code(name)
             grams = float(ing.get("estimated_grams") or 0)
             if not 0 < grams <= 20000:
                 continue
             data = scaled("usda", code, grams) if code else {}
             predictions = validate(ing.get("details100"))
             if code:
-                # Never use an AI claim to replace or overrule reference values.
-                for k in ("plant", "animal", "sat", "unsat", "fiber", "sugar", "added"):
-                    predictions.pop(k, None)
+                # A generic match cannot certify salt content or fortification.
+                if code in ("fdc169737", "fdc173430") and name.casefold() not in names():
+                    data.pop("sodium_mg", None)
+                    if code == "fdc169737":
+                        for k in ("iron_mg", "B1_mg", "B2_mg", "B3_mg", "B9_ug"):
+                            data.pop(k, None)
+                # Paired amounts from different methods need not be consistent.
+                for pair in (("plant", "animal"), ("sat", "unsat")):
+                    if any(k in data for k in pair):
+                        for k in pair:
+                            predictions.pop(k, None)
             for k, v in scale(predictions, grams).items():
                 if k not in data:
                     data[k] = v
@@ -189,6 +243,11 @@ def portion(a, meal):
         for key in values:
             if sum(key in part["values"] for part in parts) < len(ingredients):
                 partial.add(key)
+        # Zero from only the known ingredients cannot establish a zero
+        # for the whole dish when another ingredient is unclassified.
+        for key in partial:
+            if values[key] == 0:
+                values.pop(key)
         # The saved dish estimate takes precedence over an incomplete ingredient sum.
         for key in ("fiber", "sugar"):
             v = float(meal.get(key + "_g") or 0)
