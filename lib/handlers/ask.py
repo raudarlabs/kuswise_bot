@@ -562,6 +562,9 @@ def _memory_items(conn, user_id: int, profile: dict, today) -> dict:
         for a in health.get("allergens") or []:
             items["health"].append((_t("memory_h.health_allergen", profile, v=label_for("allergens", a, locale)),
                                     f"ha:{a}"))
+        from lib.health import custom_of
+        for w in custom_of(health):
+            items["health"].append((_t("memory_h.health_allergen", profile, v=w), f"ho:{memory_mod.short_hash(w)}"))
         for c in health.get("conditions") or []:
             items["health"].append((label_for("conditions", c, locale), f"hc:{c}"))
     return items
@@ -659,6 +662,15 @@ def _forget_by_hash(conn, user_id: int, kind: str, h: str, profile: dict) -> boo
 
 def _forget_health(conn, user_id: int, field: str, item: str) -> bool:
     health = get_health_profile(conn, user_id) or {}
+    if field == "ho":
+        from lib.database import set_health_custom
+        from lib.health import custom_of
+        words = custom_of(health)
+        kept = [w for w in words if memory_mod.short_hash(w) != item]
+        if len(kept) == len(words):
+            return False
+        set_health_custom(conn, user_id, kept)
+        return True
     key = "allergens" if field == "ha" else "conditions"
     current = list(health.get(key) or [])
     if item not in current:
@@ -703,7 +715,7 @@ def handle_memory_callback(conn, cb: dict, profile: dict) -> None:
         done = memory_mod.delete_fact(conn, user_id, int(arg))
     elif op in ("x", "a", "i") and arg:
         done = _forget_by_hash(conn, user_id, op, arg, profile)
-    elif op in ("ha", "hc") and arg:
+    elif op in ("ha", "hc", "ho") and arg:
         done = _forget_health(conn, user_id, op, arg)
     elif op != "o":
         answer_callback_query(cb["id"])

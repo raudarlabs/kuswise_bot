@@ -47,6 +47,52 @@ def amount_of(a):
                  or (ml and int(ml[1])) or 0)
 
 
+def split(a):
+    """The foods of a dish saved as several («oatmeal, honey, americano»), or [].
+    A row left at 0 g without calories is not one of them. A row with calories
+    but no weight cannot be resized, so such a dish keeps its single weight."""
+    if a.get("portion_unit") == "ml" or a.get("off_amount") or a.get("label_amount") or a.get("label_data"):
+        return []
+    out = []
+    for ing in a.get("ingredients") or []:
+        if not isinstance(ing, dict):
+            return []
+        grams, kcal = float(ing.get("estimated_grams") or 0), float(ing.get("estimated_calories") or 0)
+        if grams <= 0 and kcal <= 0:
+            continue
+        if grams <= 0 or not str(ing.get("name") or "").strip():
+            return []
+        out.append(ing)
+    return out if len(out) > 1 else []
+
+
+def _whole(ing):
+    return max(1, round(float(ing["estimated_grams"])))
+
+
+def parts_of(a):
+    return [dict(name=str(i["name"]).strip()[:80], grams=_whole(i),
+                 kcal=round(float(i.get("estimated_calories") or 0), 2)) for i in split(a)]
+
+
+def _resize(a, grams):
+    """The dish with its own weight for every food of ``parts_of``. 0 leaves that food out."""
+    from lib.app_api import _scaled
+    foods = split(a)
+    if (not foods or not isinstance(grams, list) or len(grams) != len(foods)
+            or any(type(g) is not int or not 0 <= g <= 5000 for g in grams) or not 0 < sum(grams) <= 5000):
+        return None
+    if grams == [_whole(i) for i in foods]:
+        return a
+    # A weight nobody touched keeps its exact value, not the rounded one.
+    exact = [i["estimated_grams"] if g == _whole(i) else g for i, g in zip(foods, grams)]
+    out = _scaled(dict(a, ingredients=foods), exact)
+    if out and 0 in grams:
+        out["ingredients"] = [i for i in out["ingredients"] if i["estimated_grams"]]
+        out.pop("_dish", None)
+    return out
+
+
 def distance(x, y):
     d = abs(x - y)
     return min(d, 1440 - d)
@@ -140,6 +186,7 @@ def _rows(ctx):
         out.append(dict(id=m["id"], name=name[:160], date=m["date"], type=kind,
                         minute=int(clock[:2])*60+int(clock[3:]) if clock else None,
                         grams=amount_of(a),
+                        **({"parts": parts} if (parts := parts_of(a)) else {}),
                         unit="ml" if a.get("portion_unit") == "ml" else "g",
                         product=code,
                         has_photo=m["id"] in photos or bool(m["photo_file_id"]),
@@ -256,6 +303,9 @@ def _prepare(ctx, item):
         return None
     a = diary.analysis_of_meal(m)
     a["dish_name"] = _meal_name(m)
+    if item.get("parts") is not None:
+        a = _resize(a, item["parts"])
+        return (a, m.get("photo_file_id") or "") if a else None
     base = amount_of(a)
     if amount != base:
         if not base or not amount:

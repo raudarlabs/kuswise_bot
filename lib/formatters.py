@@ -141,6 +141,9 @@ def _format_ingredients(analysis: dict, locale: str = "en") -> list[str]:
     return lines
 
 
+from lib.health import custom_of  # noqa: E402
+
+
 def _format_warnings(analysis: dict, locale: str = "en") -> list[str]:
     """Build allergen + Crohn warning lines."""
     from lib.i18n import t
@@ -300,7 +303,7 @@ def format_meal_logged(
     # concerns") leaks Crohn-flavoured warnings to users who don't have
     # the condition.
     if health_profile:
-        user_allergens = health_profile.get("allergens") or []
+        user_allergens = (health_profile.get("allergens") or []) + custom_of(health_profile)
         user_conditions = health_profile.get("conditions") or []
         scoped = dict(analysis)
         if not user_allergens:
@@ -371,7 +374,7 @@ def format_meal_card(
 
     if health_profile:
         scoped = dict(analysis)
-        if not (health_profile.get("allergens") or []):
+        if not (health_profile.get("allergens") or custom_of(health_profile)):
             scoped["allergen_flags"] = []
         if "crohns" not in (health_profile.get("conditions") or []):
             scoped["crohn_flags"] = []

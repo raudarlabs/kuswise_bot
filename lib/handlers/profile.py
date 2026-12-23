@@ -261,6 +261,15 @@ def handle_timezone_input(conn, chat_id: int, user_id: int, text: str) -> None:
 
 # ---------- Health profile (F-1) ----------
 
+def _allergen_labels(h: dict, locale: str) -> str:
+    from html import escape
+    from lib.health import custom_of
+    own = [escape(w, quote=False) for w in custom_of(h)]
+    if own and not h.get("allergens"):
+        return ", ".join(own)
+    return ", ".join([render_health_labels(h["allergens"], "allergens", locale=locale), *own])
+
+
 def _send_health_menu(conn, chat_id: int, user_id: int) -> None:
     profile = get_profile(conn, user_id)
     h = get_health_profile(conn, user_id) or {"allergens": [], "conditions": []}
@@ -269,7 +278,7 @@ def _send_health_menu(conn, chat_id: int, user_id: int) -> None:
         chat_id,
         _t(
             "health.header", profile,
-            allergens=render_health_labels(h["allergens"], "allergens", locale=locale_for_health),
+            allergens=_allergen_labels(h, locale_for_health),
             conditions=render_health_labels(h["conditions"], "conditions", locale=locale_for_health),
         ),
         reply_markup=health_menu_keyboard(locale=locale_for_health),
@@ -394,7 +403,9 @@ def handle_health_input(conn, chat_id: int, user_id: int, text: str, kind: str) 
 
     if is_clear_keyword(cleaned):
         if is_allergens:
+            from lib.database import set_health_custom
             set_health_allergens(conn, user_id, [])
+            set_health_custom(conn, user_id, [])
         else:
             set_health_conditions(conn, user_id, [])
         set_awaiting_input(conn, user_id, None)
@@ -403,17 +414,26 @@ def handle_health_input(conn, chat_id: int, user_id: int, text: str, kind: str) 
         return
 
     canon, unknown = parse_health_csv(cleaned, registry)
-    if not canon:
+    own: list[str] = []
+    if is_allergens:
+        # Words that are not in our list are kept as the user's own allergens.
+        from lib.health import clean_custom
+        own, unknown = clean_custom(unknown)[1], []
+    if not canon and not own:
         send_message(chat_id, _t("health.invalid_all", profile))
         return
 
     if is_allergens:
+        from lib.database import set_health_custom
         set_health_allergens(conn, user_id, canon)
+        set_health_custom(conn, user_id, own)
     else:
         set_health_conditions(conn, user_id, canon)
     set_awaiting_input(conn, user_id, None)
 
-    saved = render_health_labels(canon, "allergens" if is_allergens else "conditions", locale=i18n_mod.locale_of(profile))
+    locale = i18n_mod.locale_of(profile)
+    saved = (_allergen_labels({"allergens": canon, "notes": "\n".join(own)}, locale) if is_allergens
+             else render_health_labels(canon, "conditions", locale=locale))
     if unknown:
         send_message(
             chat_id,

@@ -414,6 +414,42 @@ def set_severity(conn, user_id: int, log_id: int, severity: int) -> bool:
     return ok
 
 
+def day_marks(conn, user_id: int, day: str, profile) -> list[dict]:
+    """Every mark of the user-local ``day``, newest first (the app lists them to correct)."""
+    d = datetime.fromisoformat(day)
+    start, end = day_bounds(datetime(d.year, d.month, d.day, tzinfo=_tz(profile)))
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, symptom, severity, note, felt_at FROM wellbeing_logs WHERE user_id = %s "
+                    "AND felt_at >= %s AND felt_at < %s ORDER BY felt_at DESC, id DESC LIMIT 50",
+                    (user_id, start, end))
+        return [{"id": int(r[0]), "symptom": r[1], "severity": r[2], "note": r[3],
+                 "time": _hhmm(parse_time(r[4]), profile)} for r in cur.fetchall()]
+
+
+def edit_mark(conn, user_id: int, log_id: int, symptom: str, severity: Optional[int],
+              note: Optional[str], red_flag: bool = False) -> bool:
+    """Correct a mark. Its time, meals and question stay."""
+    from lib.privacy import has_health_consent
+    if symptom not in TEXT_SYMPTOMS or severity not in (None, 1, 2, 3) or not has_health_consent(conn, user_id):
+        return False
+    with conn.cursor() as cur:
+        cur.execute("UPDATE wellbeing_logs SET symptom = %s, severity = %s, note = %s, red_flag = %s "
+                    "WHERE id = %s AND user_id = %s",
+                    (symptom, severity, (note or None) and note[:NOTE_MAX_CHARS], bool(red_flag), log_id, user_id))
+        ok = (cur.rowcount or 0) > 0
+    conn.commit()
+    return ok
+
+
+def delete_mark(conn, user_id: int, log_id: int) -> bool:
+    """Remove a mark. Its question stays answered, so it is not asked again."""
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM wellbeing_logs WHERE id = %s AND user_id = %s", (log_id, user_id))
+        ok = (cur.rowcount or 0) > 0
+    conn.commit()
+    return ok
+
+
 def symptoms_for_ask(conn, user_id: int, ask_id: int) -> set[str]:
     with conn.cursor() as cur:
         cur.execute("SELECT symptom FROM wellbeing_logs WHERE user_id = %s AND ask_id = %s",

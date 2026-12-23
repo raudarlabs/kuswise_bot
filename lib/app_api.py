@@ -1706,6 +1706,7 @@ def _health_json(ctx: Ctx) -> dict:
     return {
         "consent": consent,
         "allergens": [a for a in (h.get("allergens") or []) if a in health.ALLERGENS],
+        "custom": health.custom_of(h),
         "conditions": [c for c in (h.get("conditions") or []) if c in health.CONDITIONS],
         "options": {
             "allergens": [{"id": a, "label": t(f"health.allergens.{a}", locale=ctx.lang)}
@@ -1723,16 +1724,28 @@ def act_health_get(ctx: Ctx, body: dict) -> Result:
 def act_health_set(ctx: Ctx, body: dict) -> Result:
     """The chat's /health lists. Special-category data: only with consent."""
     from lib import health
-    from lib.database import set_health_allergens, set_health_conditions
-    allergens, conditions = body.get("allergens"), body.get("conditions")
-    if allergens is None and conditions is None:
+    from lib.database import get_health_profile, set_health_allergens, set_health_conditions, set_health_custom
+    allergens, conditions, custom = body.get("allergens"), body.get("conditions"), body.get("custom")
+    if allergens is None and conditions is None and custom is None:
         return err(400, "bad_request")
     for value, known in ((allergens, health.ALLERGENS), (conditions, health.CONDITIONS)):
         if value is not None and (not isinstance(value, list) or len(value) > 30
                                   or not all(isinstance(x, str) and x in known for x in value)):
             return err(400, "bad_request")
+    if custom is not None and (not isinstance(custom, list) or len(custom) > health.CUSTOM_MAX
+                               or not all(isinstance(x, str) and len(x) <= 200 for x in custom)):
+        return err(400, "bad_request")
     if _consent(ctx) != "granted":
         return err(403, "consent_required")
+    if custom is not None:
+        known, own = health.clean_custom(custom)
+        set_health_custom(ctx.conn, ctx.user_id, own)
+        if known:
+            # «Арахіс» typed by hand is the button «Арахіс».  # noqa: i18n
+            if allergens is None:
+                allergens = [a for a in (get_health_profile(ctx.conn, ctx.user_id) or {}).get("allergens") or []
+                             if a in health.ALLERGENS]
+            allergens = allergens + known
     if allergens is not None:
         set_health_allergens(ctx.conn, ctx.user_id, sorted(set(allergens)))
     if conditions is not None:
@@ -1768,16 +1781,31 @@ def act_wellbeing_day(ctx: Ctx, body: dict) -> Result:
     day = body.get("date") or ctx.today()
     if not _valid_date(day):
         return err(400, "bad_request")
-    marks = []
+    marks, logs = [], []
     if _consent(ctx) == "granted":
+        logs = [dict(m, label=wb.symptom_label(m["symptom"], ctx.profile))
+                for m in wb.day_marks(ctx.conn, ctx.user_id, day, ctx.profile)]
         marks = [{"symptom": s, "label": wb.symptom_label(s, ctx.profile), "count": n, "severity": None}
                  for s, n in wb.day_symptoms(ctx.conn, ctx.user_id, day, ctx.profile)]
-    return 200, {"marks": marks, "options": _wellbeing_options(ctx)}
+    return 200, {"marks": marks, "logs": logs, "options": _wellbeing_options(ctx)}
+
+
+def act_wellbeing_delete(ctx: Ctx, body: dict) -> Result:
+    from lib import wellbeing as wb
+    if not wb.is_enabled(ctx.user_id):
+        return err(403, "unavailable")
+    mid = body.get("id")
+    if type(mid) is not int or not 0 < mid < 2**63:
+        return err(400, "bad_request")
+    if not wb.delete_mark(ctx.conn, ctx.user_id, mid):
+        return err(404, "not_found")
+    return 200, {"deleted": True}
 
 
 def act_wellbeing_add(ctx: Ctx, body: dict) -> Result:
     """A wellbeing mark, as the chat's buttons / free text. A danger sign is
-    answered first (see a doctor), even without consent, as in the chat."""
+    answered first (see a doctor), even without consent, as in the chat.
+    With ``id`` (wellbeing_edit) the saved mark is corrected instead."""
     from lib import tone as tone_mod
     from lib import wellbeing as wb
     if not wb.is_enabled(ctx.user_id):
@@ -1792,9 +1820,22 @@ def act_wellbeing_add(ctx: Ctx, body: dict) -> Result:
     if note is not None and (not isinstance(note, str) or len(note) > wb.NOTE_MAX_CHARS):
         return err(400, "bad_request")
     note = (note or "").strip() or None
+    editing = body.get("action") == "wellbeing_edit"
+    mid = body.get("id")
+    if editing and (type(mid) is not int or not 0 < mid < 2**63):
+        return err(400, "bad_request")
     profile = tone_mod.attach(ctx.conn, dict(ctx.profile or {"user_id": ctx.user_id}))
     consent = _consent(ctx) == "granted"
-    if note and wb.is_red_flag(note):
+    red = bool(note and wb.is_red_flag(note))
+    if editing:
+        from lib.telegram_helpers import html_to_plain
+        saved = consent and wb.edit_mark(ctx.conn, ctx.user_id, mid, symptom, severity, note, red)
+        if not saved and not red:
+            return err(404, "not_found") if consent else err(403, "consent_required")
+        reply = (wb.red_flag_text(profile, saved) if red else
+                 tone_mod.phrase("wellbeing.note_saved", profile, symptom=wb.symptom_label(symptom, profile)))
+        return 200, {"id": mid if saved else 0, "symptom": symptom, "red_flag": red, "reply": html_to_plain(reply)}
+    if red:
         log_id = None
         if consent:
             log_id = wb.save_mark(ctx.conn, ctx.user_id, wb.classify(note) if symptom == "other" else symptom,
@@ -2042,8 +2083,19 @@ def act_auth_apple_link(ctx: Ctx, body: dict) -> Result:
     claims = apple_login.verify_identity_token(body.get("identity_token"), body.get("nonce"))
     if claims is None:
         return err(401, "unauthorized")
-    if apple_login.link(ctx.conn, ctx.user_id, claims) == "conflict":
-        return err(409, "conflict", _say(ctx, "apple_login.link_conflict"))
+    keep = body.get("keep")
+    if keep is not None and keep not in ("both", "telegram"):
+        return err(400, "bad_request")
+    # ``meals``: how many entries the person was told will be deleted.
+    outcome = apple_login.link(ctx.conn, ctx.user_id, claims, keep, _int(body.get("meals")))
+    if outcome == "taken":
+        return err(409, "conflict", _say(ctx, "apple_login.link_taken"))
+    if outcome == "conflict":
+        # The app asks: join the diaries or drop the Apple one, then calls again with ``keep``.
+        owner = apple_login.user_for_sub(ctx.conn, claims["sub"])
+        return 409, {"ok": False, "error": "conflict", "message": _say(ctx, "apple_login.link_conflict"),
+                     "can_merge": True, "apple": apple_login.meal_stats(ctx.conn, owner),
+                     "telegram": apple_login.meal_stats(ctx.conn, ctx.user_id)}
     return 200, {"ok": True}
 
 
@@ -2067,7 +2119,7 @@ def act_auth_telegram_link(ctx: Ctx, body: dict) -> Result:
     if ctx.via != "bearer" or not is_app_only(ctx.user_id):
         return err(400, "bad_request")
     keep = body.get("keep")
-    if keep is not None and keep not in ("apple", "telegram"):
+    if keep is not None and keep not in ("both", "apple", "telegram"):
         return err(400, "bad_request")
     code = str(body.get("code") or "")
     tg_user = app_auth.redeem(ctx.conn, code, str(body.get("verifier") or ""), "link")
@@ -2081,7 +2133,7 @@ def act_auth_telegram_link(ctx: Ctx, body: dict) -> Result:
         # The app asks which diary to keep and sends the same code once
         # more, with ``keep``.
         app_auth.reopen_link(ctx.conn, code)
-        return 409, {"ok": False, "error": "conflict", **info}
+        return 409, {"ok": False, "error": "conflict", "can_merge": True, **info}
     token, expires = app_auth.issue_token(ctx.conn, tg_user, str(body.get("device") or ""))
     return 200, {"token": token, "expires_at": expires.isoformat(), "joined": "moved"}
 
@@ -2150,6 +2202,8 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "consent_set": act_consent_set,
     "wellbeing_day": act_wellbeing_day,
     "wellbeing_add": act_wellbeing_add,
+    "wellbeing_edit": act_wellbeing_add,
+    "wellbeing_delete": act_wellbeing_delete,
     "profile_get": act_profile_get,
     "energy_review": act_energy_review,
     "energy_decide": act_energy_decide,

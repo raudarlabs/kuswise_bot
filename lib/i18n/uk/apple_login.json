@@ -2,6 +2,7 @@
   "apple_login.link_prompt": "🔗 <b>Підключення Telegram до застосунку KusWise</b>\n\nНатисни кнопку нижче — щоденник із застосунку зʼєднається з цим чатом, і я зможу нагадувати й відповідати тут.\n\nЯкщо ти зараз нічого не підключаєш — не натискай. Нікому не пересилай цю кнопку. Діє 5 хвилин.",
   "apple_login.link_button": "🔗 Підключити до KusWise",
   "apple_login.link_conflict": "Цей Apple ID уже має свій щоденник у KusWise. Увійди з Apple і там у профілі натисни «Підключити Telegram».",
+  "apple_login.link_taken": "Цей Apple ID привʼязаний до іншого акаунта Telegram. Увійди туди й відʼєднай його.",
   "apple_login.unlink_only_login": "Apple ID — твій єдиний спосіб входу. Спершу підключи Telegram, тоді Apple ID можна буде відʼєднати.",
   "apple_login.telegram_has_apple": "Цей Telegram уже привʼязаний до іншого Apple ID. Увійди через Telegram або відʼєднай той Apple ID у профілі.",
   "apple_login.code_invalid": "Код підключення не підійшов або вже минули 5 хвилин. Натисни «Підключити Telegram» ще раз."

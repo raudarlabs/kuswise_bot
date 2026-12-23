@@ -102,7 +102,7 @@
 
   "health.header": "⚕️ <b>Здоровʼя</b>\n\n🥜 Алергени: <b>{allergens}</b>\n🩺 Стани: <b>{conditions}</b>\n\nЦе впливає на попередження в аналізі страв (allergen_flags / crohn_flags) — кнопки нижче дозволяють відредагувати.",
   "health.not_onboarded": "Спершу пройди /start ☺️",
-  "health.allergens_prompt": "🥜 <b>Алергени</b>\n\nВведи список через кому. Розпізнаю:\n<i>peanut, tree_nut, dairy, egg, soy, gluten, fish, shellfish, sesame, mustard, sulphites, celery, lupin, mollusks</i>\n\nАбо українською: <i>арахіс, горіхи, молочне, яйце, соя, глютен, риба, морепродукти, кунжут, гірчиця, сульфіти, селера, люпин, мідії</i>\n\nНапиши <code>немає</code> щоб очистити, /cancel — скасувати.",
+  "health.allergens_prompt": "🥜 <b>Алергени</b>\n\nВведи список через кому. Розпізнаю:\n<i>peanut, tree_nut, dairy, egg, soy, gluten, fish, shellfish, sesame, mustard, sulphites, celery, lupin, mollusks</i>\n\nАбо українською: <i>арахіс, горіхи, молочне, яйце, соя, глютен, риба, морепродукти, кунжут, гірчиця, сульфіти, селера, люпин, мідії</i>\n\nЧогось немає в списку? Впиши своїм словом, я теж врахую.\n\nНапиши <code>немає</code> щоб очистити, /cancel — скасувати.",
   "health.conditions_prompt": "🩺 <b>Хронічні стани</b>\n\nВведи через кому. Розпізнаю:\n<i>crohns, ibs, celiac, diabetes_t1, diabetes_t2, hypertension, pcos, kidney, thyroid, gestational</i>\n\nУкраїнською: <i>хвороба Крона, СРК, целіакія, діабет 1, діабет 2, гіпертонія, СПКЯ, нирки, щитоподібна, вагітність</i>\n\nНапиши <code>немає</code> щоб очистити, /cancel — скасувати.",
   "health.saved": "✅ Збережено: <b>{saved}</b>",
   "health.saved_with_hints": "✅ Збережено: <b>{saved}</b>\nНе розпізнав: <i>{unknown}</i> — спробуй з канонічного списку.",

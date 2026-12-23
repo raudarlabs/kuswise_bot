@@ -6,6 +6,11 @@ uses meal IDs scoped to the authenticated user or stable catalogue codes.
 Mass and nutrition are recomputed on the server. A batch of up to six
 items is written in one transaction, including daily totals and photos.
 
+A dish saved as several foods carries `parts` (name, grams, kcal). `food_save`
+accepts `parts`, one whole weight per food in the same order, instead of
+resizing by `grams`; 0 leaves the food out. Totals follow the calories, as in
+the meal editor. Clients that send only `grams` work as before.
+
 History uses the latest 500 entries plus favourites. An exact group of
 foods eaten within 45 minutes on at least two distinct days among the
 previous 14 local calendar days qualifies within two hours of its usual

@@ -102,7 +102,7 @@
 
   "health.header": "⚕️ <b>Health</b>\n\n🥜 Allergens: <b>{allergens}</b>\n🩺 Conditions: <b>{conditions}</b>\n\nThis influences meal-analysis warnings (allergen_flags / crohn_flags). Use the buttons below to edit.",
   "health.not_onboarded": "First go through /start ☺️",
-  "health.allergens_prompt": "🥜 <b>Allergens</b>\n\nList comma-separated. I recognize:\n<i>peanut, tree_nut, dairy, egg, soy, gluten, fish, shellfish, sesame, mustard, sulphites, celery, lupin, mollusks</i>\n\nWrite <code>none</code> to clear, /cancel to abort.",
+  "health.allergens_prompt": "🥜 <b>Allergens</b>\n\nList comma-separated. I recognize:\n<i>peanut, tree_nut, dairy, egg, soy, gluten, fish, shellfish, sesame, mustard, sulphites, celery, lupin, mollusks</i>\n\nNot on the list? Type it in your own words, I will watch for it too.\n\nWrite <code>none</code> to clear, /cancel to abort.",
   "health.conditions_prompt": "🩺 <b>Chronic conditions</b>\n\nList comma-separated. I recognize:\n<i>crohns, ibs, celiac, diabetes_t1, diabetes_t2, hypertension, pcos, kidney, thyroid, gestational</i>\n\nWrite <code>none</code> to clear, /cancel to abort.",
   "health.saved": "✅ Saved: <b>{saved}</b>",
   "health.saved_with_hints": "✅ Saved: <b>{saved}</b>\nDidn't recognize: <i>{unknown}</i> — try the canonical list.",

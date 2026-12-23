@@ -140,7 +140,7 @@ def main():
     nonce = secrets.token_hex(32)
     check("link an Apple ID that has its own diary -> 409",
           call(base, tma, {"action": "auth_apple_link", "nonce": nonce, "identity_token": af.token("sub.one", nonce)}),
-          409, pred=lambda b: b.get("message"))
+          409, pred=lambda b: b.get("message") and b["can_merge"] and b["apple"]["meals"] == 1)
     check("unlink refused for app-only", call(base, t1, {"action": "auth_apple_unlink"}), 400)
 
     # ---- an Apple-only account joins a brand-new Telegram user
@@ -216,6 +216,98 @@ def main():
     with conn.cursor() as cur:
         cur.execute("DELETE FROM app_auth_attempts")
     conn.commit()
+    # ---- the Apple ID's own diary: joined to the Telegram one, or dropped
+    from lib import history_check
+    check("unlink before the merge", call(base, tma, {"action": "auth_apple_unlink"}))
+    six = check("Apple-only with a diary", apple(base, "sub.six"), pred=lambda b: b["created"])
+    t6 = bearer(six.get("token", ""))
+    old6 = call(base, t6, {"action": "me"})[1]["user"]["id"]
+    today = call(base, t6, {"action": "me"})[1]["today"]
+    for text in ("борщ з хлібом", "омлет з двох яєць"):  # noqa: i18n
+        call(base, t6, {"action": "meal_add", "text": text})
+    for uid, ml in ((old6, 250), (e.UID, 300)):
+        conn.execute("INSERT INTO water_logs (user_id, amount_ml) VALUES (%s, %s)", (uid, ml))
+        conn.execute("DELETE FROM user_memory_facts WHERE user_id = %s", (uid,))
+        conn.execute("INSERT INTO user_memory_facts (user_id, kind, text, status, source) "
+                     "VALUES (%s, 'like', 'Tea', 'confirmed', 'user')", (uid,))
+    for uid, allergens, own in ((old6, ["egg"], "мед"), (e.UID, ["soy"], "полуниця")):  # noqa: i18n
+        call(base, t6 if uid == old6 else tma, {"action": "consent_set", "decision": "grant"})
+        check(f"allergens of {uid == e.UID}", call(base, t6 if uid == old6 else tma, {
+            "action": "health_set", "allergens": allergens, "custom": [own], "conditions": []}))
+    # An older day only the Apple diary has.
+    conn.execute("UPDATE meals SET date = '2026-01-05' WHERE id = (SELECT max(id) FROM meals WHERE user_id = %s)", (old6,))
+    conn.commit()
+
+    def count(table, uid):
+        return conn.execute(f"SELECT count(*) FROM {table} WHERE user_id = %s", (uid,)).fetchone()[0]
+
+    tables = ("meals", "water_logs", "user_memory_facts")
+    before = {t: (count(t, old6), count(t, e.UID)) for t in tables}
+    settings = conn.execute("SELECT * FROM user_profiles WHERE user_id = %s", (e.UID,)).fetchone()
+
+    def tie(**extra):
+        nn = secrets.token_hex(32)
+        return call(base, tma, {"action": "auth_apple_link", "nonce": nn,
+                                "identity_token": af.token(extra.pop("sub", "sub.six"), nn), **extra})
+
+    check("tie: asked first, with both counts", tie(), 409,
+          pred=lambda b: b["can_merge"] and b["apple"]["meals"] == 2 and b["telegram"]["meals"] >= 1)
+    check("tie: an unknown choice", tie(keep="apple"), 400)
+    check("tie: a wrong count deletes nothing", tie(keep="telegram", meals=1), 409)
+    check("tie: no count deletes nothing", tie(keep="telegram"), 409)
+    assert before == {t: (count(t, old6), count(t, e.UID)) for t in tables}
+    check("tie: join both", tie(keep="both"))
+    conn.commit()
+    after = {t: (count(t, old6), count(t, e.UID)) for t in tables}
+    check("all meals and water are here, the same fact once", (200, after), pred=lambda x:
+          x["meals"] == (0, sum(before["meals"])) and x["water_logs"] == (0, sum(before["water_logs"]))
+          and x["user_memory_facts"] == (0, 1))
+    check("settings are the Telegram ones", (200, {}), pred=lambda _: settings == conn.execute(
+        "SELECT * FROM user_profiles WHERE user_id = %s", (e.UID,)).fetchone())
+    check("allergens of both", call(base, tma, {"action": "health_get"}), pred=lambda b:
+          set(b["allergens"]) == {"egg", "soy"} and set(b["custom"]) == {"мед", "полуниця"})  # noqa: i18n
+    for d in (today, "2026-01-05"):
+        eaten = conn.execute("SELECT round(sum(calories)) FROM meals WHERE user_id = %s AND date = %s", (e.UID, d)).fetchone()[0]
+        kept = conn.execute("SELECT round(total_calories) FROM daily_logs WHERE user_id = %s AND date = %s", (e.UID, d)).fetchone()[0]
+        check(f"day total {d}", (200, {}), pred=lambda _, x=eaten, y=kept: x == y)
+    with get_conn() as fresh:
+        agree = history_check.report(fresh)
+    check("totals, streak and facts agree", (200, agree), pred=lambda b:
+          not (b["daily_totals"] or b["streaks"] or b["fact_duplicates"]))
+    check("nothing left of the old account", (200, {}), pred=lambda _: not any(
+        count(t, old6) for t in apple_login._data_tables()) and count("users", old6) == 0)
+    check("its login is dead", call(base, t6, {"action": "me"}), 401)
+    check("Apple now opens the joined diary", apple(base, "sub.six"), pred=lambda b: b["created"] is False)
+
+    check("unlink again", call(base, tma, {"action": "auth_apple_unlink"}))
+    seven = check("Apple-only to drop", apple(base, "sub.seven"), pred=lambda b: b["created"])
+    t7 = bearer(seven.get("token", ""))
+    old7 = call(base, t7, {"action": "me"})[1]["user"]["id"]
+    call(base, t7, {"action": "meal_add", "text": "борщ з хлібом"})  # noqa: i18n
+    conn.commit()
+    mine = count("meals", e.UID)
+    check("tie: keep only this diary", tie(sub="sub.seven", keep="telegram", meals=1))
+    conn.commit()
+    check("this one is untouched, the other is gone", (200, {}), pred=lambda _:
+          count("meals", e.UID) == mine and count("meals", old7) == 0 and count("users", old7) == 0)
+
+    # The same choice when an Apple-only account connects Telegram; «no» to health data stands.
+    check("unlink once more", call(base, tma, {"action": "auth_apple_unlink"}))
+    call(base, tma, {"action": "consent_set", "decision": "revoke"})
+    eight = check("Apple-only connects Telegram", apple(base, "sub.eight"), pred=lambda b: b["created"])
+    t8 = bearer(eight.get("token", ""))
+    call(base, t8, {"action": "meal_add", "text": "борщ з хлібом"})  # noqa: i18n
+    call(base, t8, {"action": "consent_set", "decision": "grant"})
+    call(base, t8, {"action": "health_set", "allergens": ["egg"], "custom": [], "conditions": []})
+    code, ver = link_code(e.UID)
+    check("connect: asked first", call(base, t8, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409,
+          pred=lambda b: b["can_merge"])
+    check("connect: join both", call(base, t8, {"action": "auth_telegram_link", "code": code, "verifier": ver,
+                                                "keep": "both"}), pred=lambda b: b["token"])
+    conn.commit()
+    check("one more meal, no health data", (200, {}), pred=lambda _: count("meals", e.UID) == mine + 1
+          and count("user_health_profile", e.UID) == 0)
+
     four = check("Apple-only to delete", apple(base, "sub.four"), pred=lambda b: b["created"])
     check("account_delete", call(base, bearer(four.get("token", "")), {"action": "account_delete",
                                                                         "confirm": "DELETE"}))

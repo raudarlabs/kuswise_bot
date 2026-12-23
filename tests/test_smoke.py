@@ -1178,11 +1178,11 @@ def test_correction_moves_the_usual_ingredient_amount():
     pz.record_correction(conn, 1, "manual", original=guess, corrected=fixed)
     ing = conn.store["ingredients"]
     bread = ing[(1, "хліб")]  # noqa: i18n
-    assert bread["corrections"] == 1 and abs(bread["grams"] - 60) < 0.01   # 100*0.2 + 50*0.8
+    assert bread["corrections"] == 1 and abs(bread["grams"] - 50) < 0.01   # exactly what the user said
     assert ing[(1, "сир")]["corrections"] == 0   # noqa: i18n  (31 vs 30 g is not a correction)
     assert conn.store["aliases"][(1, "бутерброд")]["corrections"] == 1  # noqa: i18n
     block = pz.aliases_prompt_block(conn, 1)
-    assert "Хліб" in block and "~60g" in block and "corrected by the user 1x" in block  # noqa: i18n
+    assert "Хліб" in block and "~50g" in block and "corrected by the user 1x" in block  # noqa: i18n
     assert "Бутерброд" in block  # noqa: i18n  (a corrected dish shows after one meal)
 
 

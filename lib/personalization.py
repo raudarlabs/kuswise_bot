@@ -33,9 +33,9 @@ _MIN_SAMPLES_FOR_PROMPT = 2
 # Max aliases prepended to any single analysis prompt. Caps token cost.
 _PROMPT_MAX_ALIASES = 8
 
-# A user's correction is much stronger evidence than the model's own guess:
-# one correction moves the learned value most of the way to what they said.
-_CORRECTION_ALPHA = 0.8
+# What the user said is the value, not evidence to blend: with 0.8 a guess of
+# 120 g corrected to 50 g was remembered as 64 g and offered the next time.
+_CORRECTION_ALPHA = 1.0
 # An ingredient changed by less than this share is not a correction.
 _INGREDIENT_CHANGE_MIN = 0.15
 # Ingredients in the prompt: seen this often, or corrected at least once.
@@ -299,8 +299,8 @@ def _learn_ingredients(conn, user_id: int, items: dict[str, tuple[str, float]],
 
 def learn_from_correction(conn, user_id: int, original: dict | None, corrected: dict | None) -> None:
     """The user fixed the bot's estimate: move the dish's usual portion and
-    every ingredient they changed (by at least 15 %, or added) most of the
-    way to what they said. Best-effort, never raises."""
+    every ingredient they changed (by at least 15 %, or added) to exactly
+    what they said. Best-effort, never raises."""
     try:
         if not isinstance(corrected, dict) or not corrected.get("nutrition"):
             return
@@ -469,7 +469,7 @@ def aliases_prompt_block(
         "If the photo / description matches one of these dishes or "
         "ingredients and the amount is not clearly visible or stated, anchor "
         "your estimate on the user's usual amount. Items the user corrected are "
-        "strong evidence: follow them unless the photo clearly shows otherwise. "
+        "strong evidence: use exactly that amount unless the photo clearly shows otherwise. "
         "An amount the user states for this meal always wins. Use a fresh "
         "estimate when the appearance clearly differs."
     )

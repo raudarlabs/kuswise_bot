@@ -249,7 +249,7 @@ def act_menu_read(ctx, body: dict) -> Result:
 def _menu_analysis(ctx, dish: dict) -> dict | None:
     """The analysis ``lib/handlers/menu.py`` builds for a chosen dish, from
     the dish the app sends back; None when it does not hold up."""
-    from lib.health import ALLERGENS
+    from lib.health import ALLERGENS, prompt_allergens
     from lib.i18n import t
     from lib.security import validate_analysis
     name = dish.get("name")
@@ -267,8 +267,9 @@ def _menu_analysis(ctx, dish: dict) -> dict | None:
     allergens = dish.get("allergens") or []
     if not isinstance(allergens, list) or len(allergens) > MENU_ALLERGENS_MAX:
         return None
+    own = prompt_allergens(ctx.conn, ctx.user_id) if any(isinstance(a, str) and a not in ALLERGENS for a in allergens) else []
     flags = [{"allergen": a, "confidence": "medium"}
-             for a in dict.fromkeys(allergens) if isinstance(a, str) and a in ALLERGENS]
+             for a in dict.fromkeys(allergens) if isinstance(a, str) and (a in ALLERGENS or a in own)]
     conf = _number(dish.get("confidence"))
     name = name.strip()
     analysis = {

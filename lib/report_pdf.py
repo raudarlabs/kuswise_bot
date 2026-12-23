@@ -77,6 +77,8 @@ def render_pdf(report: dict) -> bytes:
         line(t("report_no_consent"), muted)
     elif doctor:
         health = report.get("health") or {}
+        from lib.health import custom_of
+        health = dict(health, allergens=[*(health.get("allergens") or []), *custom_of(health)])
         if health.get("allergens") or health.get("conditions"):
             line(t("report_health"), heading)
             for key in ("allergens", "conditions"):

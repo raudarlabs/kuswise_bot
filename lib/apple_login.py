@@ -16,8 +16,9 @@ the ``apple_login`` flag.
 * ``link`` / ``unlink``: an Apple ID on a Telegram account.
 * ``join_telegram``: an app-only account joins a Telegram account (code
   from /start ak_…). When the Telegram side has no meals the app account's
-  data moves onto it; when both have meals the caller must choose which
-  diary to keep, and the other one is deleted as /delete does.
+  data moves onto it; when both have meals the caller must choose: join both
+  diaries (lib/account_merge.py) or keep one, and the other one is deleted
+  as /delete does.
 
 Apple's refresh token (for the revoke at account deletion) needs the
 owner's .p8 key and an ES256 signer; until then ``authorization_code`` is
@@ -236,16 +237,28 @@ def meal_stats(conn, user_id: int) -> dict:
     return {"meals": int(n or 0), "first": first, "last": last}
 
 
-def link(conn, user_id: int, claims: dict) -> str:
+def link(conn, user_id: int, claims: dict, keep: str | None = None, seen: int | None = None) -> str:
     """Tie this Apple ID to a Telegram account. ``ok`` | ``conflict`` (the
-    Apple ID already has its own account with meals). An empty app-only
-    account of that Apple ID is removed and the ID moves here."""
+    Apple ID already has its own app-only account with meals; ``keep='both'``
+    joins that diary to this one, ``keep='telegram'`` deletes it, but only
+    when it still has the ``seen`` number of meals the person was shown) | ``taken`` (it belongs to another Telegram
+    account). An empty app-only account of that Apple ID is removed and the
+    ID moves here."""
     owner = user_for_sub(conn, claims["sub"])
     if owner == user_id:
         return "ok"
     if owner is not None:
-        if not is_app_only(owner) or meal_stats(conn, owner)["meals"] > 0:
-            return "conflict"
+        if not is_app_only(owner):
+            return "taken"
+        meals = meal_stats(conn, owner)["meals"]
+        if meals > 0:
+            if keep == "both":
+                _move(conn, owner, user_id, replace_identity=claims["sub"], both=True)
+            elif keep == "telegram" and seen == meals:
+                _move(conn, owner, user_id, keep_telegram=True, replace_identity=claims["sub"], drop=meals)
+            else:
+                return "conflict"
+            return "ok"
         _move(conn, owner, user_id, keep_telegram=True, replace_identity=claims["sub"])
         return "ok"
     with conn.cursor() as cur:
@@ -294,11 +307,14 @@ def _transfer_rights(cur, src, dst):
         cur.execute(f"UPDATE {table} SET user_id=%s WHERE user_id=%s", (dst, src))
 
 
-def _move(conn, src: int, dst: int, keep_telegram=False, replace_identity=None) -> None:
+def _move(conn, src: int, dst: int, keep_telegram=False, replace_identity=None, both=False,
+          drop=0) -> None:
     """Replace ``dst``'s diary with ``src``'s (one transaction): ``dst``
     keeps its Telegram ``users`` row and its sessions; ``src`` is gone.
-    An unfinished app profile does not replace the Telegram one."""
-    from lib import privacy
+    An unfinished app profile does not replace the Telegram one.
+    ``both``: ``src``'s records are added to ``dst``'s instead.
+    ``drop``: how many meals of ``src`` the person agreed to delete."""
+    from lib import account_merge, privacy
     from lib.database import get_profile
     keep_dst_profile = (get_profile(conn, src) or {}).get("onboarding_step") != "done"
     try:
@@ -310,16 +326,18 @@ def _move(conn, src: int, dst: int, keep_telegram=False, replace_identity=None) 
             if not identity or (replace_identity and identity[0] != replace_identity):
                 raise ValueError("Account already joined")
             if replace_identity:
-                cur.execute("SELECT 1 FROM meals WHERE user_id=%s LIMIT 1", (src,))
-                if cur.fetchone():
-                    raise ValueError("Apple diary is no longer empty")
+                cur.execute("SELECT COUNT(*) FROM meals WHERE user_id=%s", (src,))
+                if not both and cur.fetchone()[0] != drop:
+                    raise ValueError("Apple diary has changed")
                 cur.execute("DELETE FROM apple_identities WHERE user_id=%s", (dst,))
             cur.execute("DELETE FROM mcp_grants WHERE user_id IN (%s,%s)", (src, dst))
             _transfer_rights(cur, src, dst)
+            if both:
+                account_merge.merge(cur, src, dst)
             for table in _data_tables():
                 if not privacy._table_exists(cur, table):
                     continue
-                if keep_telegram:
+                if keep_telegram or both:
                     cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (src,))
                     continue
                 if table == "user_profiles" and keep_dst_profile:
@@ -340,7 +358,7 @@ def _move(conn, src: int, dst: int, keep_telegram=False, replace_identity=None) 
 def join_telegram(conn, app_user: int, tg_user: int, keep: str | None) -> tuple[str, dict]:
     """Join app-only ``app_user`` to Telegram ``tg_user``. Returns
     (``moved``, {}) or (``conflict``, {apple, telegram}) when both have
-    meals and ``keep`` is not ``apple`` / ``telegram``; (``refused``, {})
+    meals and ``keep`` is not ``both`` / ``apple`` / ``telegram``; (``refused``, {})
     when the call makes no sense (not app-only, Telegram side already has
     another Apple ID)."""
     if not is_app_only(app_user) or is_app_only(tg_user) or app_user == tg_user:
@@ -350,7 +368,10 @@ def join_telegram(conn, app_user: int, tg_user: int, keep: str | None) -> tuple[
     if sub is None or (other is not None and other != sub):
         return "refused", {}
     a, t = meal_stats(conn, app_user), meal_stats(conn, tg_user)
-    if a["meals"] and t["meals"] and keep not in ("apple", "telegram"):
+    if a["meals"] and t["meals"] and keep not in ("both", "apple", "telegram"):
         return "conflict", {"apple": a, "telegram": t}
-    _move(conn, app_user, tg_user, keep_telegram=keep == "telegram" and bool(t["meals"]))
+    if keep == "both" and a["meals"] and t["meals"]:
+        _move(conn, app_user, tg_user, both=True)
+    else:
+        _move(conn, app_user, tg_user, keep_telegram=keep == "telegram" and bool(t["meals"]))
     return "moved", {}

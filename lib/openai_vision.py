@@ -1,6 +1,7 @@
 """Vision / text food analysis (meal photo, typed meal, menu OCR, pantry photo)."""
 import base64
 import json
+import re
 
 from lib.config import (
     OPENAI_MODEL_TEXT,
@@ -139,6 +140,45 @@ def candidate_to_analysis(candidate: dict, base: dict | None = None) -> dict:
 # is truncated (with a "…" marker) so a malicious user can't blow the prompt
 # token budget. ~500 chars is well above any realistic meal description.
 MAX_USER_DESCRIPTION_CHARS = 500
+
+
+_WEIGHT_RE = re.compile(r"(?<![\d.,])(\d{1,4})\s*(?:грамів|грами|грам|гр|г|grams|gram|g)\b(?!\s*(?:білк|жир|вугл|цукр|клітк|protein|fat|carb|sugar|fib))",  # noqa: i18n
+                        re.IGNORECASE)
+# A part of the named weight was eaten, or it is a delta: not the portion itself.
+_NOT_WHOLE_RE = re.compile(r"%|\d\s*/\s*\d|пів|полов|чверт|трет|част|майже|мінус|плюс|без |менш|більш|"  # noqa: i18n
+                           r"half|quarter|third|part|almost|minus|plus|without|less|more", re.IGNORECASE)
+
+
+def _keep_stated_weight(description: str, analysis: dict) -> dict:
+    """One product with one weight in the text: that weight is the portion.
+
+    The model sometimes puts the user's "usual" amount in its place (50 g
+    written, 64 g counted). Only a near miss is changed: a bigger gap means
+    that the weight is of something else (dry against cooked, one of several).
+    """
+    found = _WEIGHT_RE.findall(description or "")
+    ings = analysis.get("ingredients") if isinstance(analysis, dict) else None
+    if len(found) != 1 or _NOT_WHOLE_RE.search(description) or not isinstance(ings, list) \
+            or len(ings) != 1 or not isinstance(ings[0], dict):
+        return analysis
+    try:
+        said, got = float(found[0]), float(ings[0].get("estimated_grams") or 0)
+        if said <= 0 or got <= 0 or round(got) == said or not 0.65 <= said / got <= 1.55:
+            return analysis
+        ratio = said / got
+        ings[0]["estimated_grams"] = round(said)
+        ings[0]["estimated_calories"] = round(float(ings[0].get("estimated_calories") or 0) * ratio)
+        guesses = analysis.get("top_guesses")
+        for nut in [analysis.get("nutrition"), *(guesses if isinstance(guesses, list) else [])]:
+            for key in ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g"):
+                if isinstance(nut, dict) and nut.get(key) is not None:
+                    nut[key] = round(float(nut[key]) * ratio, 1)
+    except (TypeError, ValueError):
+        return analysis
+    from lib.meal_drafts import _portion_text
+    analysis["estimated_portion"] = _portion_text(analysis.get("estimated_portion"), said)
+    analysis["portion_reasoning"] = ""
+    return analysis
 
 
 def _safe_user_description(description: str) -> str:
@@ -349,6 +389,10 @@ def analyze_text(
     if personalization_addendum:
         system_prompt = f"{system_prompt}\n\n{personalization_addendum}"
 
+    def done(result: tuple[dict, str]) -> tuple[dict, str]:
+        # A correction ("50 г менше") is relative to the previous dish.  # noqa: i18n
+        return result if previous_analysis else (_keep_stated_weight(description, result[0]), result[1])
+
     messages = [
         {"role": "system", "content": system_prompt + AI_HINT},
         {"role": "user", "content": user_prompt},
@@ -361,7 +405,7 @@ def analyze_text(
         response_format=MEAL_RESPONSE_FORMAT,
     )
     try:
-        return _meal_json(raw)
+        return done(_meal_json(raw))
     except json.JSONDecodeError:
         pass
 
@@ -376,7 +420,7 @@ def analyze_text(
         messages=messages,
         response_format=MEAL_RESPONSE_FORMAT,
     )
-    return _meal_json(raw2)
+    return done(_meal_json(raw2))
 
 
 # ---------- F-9: menu OCR ----------

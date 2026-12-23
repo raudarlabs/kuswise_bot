@@ -2423,6 +2423,20 @@ def set_health_conditions(conn, user_id: int, conditions: list[str]) -> None:
     conn.commit()
 
 
+def set_health_custom(conn, user_id: int, words: list[str]) -> None:
+    """Replace the allergens typed by the user (lib.health.custom_of). Empty list = clear."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO user_health_profile (user_id, allergens, conditions, notes, updated_at)
+               VALUES (%s, '{}', '{}', %s, %s)
+               ON CONFLICT (user_id) DO UPDATE SET
+                   notes = EXCLUDED.notes,
+                   updated_at = EXCLUDED.updated_at""",
+            (user_id, "\n".join(words), _now_iso()),
+        )
+    conn.commit()
+
+
 def clear_health_profile(conn, user_id: int) -> None:
     with conn.cursor() as cur:
         cur.execute("DELETE FROM user_health_profile WHERE user_id = %s", (user_id,))

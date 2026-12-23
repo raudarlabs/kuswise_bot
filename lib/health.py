@@ -9,6 +9,7 @@ User-facing labels live in lib/i18n/dict_<locale>.json under
 ``health.allergens.<id>`` / ``health.conditions.<id>`` (F-2b Chunk 8 G2).
 LLM-facing labels are English (so prompts work regardless of model locale).
 """
+import re
 from typing import Iterable, Optional
 
 
@@ -155,6 +156,34 @@ def render_labels(ids: Iterable[str], kind: str, locale: str = "en") -> str:
     return ", ".join(labels) if labels else "—"
 
 
+CUSTOM_MAX = 10
+CUSTOM_CHARS = 40
+
+
+def clean_custom(values) -> tuple[list[str], list[str]]:
+    """Allergens typed by the user: ``(known ids, own words)``. A word we know
+    («арахіс») becomes its id. The words go into AI prompts and warnings, so only  # noqa: i18n
+    letters, digits, spaces, hyphens and apostrophes stay."""
+    known: list[str] = []
+    own: list[str] = []
+    for v in values if isinstance(values, (list, tuple)) else []:
+        if not isinstance(v, str):
+            continue
+        word = " ".join(re.sub(r"[^\w\s'’ʼ-]|_", " ", v).split()).lower()[:CUSTOM_CHARS].strip(" -'’ʼ")
+        cid = normalize(word)
+        if cid in ALLERGENS:
+            if cid not in known:
+                known.append(cid)
+        elif len(word) > 1 and word not in own:
+            own.append(word)
+    return known, own[:CUSTOM_MAX]
+
+
+def custom_of(health: Optional[dict]) -> list[str]:
+    """The user's own allergens of a profile row. Kept one per line in ``notes``."""
+    return clean_custom(str((health or {}).get("notes") or "").splitlines())[1]
+
+
 def is_clear_keyword(text: str) -> bool:
     """True if user typed a 'clear / none' marker (UA + EN)."""
     if not text:
@@ -165,7 +194,7 @@ def is_clear_keyword(text: str) -> bool:
     )
 
 
-def health_addendum_text(allergens: list[str], conditions: list[str]) -> str:
+def health_addendum_text(allergens: list[str], conditions: list[str], custom: Iterable[str] = ()) -> str:
     """Build the health-aware extension to the analysis system prompt.
 
     Returns "" when the user has no usable health context — caller skips
@@ -183,7 +212,7 @@ def health_addendum_text(allergens: list[str], conditions: list[str]) -> str:
     body: list[str] = []
     schema_extra: list[str] = []
 
-    valid_allergens = [i for i in allergens if i in ALLERGENS]
+    valid_allergens = [i for i in allergens if i in ALLERGENS] + clean_custom(list(custom))[1]
     relevant_conditions = [c for c in conditions if c in _CONDITION_GUIDANCE]
 
     if valid_allergens:
@@ -249,7 +278,7 @@ def addendum_for_profile(health: Optional[dict]) -> str:
         return ""
     allergens = list(health.get("allergens") or [])
     conditions = list(health.get("conditions") or [])
-    return health_addendum_text(allergens, conditions)
+    return health_addendum_text(allergens, conditions, custom_of(health))
 
 
 def _canon_allergen_to_english(canon_id: str) -> str:
@@ -297,7 +326,7 @@ def prompt_addendum(conn, user_id: int) -> str:
 
 
 def prompt_allergens(conn, user_id: int) -> list[str]:
-    """The user's canonical allergen ids, under the same consent policy as
+    """The user's canonical allergen ids and own words, under the same consent policy as
     ``prompt_addendum`` (for prompts that flag allergens per dish)."""
     try:
         from lib import privacy
@@ -305,7 +334,7 @@ def prompt_allergens(conn, user_id: int) -> list[str]:
         if privacy.is_enabled(user_id) and not privacy.has_health_consent(conn, user_id):
             return []
         h = get_health_profile(conn, user_id) or {}
-        return [a for a in (h.get("allergens") or []) if a in ALLERGENS]
+        return [a for a in (h.get("allergens") or []) if a in ALLERGENS] + custom_of(h)
     except Exception:
         try:
             conn.rollback()

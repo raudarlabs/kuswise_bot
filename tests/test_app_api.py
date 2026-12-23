@@ -430,6 +430,7 @@ def test_profile_set_is_checked(on, body, monkeypatch):
 
 def test_parity_actions_phase1_registered():
     for a in ("health_get", "health_set", "consent_set", "wellbeing_day", "wellbeing_add",
+              "wellbeing_edit", "wellbeing_delete",
               "profile_get", "profile_set"):
         assert a in app_api.ACTIONS
 
