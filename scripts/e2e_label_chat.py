@@ -176,6 +176,22 @@ def main():
             say("label", dict(card, name=None, brand=None, ean="4820000000024"))
             e.photo()
             assert state() == "label_name", (leave, state(), last())
+        # Nor when that product's code was asked for in between, with or without a meal before it.
+        for words in ("borscht with bread", None):
+            fresh()
+            database.set_awaiting_input(conn, u, None)
+            say("package", front)
+            e.photo()
+            if words:
+                say("food")
+                e.text(words)
+            database.set_awaiting_input(conn, u, "barcode_manual")
+            with patch("lib.off.lookup_product", return_value=None):
+                e.text("4820000000031")
+            assert state() == labels.PHOTO_STATE + "4820000000031", (words, state(), last())
+            say("label", dict(card, name=None, brand=None, ean=None))
+            e.photo()
+            assert state() == "label_name", (words, state(), last())
         # The name said aloud.
         with patch("lib.handlers.meal_flow.transcribe_voice", return_value="Kefir home."):
             CALLS.clear()

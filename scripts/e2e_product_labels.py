@@ -342,6 +342,12 @@ def rounds(conn, call, card):
         call("label_log", c1, ean=eleven, card=dict(card, name="Safe"), grams=100)
     assert count() == was + 1 and any(x.get("event") == "label_keep_failed" for x in e.ERRORS)
     e.ERRORS.clear()
+    # A drink without calories: the portion itself tells the last amount.
+    zero = barcode("482131313131")
+    drink = dict(name="Zero cola", brand="", unit="ml", kcal=0, protein=0, fat=0, carbs=0)
+    meal = call("label_log", c1, ean=zero, card=drink, grams=330)
+    call("food_save", c1, type="lunch", items=[dict(id=meal["id"], grams=500)])
+    assert call("barcode_lookup", c1, ean=zero)["product"]["last_g"] == 500
     # Joining two accounts keeps «don't share» and its promise.
     from lib import account_merge
     nine = barcode("482999999999")
@@ -370,6 +376,26 @@ def rounds(conn, call, card):
         assert bool(state(code)) is stays
         call("settings_set", dst, share_products=False)
         assert not state(code)
+    # A row made by saving a product does not hide the other account's settings.
+    for n, off in ((17, False), (18, True)):
+        src, dst = e.UID + n, e.UID + n + 10
+        for owner in (src, dst):
+            database.ensure_profile_row(conn, owner)
+            database.update_profile(conn, owner, age=29, lang="uk", onboarding_step="done")
+        conn.execute("DELETE FROM diary_prefs WHERE user_id IN (%s,%s)", (src, dst))
+        conn.execute("INSERT INTO diary_prefs(user_id,purpose,goals,hidden_cal_off,quick_log,created_at,updated_at) "
+                     "VALUES(%s,'understand','{understand}',true,true,now()::text,now()::text)", (src,))
+        conn.commit()
+        assert labels.keep(conn, dst, barcode("482141414141"), labels.draft(dict(card, name="Row maker"))) == "pending"
+        if off:
+            labels.set_sharing(conn, dst, False)
+        conn.commit()
+        with conn.cursor() as cur:
+            account_merge.merge(cur, src, dst)
+        conn.commit()
+        row = conn.execute("SELECT purpose,goals,hidden_cal_off,quick_log,share_products IS FALSE FROM diary_prefs "
+                           "WHERE user_id=%s", (dst,)).fetchone()
+        assert row == ("understand", ["understand"], True, True, off), row
     # English: the maker's card has one name wherever it is found.
     from lib import packages
     ean = next(iter(open_food.off.VERIFIED_BARCODES))

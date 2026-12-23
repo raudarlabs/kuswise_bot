@@ -159,7 +159,10 @@ def _last_grams(ctx, ean: str) -> int | None:
         return None
     if not grams:
         return None
-    if was and was[0] and now[0] > 0:
+    if was and not was[0]:      # water, a zero drink: only the portion itself tells
+        from lib.food_library import amount_of
+        grams = amount_of(meal) or grams
+    elif was and now[0] > 0:
         ratio = now[0] / was[0]
         if all(abs(n - w * ratio) <= .6 + .03 * n for n, w in zip(now[1:], was[1:])):
             grams *= ratio

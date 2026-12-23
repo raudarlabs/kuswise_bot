@@ -567,10 +567,12 @@ def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", ask
             ask_for_label(conn, chat_id, user_id, profile, in_photo, keyboard=_photo_fallback_keyboard(profile))
             return True
         return unreadable()
-    # Only while the table of that front side is wanted: a pending estimate may be of another product.
-    if not card["name"] and str(profile.get("awaiting_input_type") or "").startswith(labels.PHOTO_STATE):
+    # Only while the table of that very front side is wanted: a pending estimate may be of another product.
+    waits = str(profile.get("awaiting_input_type") or "")
+    if not card["name"] and waits.startswith(labels.PHOTO_STATE):
         before = ((get_pending_analysis(conn, user_id) or {}).get("analysis") or {})
-        if before.get("guess") and before.get("ean", "") in ("", out["ean"]):
+        if (before.get("guess") and before.get("ean", "") in ("", out["ean"])
+                and waits == labels.PHOTO_STATE + (before.get("ean") or "")):
             card.update(name=before["name"], brand=card["brand"] or before.get("brand") or "")
     if guess:
         remember_photo(conn, message)

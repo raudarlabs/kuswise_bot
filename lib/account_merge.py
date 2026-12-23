@@ -174,6 +174,14 @@ def merge(cur, src: int, dst: int) -> None:
     product_labels.join(cur, src, dst)
     for table, key in records.items():
         _move_rows(cur, table, key, src, dst)
+    # A row with no choices of its own (saving a product makes one) must not hide the other
+    # account's settings.
+    cur.execute("UPDATE diary_prefs s SET share_products = CASE WHEN s.share_products IS FALSE "
+                "OR d.share_products IS FALSE THEN false ELSE coalesce(d.share_products, s.share_products) END "
+                "FROM diary_prefs d WHERE s.user_id = %s AND d.user_id = %s", (src, dst))
+    cur.execute("DELETE FROM diary_prefs d USING diary_prefs s WHERE s.user_id = %s AND d.user_id = %s "
+                "AND num_nonnulls(d.purpose, d.stage, d.goals, d.last_tip_date, d.fix_meal_id, "
+                "d.hidden_food_sets) = 0 AND d.hidden_cal_off IS NOT TRUE AND NOT d.quick_log", (src, dst))
     # "Don't share my products" said on either account holds for both.
     cur.execute("UPDATE diary_prefs d SET share_products = false FROM diary_prefs s "
                 "WHERE s.user_id = %s AND s.share_products IS FALSE AND d.user_id = %s", (src, dst))
