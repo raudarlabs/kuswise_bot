@@ -45,7 +45,7 @@ def evaluate(p, today, entries, weights):
     if abs(rate) > .01 * weight or abs(pace) > .01 * weight:
         return {"status": "check"}
     if abs(rate - pace) <= .2:
-        return {"status": "steady"}
+        return {"status": "steady", "days": len(samples), "weekly": round(rate, 2), "pace": pace}
     delta = STEP if rate < pace else -STEP
     offset = int(p.get("energy_offset") or 0)
     proposed = calc["kcal"] + delta

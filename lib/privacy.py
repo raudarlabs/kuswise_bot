@@ -156,6 +156,7 @@ HEALTH_TABLES: dict[str, str] = {
     "apple_health_links": "user_id",  # Apple Health is on (lib/apple_health.py)
     "health_days": "user_id",         # steps a day, from Apple Health
     "health_workouts": "user_id",     # workouts, from Apple Health
+    "health_nights": "user_id",       # sleep, from Apple Health
 }
 
 # Columns of otherwise-kept tables that are derived from health data and
