@@ -288,8 +288,13 @@ def apply_option(analysis: dict, ask_id: str, option_id: str) -> dict | None:
         listed = sum(float(g.get("estimated_calories") or 0) for g in ings if isinstance(g, dict))
         share = float(old.get("estimated_calories") or 0) / listed if listed > 0 else (1.0 if len(ings) == 1 else 0.0)
         share = min(max(share, 0.0), 1.0)
+        # The replaced food leaves with its own macros, not with a share of everybody's.
+        from lib import ingredient_macros
+        own = ingredient_macros.split(out)
         for k in _NUTRIENTS:
-            nut[k] = round(max(0.0, float(nut.get(k) or 0) * (1 - share)) + float(new.get(k) or 0), 1)
+            had = float(nut.get(k) or 0)
+            left = had - own[target][k] if own and k in own[target] else had * (1 - share)
+            nut[k] = round(max(0.0, left) + float(new.get(k) or 0), 1)
         name = opt.get("ingredient") or opt["label"]
         ings[target] = {"name": name, "estimated_grams": round(new.get("grams") or old.get("estimated_grams") or 0),
                         "estimated_calories": round(new["calories"])}

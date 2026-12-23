@@ -855,12 +855,15 @@ def _meal_full(ctx: Ctx, meal: dict) -> dict:
     mid = int(meal.get("id") or 0)
     out = _meal_json(ctx, meal, {mid} if meal.get("is_favorite") else set())
     analysis = diary.analysis_of_meal(meal)
+    from lib import ingredient_macros
     items = []
-    for ing in analysis.get("ingredients") or []:
+    ings = analysis.get("ingredients") or []
+    macros = ingredient_macros.rows_json(analysis) or [{}] * len(ings)
+    for ing, of in zip(ings, macros):
         if isinstance(ing, dict) and ing.get("name"):
             items.append({"name": str(ing["name"])[:80],
                           "grams": _int(ing.get("estimated_grams")),
-                          "kcal": _int(ing.get("estimated_calories"))})
+                          "kcal": _int(ing.get("estimated_calories")), **of})
     gi = analysis.get("glycemic_index") if isinstance(analysis.get("glycemic_index"), dict) else {}
     warnings = [w for w in ([_flag_text(x, "allergen", ctx.lang) for x in _flags(meal.get("allergen_warnings"))]
                             + [_flag_text(x, "crohn", ctx.lang) for x in _flags(meal.get("crohn_warnings"))]) if w]
@@ -1165,8 +1168,9 @@ def act_meal_fix(ctx: Ctx, body: dict) -> Result:
 
 
 def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict | None:
-    """The analysis with new grams per ingredient; totals follow the
-    ingredients' calories. None when the list does not fit. ``base`` (a
+    """The analysis with new grams per ingredient; calories follow the
+    ingredients', and each macro the foods that carry it (an extra egg adds
+    no carbs). None when the list does not fit. ``base`` (a
     draft before its hand edits) gives the calories per gram of an
     ingredient set to 0 g, so 0 g and back restores it."""
     import json
@@ -1177,9 +1181,13 @@ def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict 
     base_ings = (base or {}).get("ingredients") or []
     if not isinstance(base_ings, list) or len(base_ings) != len(ings):
         base_ings = [None] * len(ings)
+    from lib import ingredient_macros
+    nut = out.setdefault("nutrition", {})
+    macros, base_macros = ingredient_macros.split(out), None
+    moved = dict.fromkeys(ingredient_macros.KEYS, 0.0)
     old_kcal = new_kcal = 0.0
     ratios = set()
-    for ing, g, b in zip(ings, grams, base_ings):
+    for i, (ing, g, b) in enumerate(zip(ings, grams, base_ings)):
         if not isinstance(ing, dict):
             return None
         og = float(ing.get("estimated_grams") or 0)
@@ -1188,8 +1196,13 @@ def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict 
             # Back from 0 g: the base's calories per gram, not 0.
             bg, bc = float(b["estimated_grams"]), float(b.get("estimated_calories") or 0)
             nc, og = bc * g / bg, bg
+            base_macros = base_macros or ingredient_macros.split(base)
+            row = base_macros and base_macros[i]
         else:
             nc = oc * g / og if og > 0 else oc
+            row = macros and macros[i]
+        for k, v in (row or {}).items():
+            moved[k] += v * g / og if og > 0 else v
         ratios.add(round(g / og, 5) if og > 0 else None)
         old_kcal += oc
         new_kcal += nc
@@ -1201,7 +1214,6 @@ def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict 
     out.pop("top_guesses", None)
     from lib.meal_drafts import _sync
     _sync(out, composition_changed=False)
-    nut = out.setdefault("nutrition", {})
     src = nut
     if old_kcal > 0:
         ratio = new_kcal / old_kcal
@@ -1215,7 +1227,8 @@ def _scaled(analysis: dict, grams: list[int], base: dict | None = None) -> dict 
     total = float(src.get("calories") or 0)
     nut["calories"] = round(total * ratio)
     for k in ("protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g"):
-        nut[k] = round(float(src.get(k) or 0) * ratio, 1)
+        value = moved[k] if macros or base_macros else float(src.get(k) or 0) * ratio
+        nut[k] = round(value, 1)
     return out
 
 

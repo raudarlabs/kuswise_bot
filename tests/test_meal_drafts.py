@@ -190,7 +190,9 @@ def test_kind_answer_in_a_dish_keeps_the_rest():
               "calories": 120}]}])}
     out = meal_drafts.apply_option(a, "kind", "parm")
     assert [g["name"] for g in out["ingredients"]] == ["макарони", "пармезан"]  # noqa: i18n
-    assert out["nutrition"]["calories"] == 420 and out["nutrition"]["protein_g"] == 26.0
+    assert out["nutrition"]["calories"] == 420
+    # The old cheese leaves with its own protein (about 7 g), not with a quarter of the dish's 20 g.
+    assert 23 <= out["nutrition"]["protein_g"] <= 24.5
     assert out.get("dish_name") is None
 
 

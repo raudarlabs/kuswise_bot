@@ -71,8 +71,11 @@ def _whole(ing):
 
 
 def parts_of(a):
+    from lib import ingredient_macros
+    foods = split(a)
+    macros = foods and ingredient_macros.rows_json(dict(a, ingredients=foods)) or [{}] * len(foods)
     return [dict(name=str(i["name"]).strip()[:80], grams=_whole(i),
-                 kcal=round(float(i.get("estimated_calories") or 0), 2)) for i in split(a)]
+                 kcal=round(float(i.get("estimated_calories") or 0), 2), **of) for i, of in zip(foods, macros)]
 
 
 def _resize(a, grams):
