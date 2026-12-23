@@ -30,6 +30,7 @@ RECORDS: dict[str, tuple[str, ...]] = {
 HEALTH_RECORDS: dict[str, tuple[str, ...]] = {
     "saved_chats": (), "wellbeing_logs": (),
     "health_days": ("date",), "health_workouts": ("workout_id",),
+    "health_nights": ("date",),
 }
 # One row per person: moves only when ``dst`` has none.
 SETTINGS = ("water_prefs", "diary_prefs", "plan_prefs", "routine_prefs", "training_prefs",
@@ -173,5 +174,8 @@ def merge(cur, src: int, dst: int) -> None:
         _move_rows(cur, table, key, src, dst)
     for table in settings:
         _move_single(cur, table, src, dst)
+    # Nights stay only when the account that stays shares sleep.
+    cur.execute("DELETE FROM health_nights WHERE user_id = %s AND NOT EXISTS "
+                "(SELECT 1 FROM apple_health_links WHERE user_id = %s AND sleep)", (dst, dst))
     _day_totals(cur, dst, days)
     _streak(cur, src, dst)

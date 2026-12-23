@@ -256,6 +256,7 @@ def act_me(ctx: Ctx, body: dict) -> Result:
     max_days, lock_days = _history_policy(ctx)
     from lib import apple_health
     health_ready = not age_required and apple_health.available(ctx.profile, ctx.user_id)
+    health_link = apple_health.link(ctx.conn, ctx.user_id) if health_ready else None
     from lib.identity import has_telegram
     try:
         from lib import apple_login
@@ -312,7 +313,9 @@ def act_me(ctx: Ctx, body: dict) -> Result:
                      for f in ("wellbeing", "memory", "routine", "billing", "insights")}
         | {"apple_health": health_ready},
         # The iPhone app reads Apple Health only while this is true.
-        "apple_health_on": health_ready and apple_health.link(ctx.conn, ctx.user_id) is not None,
+        "apple_health_on": health_link is not None,
+        # Sleep is agreed to on its own. No key = the app says nothing about it.
+        **({"apple_health_sleep": bool(health_link and health_link["sleep"])} if health_ready else {}),
     }
 
 
@@ -458,8 +461,12 @@ def act_progress(ctx: Ctx, body: dict) -> Result:
         return err(400, "bad_request")
     period, frm, to = got
     _max_days, lock_days = _history_policy(ctx)
-    s = progress.summary(ctx.conn, ctx.user_id, ctx.profile, frm, to,
-                         keep=lambda d: not _locked(ctx, d, lock_days))
+
+    def keep(d: str) -> bool:
+        return not _locked(ctx, d, lock_days)
+
+    s = progress.summary(ctx.conn, ctx.user_id, ctx.profile, frm, to, keep=keep, today=ctx.today())
+    s["training"] = progress.training(ctx.conn, ctx.user_id, ctx.profile, frm, to, keep)
     if to == ctx.today():
         streak = int((get_streak(ctx.conn, ctx.user_id) or {}).get("current_streak") or 0)
     else:
@@ -467,10 +474,12 @@ def act_progress(ctx: Ctx, body: dict) -> Result:
         streak = progress.longest_run([d["date"] for d in s["kcal_by_day"]])
     from lib import apple_health
     if apple_health.available(ctx.profile, ctx.user_id):
-        moved = apple_health.activity(ctx.conn, ctx.user_id, frm, to, ctx.today(),
-                                      keep=lambda d: not _locked(ctx, d, lock_days))
+        moved = apple_health.activity(ctx.conn, ctx.user_id, frm, to, ctx.today(), keep=keep)
         if moved:
             s["activity"] = moved
+        slept = apple_health.nights(ctx.conn, ctx.user_id, frm, to, keep)
+        if slept:
+            s["sleep"] = slept
     return 200, {"period": period, "from": frm, "to": to, "streak": streak, **s}
 
 

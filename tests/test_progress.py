@@ -30,6 +30,34 @@ def test_averages_count_only_logged_days(monkeypatch):
     assert [d["date"] for d in s["kcal_by_day"]] == ["2026-12-13", "2026-12-15"]
 
 
+def test_today_stays_out_of_the_full_averages(monkeypatch):
+    rows = [{"date": "2026-12-13", "calories": 1800, "protein": 100, "fat": 60, "carbs": 180, "meal_count": 3},
+            {"date": "2026-12-15", "calories": 300, "protein": 10, "fat": 5, "carbs": 40, "meal_count": 1}]
+    weights = [{"recorded_at": datetime(2026, 11, 1, 8), "weight_kg": 70.0}]  # before the period
+    _fake(monkeypatch, rows, {"2026-12-13": 1500, "2026-12-15": 300}, weights)
+    s = progress.summary(None, 1, {}, "2026-12-13", "2026-12-15", today="2026-12-15")
+    assert s["full"] == {"days": 1, "kcal": 1800, "protein": 100, "fat": 60, "carbs": 180, "water_ml": 1500}
+    assert s["avg_kcal"] == 1050 and s["days_logged"] == 2, "as before for older apps"
+    assert s["weight"] == [] and s["last_weight"] == {"date": "2026-11-01", "kg": 70.0}
+    _fake(monkeypatch, rows[1:], {}, [])
+    s = progress.summary(None, 1, {}, "2026-12-13", "2026-12-15", today="2026-12-15")
+    assert s["full"] is None and s["last_weight"] is None
+    assert "full" not in progress.summary(None, 1, {}, "2026-12-13", "2026-12-15"), "/history does not ask"
+
+
+def test_training_days(monkeypatch):
+    from lib import targets
+    monkeypatch.setattr(targets, "get_days", lambda conn, uid: {0, 2})  # Monday, Wednesday
+    monkeypatch.setattr(targets, "get_marks", lambda conn, uid, frm: {"2026-12-16": False, "2026-12-18": True})
+    got = progress.training(None, 1, {"weight_kg": 70}, "2026-12-14", "2026-12-20")
+    assert got == {"bonus_kcal": targets.bonus({"weight_kg": 70})["kcal"], "days": ["2026-12-14", "2026-12-18"]}
+    hidden = progress.training(None, 1, {"weight_kg": 70}, "2026-12-14", "2026-12-20", keep=lambda d: d > "2026-12-14")
+    assert hidden["days"] == ["2026-12-18"]
+    own = {"weight_kg": 70, "manual_macros": {"protein": 100, "fat": 60, "carbs": 200}}
+    assert progress.training(None, 1, own, "2026-12-14", "2026-12-20")["bonus_kcal"] == 0
+    assert progress.training(None, 1, {"weight_kg": 50, "_protected": True}, "2026-12-14", "2026-12-20")["bonus_kcal"] == 0
+
+
 def test_hidden_days_and_empty_period(monkeypatch):
     rows = [{"date": "2026-12-13", "calories": 1800, "protein": 100, "fat": 60, "carbs": 180, "meal_count": 3}]
     _fake(monkeypatch, rows, {"2026-12-13": 1500}, [{"recorded_at": datetime(2026, 12, 13), "weight_kg": 65}])

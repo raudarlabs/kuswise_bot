@@ -9,7 +9,7 @@ import e2e_app_api as a
 import e2e_miniapp as m
 import e2e_smoke as e
 from api import app
-from lib import apple_health, database, energy, privacy, targets
+from lib import account_merge, apple_health, database, energy, privacy, targets
 
 
 def main():
@@ -77,6 +77,37 @@ def main():
         assert call("progress", period="week")["activity"]["avg_steps"] == 9500
         assert "activity" not in call("progress", user=other, period="week")
         print("ok steps and workouts, the same window twice")
+
+        # ---- sleep: only after its own yes
+        night = lambda n, minutes=430: {"date": ago(n), "minutes": minutes, "start": "23:40", "end": "07:05"}  # noqa: E731
+        version = "SELECT text_version FROM user_consents WHERE user_id = %s AND kind = %s"
+        call("apple_health_sync", **window, nights=[night(0)])
+        assert one("SELECT count(*) FROM health_nights") == 0, "not agreed to"
+        assert call("apple_health_set", user=other, on=True, sleep=False)["on"] is False, "stopping sleep never connects"
+        assert call("me")["apple_health_sleep"] is False and "sleep" not in call("apple_health_get")
+        assert "apple_health_sleep" not in call("me", user=teen)
+        assert one(version, uid, apple_health.CONSENT) == apple_health.CONSENT_VERSION
+        call("apple_health_set", on=True, sleep="yes", expected=400)
+        assert call("apple_health_set", on=True, sleep=True)["sleep"] is None
+        assert one(version, uid, apple_health.CONSENT) == apple_health.CONSENT_VERSION_SLEEP
+        assert call("me")["apple_health_sleep"] is True
+        got = call("apple_health_sync", **window, nights=[night(1, 420), night(0, 440)])
+        assert got["sleep"]["avg_minutes"] == 430 and [n["date"] for n in got["sleep"]["nights"]] == [ago(1), ago(0)]
+        call("apple_health_sync", **window)
+        assert one("SELECT count(*) FROM health_nights") == 2, "an empty answer deletes nothing"
+        # The app leaves out the first night of its window (cut in half): the stored one stays.
+        call("apple_health_sync", **{**window, "from": ago(1)}, nights=[night(0, 400)])
+        got = call("progress", period="week")
+        assert [n["minutes"] for n in got["sleep"]["nights"]] == [420, 400]
+        assert got["activity"]["workout_list"][0] == {"date": today, "kind": "running", "minutes": 42}
+        assert today in got["training"]["days"] and got["training"]["bonus_kcal"] == bonus
+        call("apple_health_set", on=True)
+        assert call("me")["apple_health_sleep"] is True, "an older app connecting again changes nothing"
+        assert "sleep" not in call("apple_health_set", on=True, sleep=False)
+        assert one("SELECT count(*) FROM health_nights") == 0 and one("SELECT count(*) FROM health_days") == 7
+        call("apple_health_set", on=True, sleep=True)
+        call("apple_health_sync", **window, nights=[night(0)])
+        print("ok sleep")
 
         # ---- the user's own word wins; an empty answer deletes nothing
         call("training_set", today=False)
@@ -188,7 +219,7 @@ def main():
 
         # ---- export, a failed sync, switching off
         tables = privacy.export_user_data(conn, uid)["tables"]
-        assert {"health_days", "health_workouts", "apple_health_links"} <= set(tables)
+        assert {"health_days", "health_workouts", "health_nights", "apple_health_links"} <= set(tables)
         assert privacy.export_json_bytes({"x": tables})
         with patch.object(apple_health, "_mark_training", side_effect=RuntimeError("QA")):
             call("apple_health_sync", **window, days=[{"date": today, "steps": 1}], expected=500)
@@ -197,6 +228,7 @@ def main():
         call("apple_health_sync", user=other, **window, workouts=[{**run}], days=days)
         assert call("apple_health_set", on=False) == {"available": True, "on": False}
         assert one("SELECT count(*) FROM health_days WHERE user_id = %s", uid) == 0
+        assert one("SELECT count(*) FROM health_nights WHERE user_id = %s", uid) == 0
         assert one("SELECT count(*) FROM weight_history WHERE user_id = %s AND health_day IS NOT NULL", uid) == 3
         assert privacy.consent_status(conn, uid, apple_health.CONSENT) == "revoked"
         call("apple_health_sync", expected=409, **window, days=days)
@@ -254,8 +286,20 @@ def main():
         database.update_profile(conn, other, age=41)
         call("apple_health_set", user=other, on=True)
         call("apple_health_sync", user=other, **window, workouts=[run], days=days, weights=two)
+        # Joining two accounts: nights come along only where the account that stays shares sleep.
+        call("apple_health_set", user=other, on=True, sleep=True)
+        call("apple_health_sync", user=other, **window, nights=[night(0), night(1)])
+        assert one("SELECT count(*) FROM health_nights WHERE user_id = %s", other) == 2
+        for linked, kept in ((False, 2), (True, 0)):
+            with conn.transaction(force_rollback=True), conn.cursor() as cur:
+                if linked:
+                    cur.execute("INSERT INTO apple_health_links (user_id, since) VALUES (%s, %s)", (uid, today))
+                privacy.set_consent(conn, uid, privacy.STATUS_GRANTED, commit=False)
+                account_merge.merge(cur, other, uid)
+                cur.execute("SELECT count(*) FROM health_nights WHERE user_id = %s", (uid,))
+                assert cur.fetchone()[0] == kept, linked
         call("account_delete", user=other, confirm="DELETE")
-        for table in ("health_days", "health_workouts", "apple_health_links", "training_marks", "weight_history"):
+        for table in ("health_days", "health_workouts", "health_nights", "apple_health_links", "training_marks", "weight_history"):
             assert one(f"SELECT count(*) FROM {table} WHERE user_id = %s", other) == 0, table
         print("ok consent and account deletion")
 

@@ -14,6 +14,9 @@ One rule for each kind of data:
   "training today" button always wins. Days before the connection keep the norm
   they had.
 * **Steps** are only shown.
+* **Sleep** is only shown, and only for people who agreed to it on its own
+  (``apple_health_links.sleep``): those who connected before it was offered
+  shared steps, workouts and weight, not sleep.
 
 Burned calories are not read at all: watches miss by about a quarter, the body
 makes up for part of them, and the bonus already covers a workout.
@@ -34,7 +37,10 @@ from lib import flags
 
 FLAG = "apple_health"
 CONSENT = "apple_health"
-CONSENT_VERSION = "2026-12-22"  # the text on the app's connect screen; change them together
+# The texts on the app's connect screen; change them together. An app from
+# before sleep still shows the first one and sends no ``sleep``.
+CONSENT_VERSION = "2026-12-22"
+CONSENT_VERSION_SLEEP = "2026-12-23"
 WINDOW_MAX = 31              # days in one sync (iOS may share only the last 30)
 WORKOUTS_MAX = 200           # in one sync
 SOURCE = "apple_health"      # weight_history.source
@@ -48,6 +54,7 @@ KINDS = frozenset({
     "water", "multisport", "winter", "climbing", "stretching", "breathing", "golf", "other",
 })
 _ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+_CLOCK_RE = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 def available(profile: dict | None, user_id: int) -> bool:
@@ -80,17 +87,17 @@ def parse(body: dict, today: str) -> dict | None:
         return None
     if frm < (limit - timedelta(days=WINDOW_MAX)).isoformat():
         return None
-    raw = {k: body.get(k, []) for k in ("days", "workouts", "weights")}
+    raw = {k: body.get(k, []) for k in ("days", "workouts", "weights", "nights")}
     if not all(isinstance(v, list) and all(isinstance(x, dict) for x in v) for v in raw.values()):
         return None
-    if len(raw["days"]) > WINDOW_MAX + 2 or len(raw["weights"]) > WINDOW_MAX + 2 or len(raw["workouts"]) > WORKOUTS_MAX:
+    if any(len(raw[k]) > WINDOW_MAX + 2 for k in ("days", "weights", "nights")) or len(raw["workouts"]) > WORKOUTS_MAX:
         return None
 
     def inside(value) -> str | None:
         d = _day(value)
         return d if d and frm <= d <= to else None
 
-    days, workouts, weights = {}, {}, {}
+    days, workouts, weights, nights = {}, {}, {}, {}
     for x in raw["days"]:
         d = inside(x.get("date"))
         steps = _number(x.get("steps"), 1, 200_000)
@@ -115,7 +122,12 @@ def parse(body: dict, today: str) -> dict | None:
             continue
         if d not in weights or at < weights[d][0]:
             weights[d] = (at, round(kg, 1))
-    return {"from": frm, "to": to, "days": days, "workouts": workouts, "weights": weights}
+    for x in raw["nights"]:
+        d, minutes = inside(x.get("date")), _number(x.get("minutes"), 30, 24 * 60)
+        start, end = x.get("start"), x.get("end")
+        if d and minutes and all(isinstance(c, str) and _CLOCK_RE.fullmatch(c) for c in (start, end)):
+            nights[d] = (round(minutes), start, end)
+    return {"from": frm, "to": to, "days": days, "workouts": workouts, "weights": weights, "nights": nights}
 
 
 def trains(workouts: list[tuple]) -> bool:
@@ -127,20 +139,34 @@ def trains(workouts: list[tuple]) -> bool:
 
 def link(conn, user_id: int) -> dict | None:
     with conn.cursor() as cur:
-        cur.execute("SELECT since, synced_at FROM apple_health_links WHERE user_id = %s", (user_id,))
+        cur.execute("SELECT since, synced_at, sleep FROM apple_health_links WHERE user_id = %s", (user_id,))
         row = cur.fetchone()
-    return {"since": row[0], "synced_at": row[1]} if row else None
+    return {"since": row[0], "synced_at": row[1], "sleep": row[2]} if row else None
 
 
-def connect(conn, user_id: int, today: str) -> None:
+def drop_sleep(conn, user_id: int) -> None:
+    """Stop sharing sleep and delete the nights. Never connects: another phone
+    may have switched everything off meanwhile."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE apple_health_links SET sleep = FALSE WHERE user_id = %s", (user_id,))
+        cur.execute("DELETE FROM health_nights WHERE user_id = %s", (user_id,))
+    conn.commit()
+
+
+def connect(conn, user_id: int, today: str, sleep: bool = False) -> None:
+    """``sleep``: the person agreed to share it too. Without it (also every
+    older app) sleep stays as it was."""
     from lib import privacy
     try:
         with conn.cursor() as cur:
             if _lock_profile(cur, user_id):
-                privacy.set_consent(conn, user_id, privacy.STATUS_GRANTED, kind=CONSENT, commit=False,
-                                    version=CONSENT_VERSION)
                 cur.execute("INSERT INTO apple_health_links (user_id, since) VALUES (%s, %s) "
                             "ON CONFLICT (user_id) DO NOTHING", (user_id, today))
+                if sleep:
+                    cur.execute("UPDATE apple_health_links SET sleep = TRUE WHERE user_id = %s", (user_id,))
+                cur.execute("SELECT sleep FROM apple_health_links WHERE user_id = %s", (user_id,))
+                privacy.set_consent(conn, user_id, privacy.STATUS_GRANTED, kind=CONSENT, commit=False,
+                                    version=CONSENT_VERSION_SLEEP if cur.fetchone()[0] else CONSENT_VERSION)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -155,7 +181,7 @@ def forget(conn, user_id: int, weights: bool) -> None:
     from lib import privacy
     with conn.cursor() as cur:
         profile = _lock_profile(cur, user_id)
-        for table in ("apple_health_links", "health_days", "health_workouts"):
+        for table in ("apple_health_links", "health_days", "health_workouts", "health_nights"):
             cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
         cur.execute("DELETE FROM training_marks WHERE user_id = %s AND source = 'health'", (user_id,))
         cur.execute("UPDATE user_consents SET status = %s, decided_at = now() "
@@ -196,13 +222,15 @@ def sync(conn, user_id: int, data: dict, tz: str) -> bool:
     try:
         with conn.cursor() as cur:
             profile = _lock_profile(cur, user_id)
-            cur.execute("SELECT since FROM apple_health_links WHERE user_id = %s", (user_id,))
+            cur.execute("SELECT since, sleep FROM apple_health_links WHERE user_id = %s", (user_id,))
             row = cur.fetchone()
             if not row or not profile:
                 conn.rollback()
                 return False
             _save_days(cur, user_id, data["days"])
             _save_workouts(cur, user_id, data)
+            if row[1]:
+                _save_nights(cur, user_id, data)
             _mark_training(cur, user_id, max(row[0], data["from"]), data["to"])
             if data["weights"]:
                 _save_weights(cur, user_id, data, tz)
@@ -233,6 +261,22 @@ def _save_workouts(cur, user_id: int, data: dict) -> None:
     for wid, (d, kind, minutes) in data["workouts"].items():
         cur.execute("INSERT INTO health_workouts (user_id, workout_id, date, kind, minutes) "
                     "VALUES (%s, %s, %s, %s, %s)", (user_id, wid, d, kind, minutes))
+
+
+def _save_nights(cur, user_id: int, data: dict) -> None:
+    """The window's nights replace the stored ones, except on its first day:
+    the window cuts that night, so the app leaves it out. An empty list
+    changes nothing, as with workouts."""
+    if not data["nights"]:
+        return
+    cur.execute("DELETE FROM health_nights WHERE user_id = %s AND date > %s AND date <= %s",
+                (user_id, data["from"], data["to"]))
+    for d, (minutes, start, end) in data["nights"].items():
+        cur.execute(
+            """INSERT INTO health_nights (user_id, date, minutes, start_at, end_at) VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (user_id, date) DO UPDATE SET minutes = EXCLUDED.minutes,
+               start_at = EXCLUDED.start_at, end_at = EXCLUDED.end_at, updated_at = now()""",
+            (user_id, d, minutes, start, end))
 
 
 def _mark_training(cur, user_id: int, frm: str, to: str) -> None:
@@ -325,7 +369,26 @@ def activity(conn, user_id: int, frm: str, to: str, today: str, keep=lambda d: T
         "steps_by_day": [{"date": r[0], "steps": r[1]} for r in days],
         "workouts": len(workouts),
         "workout_minutes": sum(r[2] for r in workouts),
+        "workout_list": _workout_list(workouts, WORKOUTS_MAX),
     }
+
+
+def _workout_list(rows: list, limit: int) -> list[dict]:
+    """Newest first."""
+    return [{"date": r[0], "kind": r[1], "minutes": r[2]} for r in reversed(rows)][:limit]
+
+
+def nights(conn, user_id: int, frm: str, to: str, keep=lambda d: True) -> dict | None:
+    """Sleep in a period; None when there is none. Last night is over, so
+    today's counts too."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT date, minutes, start_at, end_at FROM health_nights WHERE user_id = %s "
+                    "AND date >= %s AND date <= %s ORDER BY date", (user_id, frm, to))
+        rows = [r for r in cur.fetchall() if keep(r[0])]
+    if not rows:
+        return None
+    return {"avg_minutes": round(sum(r[1] for r in rows) / len(rows)),
+            "nights": [{"date": r[0], "minutes": r[1], "start": r[2], "end": r[3]} for r in rows]}
 
 
 def status(conn, user_id: int, profile: dict, today: str) -> dict:
@@ -348,9 +411,11 @@ def status(conn, user_id: int, profile: dict, today: str) -> dict:
         "available": True, "on": True, "since": got["since"],
         "synced_at": got["synced_at"].isoformat() if got["synced_at"] else None,
         "today": {"steps": steps, "training_from_health": marked},
-        "workouts": [{"date": r[0], "kind": r[1], "minutes": r[2]} for r in reversed(workouts)][:10],
+        "workouts": _workout_list(workouts, 10),
         "week": activity(conn, user_id, week, today, today),
         "weight": {"kg": round(float(weight[0]), 1), "date": weight[1]} if weight else None,
+        # Only when it is shared: no key means «not agreed to».
+        **({"sleep": nights(conn, user_id, week, today)} if got["sleep"] else {}),
     }
 
 
@@ -371,8 +436,9 @@ def act_get(ctx, body: dict):
 
 
 def act_set(ctx, body: dict):
-    """``{on: true}`` after the user agreed on the screen; ``{on: false,
-    weights?: true}`` switches off and deletes."""
+    """``{on: true, sleep?: true}`` after the user agreed on the screen;
+    ``{on: true, sleep: false}`` stops sleep only; ``{on: false, weights?:
+    true}`` switches off and deletes."""
     from lib.app_api import err
     on = body.get("on")
     if not isinstance(on, bool):
@@ -380,7 +446,13 @@ def act_set(ctx, body: dict):
     if on:
         if not available(ctx.profile, ctx.user_id):
             return err(403, "unavailable")
-        connect(ctx.conn, ctx.user_id, ctx.today())
+        sleep = body.get("sleep")
+        if sleep is not None and not isinstance(sleep, bool):
+            return err(400, "bad_request")
+        if sleep is False:
+            drop_sleep(ctx.conn, ctx.user_id)
+        else:
+            connect(ctx.conn, ctx.user_id, ctx.today(), bool(sleep))
     else:
         disconnect(ctx.conn, ctx.user_id, body.get("weights") is True)
     return act_get(ctx, body)

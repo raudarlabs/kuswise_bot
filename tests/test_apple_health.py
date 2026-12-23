@@ -59,6 +59,17 @@ def test_odd_records_are_skipped_one_by_one():
     assert {d: kg for d, (_, kg) in got["weights"].items()} == {"2026-12-20": 71.2}
 
 
+def test_nights():
+    night = {"date": "2026-12-20", "minutes": 431.6, "start": "23:40", "end": "07:05"}
+    assert parse(nights=[night])["nights"] == {"2026-12-20": (432, "23:40", "07:05")}
+    assert parse()["nights"] == {}, "an app from before sleep"
+    for odd in ({"minutes": 10}, {"minutes": True}, {"minutes": 2000}, {"start": "24:00"}, {"end": "7:05"},
+                {"end": None}, {"start": "23:40\n"}, {"date": "2026-12-01"}):
+        assert parse(nights=[{**night, **odd}])["nights"] == {}, odd
+    assert ah.parse({**BASE, "nights": [night] * (ah.WINDOW_MAX + 3)}, TODAY) is None
+    assert ah.parse({**BASE, "nights": None}, TODAY) is None
+
+
 def test_a_weigh_in_from_the_future_is_skipped():
     at = datetime.now(timezone.utc) + timedelta(hours=2)
     day = at.date().isoformat()
@@ -105,7 +116,7 @@ def test_off_by_default():
 
 
 def test_health_tables_go_with_the_consent():
-    assert {"apple_health_links", "health_days", "health_workouts"} <= set(privacy.HEALTH_TABLES)
+    assert {"apple_health_links", "health_days", "health_workouts", "health_nights"} <= set(privacy.HEALTH_TABLES)
 
 
 @pytest.mark.parametrize("question", ["Чи можу я синхронізувати кроки з Apple Health?",

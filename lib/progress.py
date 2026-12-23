@@ -95,18 +95,42 @@ def targets(conn, user_id: int, profile: dict | None) -> dict:
             "water_ml": int(get_water_target(conn, user_id) or 2000)}
 
 
-def summary(conn, user_id: int, profile: dict | None, frm: str, to: str, keep=lambda d: True) -> dict:
+def training(conn, user_id: int, profile: dict | None, frm: str, to: str, keep=lambda d: True) -> dict:
+    """The training days in [frm, to] and what one adds to the norm (nothing
+    with the user's own macros), by the same rule as ``targets.for_day``."""
+    from lib import targets as targets_mod
+    usual, marks = targets_mod.get_days(conn, user_id), targets_mod.get_marks(conn, user_id, frm)
+    first = date.fromisoformat(frm)
+    days = [(first + timedelta(days=i)).isoformat() for i in range((date.fromisoformat(to) - first).days + 1)]
+    fixed = targets_mod.manual_macros(profile) or (profile or {}).get("_protected")
+    return {"bonus_kcal": 0 if fixed else targets_mod.bonus(profile)["kcal"],
+            "days": [d for d in days if keep(d) and targets_mod.is_training_day(usual, d, marks.get(d))]}
+
+
+def summary(conn, user_id: int, profile: dict | None, frm: str, to: str, keep=lambda d: True,
+            today: str | None = None) -> dict:
     """Averages over the days in [frm, to] that have entries (``keep``
-    drops days the plan hides). Water: the average over days with water."""
+    drops days the plan hides). Water: the average over days with water.
+    With ``today``, also ``full``: the same without it, for it is not over
+    yet (None when no other day has entries), and the last known weigh-in."""
     rows = [r for r in get_history_range(conn, user_id, frm, to) if keep(r["date"])]
     logged = [r for r in rows if r.get("meal_count")]
     n = len(logged)
 
-    def avg(key: str) -> int:
-        return _int(sum(float(r.get(key) or 0) for r in logged) / n) if n else 0
+    def avg(key: str, of=logged) -> int:
+        return _int(sum(float(r.get(key) or 0) for r in of) / len(of)) if of else 0
 
-    water = [ml for d, ml in get_water_range(conn, user_id, frm, to).items() if keep(d)]
-    w = weights(conn, user_id, frm, keep, until=to, tz=user_tz(profile or {}))
+    drunk = {d: ml for d, ml in get_water_range(conn, user_id, frm, to).items() if keep(d)}
+    water = list(drunk.values())
+    known = weights(conn, user_id, "", keep, until=to, tz=user_tz(profile or {}))
+    w = [x for x in known if x["date"] >= frm]
+    more = {}
+    if today:
+        full, wet = [r for r in logged if r["date"] < today], [ml for d, ml in drunk.items() if d < today]
+        more = {"last_weight": known[-1] if known else None, "full": {
+            "days": len(full), "kcal": avg("calories", full), "protein": avg("protein", full),
+            "fat": avg("fat", full), "carbs": avg("carbs", full),
+            "water_ml": _int(sum(wet) / len(wet)) if wet else 0} if full else None}
     return {
         "days_logged": n,
         "avg_kcal": avg("calories"),
@@ -118,4 +142,5 @@ def summary(conn, user_id: int, profile: dict | None, frm: str, to: str, keep=la
         "weight": w,
         "weight_change_kg": round(w[-1]["kg"] - w[0]["kg"], 1) if len(w) >= 2 else None,
         "kcal_by_day": [{"date": r["date"], "kcal": _int(r.get("calories"))} for r in logged],
+        **more,
     }
