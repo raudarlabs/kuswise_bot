@@ -371,6 +371,11 @@ def context_block(conn, user_id: int, today: date) -> str:
             lines.append("- often eats: " + "; ".join(d["name"] for d in dishes))
     except Exception as exc:
         error("memory_dishes_read_failed", exc=exc, user_id=user_id)
+    try:
+        from lib import day_notes
+        lines.extend(f"- {x}" for x in day_notes.context_lines(conn, user_id, today))
+    except Exception as exc:
+        error("day_notes_read_failed", exc=exc, user_id=user_id)
     from lib import about
     lines.extend(f"- {x}" for x in about.context_lines(conn, user_id))
     return "\n".join(lines)
@@ -451,7 +456,8 @@ class HistoryTools:
             }}
         rng = {"date_from": _DATE_PROP, "date_to": _DATE_PROP}
         out = [
-            fn("get_day", "All meals of one day with time, kcal and macros, plus day totals, water and weight.",
+            fn("get_day", "All meals of one day with time, kcal and macros, plus day totals, water, weight and "
+               "the user's own notes for the day.",
                {"date": _DATE_PROP}, ["date"]),
             fn("search_meals",
                "Find meals whose description or ingredients contain a word. Use a short word stem "
@@ -464,6 +470,8 @@ class HistoryTools:
                {**rng, "limit": {"type": "integer"}}, ["date_from", "date_to"]),
             fn("weight_log", "Weight entries in a date range.", rng, ["date_from", "date_to"]),
             fn("water_log", "Water intake per day (ml) in a date range.", rng, ["date_from", "date_to"]),
+            fn("day_notes", "The user's own notes for days in a date range (guests, a trip, little sleep). Read them "
+               "to explain an unusual day before comparing days or weeks.", rng, ["date_from", "date_to"]),
             fn("propose_memory",
                "Offer to remember a lasting food preference or habit the user just stated "
                "(e.g. 'does not eat fish', 'cooks at home', 'breakfast at 9'). The user confirms "
@@ -592,6 +600,10 @@ class HistoryTools:
         weights = self._weights(day, day)
         if weights:
             reply["weight_kg"] = weights[-1]["kg"]
+        from lib import day_notes
+        notes = day_notes.for_assistant(self.conn, self.user_id, day, day)
+        if notes:
+            reply["user_notes"] = [n["text"] for n in notes]
         return reply
 
     def _t_search_meals(self, query=None, date_from=None, date_to=None):
@@ -747,6 +759,15 @@ class HistoryTools:
         if visible is not None:
             v_from, v_to, _ = self._cap(*visible)
             reply["days"] = self._water(v_from, v_to)
+        return reply
+
+    def _t_day_notes(self, date_from=None, date_to=None):
+        from lib import day_notes
+        d_from, d_to = self._range(date_from, date_to)
+        visible, info = self._split(d_from, d_to, lambda a, b: day_notes.count(self.conn, self.user_id, a, b))
+        reply: dict = {**info}
+        if visible is not None:
+            reply["notes"] = day_notes.for_assistant(self.conn, self.user_id, *visible)
         return reply
 
     def _t_wellbeing_log(self, date_from=None, date_to=None):

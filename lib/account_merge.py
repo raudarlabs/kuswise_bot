@@ -36,7 +36,7 @@ SETTINGS = ("water_prefs", "diary_prefs", "plan_prefs", "routine_prefs", "traini
             "notify_prefs", "wellbeing_prefs", "insight_prefs", "user_about", "user_growth")
 HEALTH_SETTINGS = ("app_plans", "apple_health_links")
 # Handled by name in ``merge``.
-SPECIAL = ("user_profiles", "user_consents", "user_health_profile", "user_streaks")
+SPECIAL = ("day_notes", "user_profiles", "user_consents", "user_health_profile", "user_streaks")
 # Drafts, queues, counters and one-off stamps: ``src``'s are dropped.
 DROPPED = ("pending_photos", "pending_analyses", "chat_sessions", "daily_recommendations",
            "usage_quota", "quota_operations", "habit_digests", "menu_ocr_results", "qa_access",
@@ -162,7 +162,10 @@ def merge(cur, src: int, dst: int) -> None:
     _profile(cur, src, dst)
     _facts(cur, src, dst)
     records, settings = dict(RECORDS), list(SETTINGS)
-    if _health_allowed(cur, src, dst):
+    health = _health_allowed(cur, src, dst)
+    cur.execute("UPDATE day_notes SET user_id = %s WHERE user_id = %s" + ("" if health else " AND NOT health"),
+                (dst, src))
+    if health:
         records.update(HEALTH_RECORDS)
         settings += HEALTH_SETTINGS
         _health_profile(cur, src, dst)

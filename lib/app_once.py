@@ -1,5 +1,5 @@
 """One record per tap for the app's writes that cost no AI (water, barcode, a
-saved food, «eat it again»).
+saved food, «eat it again», a note for a day).
 
 When the connection drops after the server has saved, the app sees an error and
 the user taps again. The app sends the same ``operation_id`` then, and this
@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-ACTIONS = {"water_add", "barcode_log", "food_save", "meal_relog"}
+ACTIONS = {"water_add", "barcode_log", "food_save", "meal_relog", "day_note_add"}
 KEEP_HOURS = 1  # then the nightly cron deletes the row
 
 

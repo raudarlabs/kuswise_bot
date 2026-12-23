@@ -640,12 +640,15 @@ def weekly_review(conn, user_id: int, end_date: date | None = None) -> str | Non
     goal = None
     if full and summary.consume_insight_quota(conn, user_id):
         try:
+            from lib import day_notes
             from lib.openai_nutrition import generate_week_review
             facts = {
                 "this_week": {k: this_week[k] for k in ("days_logged", "avg_score", "best", "worst",
                                                         "avg_ratio")},
                 "previous_week": {k: last_week[k] for k in ("days_logged", "avg_score", "avg_ratio")},
                 "wellbeing": wb,
+                "day_notes": [{"date": n["date"], "text": n["text"][:day_notes.CONTEXT_CHARS]}
+                              for n in day_notes.for_review(conn, user_id, start, end)][-10:] or None,
                 "last_goal": ({"goal": last["goal"], "worked": goal_worked(last, this_week)}
                               if last else None),
                 "purpose": purpose,

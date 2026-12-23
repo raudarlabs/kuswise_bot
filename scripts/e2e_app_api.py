@@ -249,6 +249,18 @@ def main():
           pred=lambda b: b["consent"] == "none" and len(b["options"]["allergens"]) > 10)
     check("health_set without consent -> 403",
           call(base, auth, {"action": "health_set", "allergens": ["peanut"]}), 403)
+    note = check("day_note_add", call(base, auth, {"action": "day_note_add", "date": today, "text": "гості ввечері",  # noqa: i18n
+                                                   "operation_id": "note-1"}),
+                 pred=lambda b: [n["text"] for n in b["notes"]] == ["гості ввечері"])["notes"][0]  # noqa: i18n
+    check("the same tap adds no second note", call(base, auth, {
+        "action": "day_note_add", "date": today, "text": "гості ввечері", "operation_id": "note-1"}),  # noqa: i18n
+        pred=lambda b: len(b["notes"]) == 1)
+    check("a complaint needs consent -> 403", call(base, auth, {
+        "action": "day_note_add", "date": today, "text": "болить живіт"}), 403)  # noqa: i18n
+    check("day_note_edit", call(base, auth, {"action": "day_note_edit", "id": note["id"], "text": "гості й торт"}))  # noqa: i18n
+    check("the day shows the new text", call(base, auth, {"action": "day", "date": today}),
+          pred=lambda b: [n["text"] for n in b["notes"]] == ["гості й торт"])  # noqa: i18n
+    check("someone else's note -> 404", call(base, auth, {"action": "day_note_delete", "id": note["id"] + 999}), 404)
     check("wellbeing_add without consent -> 403",
           call(base, auth, {"action": "wellbeing_add", "symptom": "heavy"}), 403)
     check("consent grant", call(base, auth, {"action": "consent_set", "decision": "grant"}),
@@ -263,10 +275,16 @@ def main():
           pred=lambda b: b["red_flag"] is True and b["reply"])
     check("wellbeing_day", call(base, auth, {"action": "wellbeing_day", "date": today}),
           pred=lambda b: any(m["symptom"] == "heavy" for m in b["marks"]) and b["options"])
+    check("a complaint with consent", call(base, auth, {
+        "action": "day_note_add", "date": today, "text": "болить живіт"}), pred=lambda b: len(b["notes"]) == 2)  # noqa: i18n
     check("consent revoke deletes health", call(base, auth, {"action": "consent_set", "decision": "revoke"}),
           pred=lambda b: b["consent"] == "declined")
     check("health after revoke", call(base, auth, {"action": "health_get"}),
           pred=lambda b: b["allergens"] == [] and b["consent"] == "declined")
+    check("the complaint went with the consent, the guests stayed", call(base, auth, {"action": "day", "date": today}),
+          pred=lambda b: [n["text"] for n in b["notes"]] == ["гості й торт"])  # noqa: i18n
+    check("day_note_delete", call(base, auth, {"action": "day_note_delete", "id": note["id"]}))
+    check("no notes left", call(base, auth, {"action": "day", "date": today}), pred=lambda b: b["notes"] == [])
     check("profile_get", call(base, auth, {"action": "profile_get"}),
           pred=lambda b: b["targets"]["kcal"] > 0 and b["timezone"])
     for age in (12, 13.5, True, "17", None):

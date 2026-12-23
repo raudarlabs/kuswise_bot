@@ -122,6 +122,7 @@ USER_TABLES: dict[str, str] = {
     "image_route_pending": "user_id",   # stream K: routed photo awaiting a tap
     "plan_prefs": "user_id",            # stream K: /plan budget settings
     "user_memory_facts": "user_id",   # stream H: /memory card (lib/memory.py)
+    "day_notes": "user_id",           # notes for a day (lib/day_notes.py); health ones also go with the consent
     "user_about": "user_id",          # stream H: cooking / obstacle / budget answers (lib/about.py)
     "insight_tips": "user_id",        # stream I: tip of the day (N26)
     "insight_weekly": "user_id",      # stream I: goal of the week (N10)
@@ -332,6 +333,9 @@ def delete_health_data(conn, user_id: int, commit: bool = True) -> dict[str, int
                 continue
             cur.execute(f"DELETE FROM {table} WHERE {col} = %s", (user_id,))
             counts[table] = cur.rowcount
+        if _table_exists(cur, "day_notes"):
+            cur.execute("DELETE FROM day_notes WHERE user_id = %s AND health", (user_id,))
+            counts["day_notes.health"] = cur.rowcount
         for table, (col, cols) in HEALTH_COLUMNS.items():
             if not _table_exists(cur, table):
                 continue

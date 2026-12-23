@@ -539,12 +539,15 @@ def _ai_day_review(conn, user_id: int, day: str, profile: dict, data: DayData,
     if not consume_insight_quota(conn, user_id):
         return None
     try:
+        from lib import day_notes
         from lib.openai_nutrition import generate_day_review
+        d = date.fromisoformat(day)
+        notes = [n["text"] for n in day_notes.for_review(conn, user_id, d, d)]
         out = generate_day_review(
             data.meals, profile, result,
             yesterday=prev, focus=result["focus"],
             language=language_for_locale(locale),
-            no_numbers=no_numbers, voice=tone_voice(conn, profile),
+            no_numbers=no_numbers, voice=tone_voice(conn, profile), notes=notes,
         )
     except Exception as exc:
         error("insight_day_review_failed", exc=exc, user_id=user_id, day=day)

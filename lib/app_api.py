@@ -316,6 +316,59 @@ def act_me(ctx: Ctx, body: dict) -> Result:
     }
 
 
+def _day_notes(ctx: Ctx, day: str) -> list[dict]:
+    from lib import day_notes
+    from lib.datehelpers import user_tz
+    return day_notes.of_day(ctx.conn, ctx.user_id, day, user_tz(ctx.profile))
+
+
+def _note_text(ctx: Ctx, body: dict) -> tuple[str, Result | None]:
+    """(clean text, None) or ("", why not). A complaint needs health consent."""
+    from lib import day_notes
+    raw = body.get("text")
+    text = day_notes.clean(raw) if isinstance(raw, str) else ""
+    if not text or len(text) > day_notes.MAX_CHARS:
+        return "", err(400, "bad_request")
+    if day_notes.is_health(text) and _consent(ctx) != "granted":
+        return "", err(403, "consent_required", _say(ctx, "day_notes.consent"))
+    return text, None
+
+
+def act_day_note_add(ctx: Ctx, body: dict) -> Result:
+    from lib import day_notes
+    day = str(body.get("date") or ctx.today())
+    if not _valid_date(day):
+        return err(400, "bad_request")
+    max_days, lock_days = _history_policy(ctx)
+    age = (date.fromisoformat(ctx.today()) - date.fromisoformat(day)).days
+    if age < 0 or age > max_days:
+        return err(400, "bad_request")
+    if _locked(ctx, day, lock_days):
+        return err(403, "premium_required")
+    text, refused = _note_text(ctx, body)
+    if refused:
+        return refused
+    if day_notes.add(ctx.conn, ctx.user_id, day, text) is None:
+        return err(409, "conflict", _say(ctx, "day_notes.full", n=day_notes.MAX_PER_DAY))
+    return 200, {"notes": _day_notes(ctx, day)}
+
+
+def act_day_note_edit(ctx: Ctx, body: dict) -> Result:
+    """New text, or ``day_note_delete``."""
+    from lib import day_notes
+    note_id = body.get("id")
+    if type(note_id) is not int or not 0 < note_id < 2**63:
+        return err(400, "bad_request")
+    if body.get("action") == "day_note_delete":
+        done = day_notes.delete(ctx.conn, ctx.user_id, note_id)
+    else:
+        text, refused = _note_text(ctx, body)
+        if refused:
+            return refused
+        done = day_notes.edit(ctx.conn, ctx.user_id, note_id, text)
+    return (200, {"ok": True}) if done else err(404, "not_found")
+
+
 def act_day(ctx: Ctx, body: dict) -> Result:
     from lib.database import get_meals_for_day, get_water_for_date
     day = str(body.get("date") or ctx.today())
@@ -355,6 +408,7 @@ def act_day(ctx: Ctx, body: dict) -> Result:
                              "carbs": day_t["carbs"], "fat": day_t["fat"]},
                  "training": day_t["training"],
                  "water_ml": int(get_water_for_date(ctx.conn, ctx.user_id, day) or 0),
+                 "notes": _day_notes(ctx, day),
                  "summary": None if ctx.profile.get("_protected") else _day_summary(ctx, day)}
 
 
@@ -2200,6 +2254,9 @@ ACTIONS: dict[str, Callable[[Ctx, dict], Result]] = {
     "health_get": act_health_get,
     "health_set": act_health_set,
     "consent_set": act_consent_set,
+    "day_note_add": act_day_note_add,
+    "day_note_edit": act_day_note_edit,
+    "day_note_delete": act_day_note_edit,
     "wellbeing_day": act_wellbeing_day,
     "wellbeing_add": act_wellbeing_add,
     "wellbeing_edit": act_wellbeing_add,

@@ -234,6 +234,8 @@ def main():
         call(base, t6 if uid == old6 else tma, {"action": "consent_set", "decision": "grant"})
         check(f"allergens of {uid == e.UID}", call(base, t6 if uid == old6 else tma, {
             "action": "health_set", "allergens": allergens, "custom": [own], "conditions": []}))
+    for who, text in ((t6, "гості"), (t6, "болить живіт"), (tma, "подорож")):  # noqa: i18n
+        check("note before joining", call(base, who, {"action": "day_note_add", "date": today, "text": text}))
     # An older day only the Apple diary has.
     conn.execute("UPDATE meals SET date = '2026-01-05' WHERE id = (SELECT max(id) FROM meals WHERE user_id = %s)", (old6,))
     conn.commit()
@@ -262,6 +264,7 @@ def main():
     check("all meals and water are here, the same fact once", (200, after), pred=lambda x:
           x["meals"] == (0, sum(before["meals"])) and x["water_logs"] == (0, sum(before["water_logs"]))
           and x["user_memory_facts"] == (0, 1))
+    check("notes of both days", (200, {}), pred=lambda _: (count("day_notes", old6), count("day_notes", e.UID)) == (0, 3))
     check("settings are the Telegram ones", (200, {}), pred=lambda _: settings == conn.execute(
         "SELECT * FROM user_profiles WHERE user_id = %s", (e.UID,)).fetchone())
     check("allergens of both", call(base, tma, {"action": "health_get"}), pred=lambda b:
@@ -298,6 +301,10 @@ def main():
     t8 = bearer(eight.get("token", ""))
     call(base, t8, {"action": "meal_add", "text": "борщ з хлібом"})  # noqa: i18n
     call(base, t8, {"action": "consent_set", "decision": "grant"})
+    conn.commit()
+    notes = count("day_notes", e.UID)
+    for text in ("свято", "болить живіт"):  # noqa: i18n
+        call(base, t8, {"action": "day_note_add", "text": text})
     call(base, t8, {"action": "health_set", "allergens": ["egg"], "custom": [], "conditions": []})
     code, ver = link_code(e.UID)
     check("connect: asked first", call(base, t8, {"action": "auth_telegram_link", "code": code, "verifier": ver}), 409,
@@ -305,6 +312,7 @@ def main():
     check("connect: join both", call(base, t8, {"action": "auth_telegram_link", "code": code, "verifier": ver,
                                                 "keep": "both"}), pred=lambda b: b["token"])
     conn.commit()
+    check("the plain note came along, the complaint did not", (200, {}), pred=lambda _: count("day_notes", e.UID) == notes + 1)
     check("one more meal, no health data", (200, {}), pred=lambda _: count("meals", e.UID) == mine + 1
           and count("user_health_profile", e.UID) == 0)
 
