@@ -108,8 +108,8 @@ def main():
         save(u, newer)
 
         # One step from the label to the diary; a repeated request saves once.
-        def log(user, status=200, rid=None, **kw):
-            return call("label_log", user, status, **({"request_id": rid} if rid else {}), **kw)
+        def log(user, status=200, **kw):
+            return call("label_log", user, status, **kw)
 
         code2 = "4820000000024"
         body2 = code2[:-1]
@@ -117,7 +117,9 @@ def main():
         with patch.object(labels, "readable", return_value=dict(card, ean=code2, pack=870, pack_unit="ml", drink=True)):
             got = call("label_read", v, photo=base64.b64encode(b"\xff\xd8\xffn").decode(), guess=True)
         assert got["ean"] == code2 and got["card"]["pack"] == 870 and got["guess"] is False
-        meal2 = log(v, ean=code2, card=got["card"], receipt=got["receipt"], grams=200)
+        same = dict(ean=code2, card=got["card"], receipt=got["receipt"], grams=200, operation_id="label-1")
+        meal2 = log(v, **same)
+        assert log(v, **same)["id"] == meal2["id"]
         assert meal2["kcal"] == 130
         found = call("barcode_lookup", w, ean=code2)["product"]
         assert (found["source"], found["pack_g"], found["drink"], found["last_g"]) == ("label", 870, True, None)

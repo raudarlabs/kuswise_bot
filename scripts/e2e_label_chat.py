@@ -15,7 +15,7 @@ from PIL import Image
 from api import app
 from lib import config, database, product_labels as labels
 
-os.environ["FEATURES"] += ",package_photo=on"
+os.environ["FEATURES"] += ",package_photo=on,quota_ledger=on"
 KIND, LABEL = {"kind": "food", "confidence": .95}, {}
 CALLS = []
 
@@ -150,6 +150,7 @@ def main():
         got = add(packages=True)["package"]
         assert got["card"]["kcal"] == 51 and got["receipt"] and got["ean"] == ean and meals(v) == count
         assert sorted(CALLS) == ["label", "meal", "route"]
+        assert one("SELECT count FROM usage_quota WHERE user_id=%s AND action='image_route'", v) == 1
         assert "package" not in add() and CALLS.count("route") == 1        # an older build
         # The first owner took the product back; this reading puts it into the base again.
         code, _ = a.call(base, "tma " + m.init_data(v), dict(

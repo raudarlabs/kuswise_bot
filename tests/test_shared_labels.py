@@ -65,7 +65,7 @@ def test_names_with_links_and_contacts_are_refused(name):
 
 
 @pytest.mark.parametrize("product, last, grams", [
-    ({"pack_g": 45}, None, [45, 22]), ({"pack_g": 870, "drink": True}, None, [200, 50, 100]),
+    ({"pack_g": 45}, None, [45, 23]), ({"pack_g": 870, "drink": True}, None, [200, 50, 100]),
     ({"pack_g": 400}, None, [50, 100, 400]), ({}, None, [50, 100, 200]), ({"serving_size_g": 30}, 70, [70, 30, 50]),
     ({"pack_g": 100}, 100, [100, 50])])
 def test_portions_fit_the_package(product, last, grams):

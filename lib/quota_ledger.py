@@ -46,7 +46,8 @@ def tracks(uid, action):
             return True
         return (flags.is_enabled("diary_v2", uid)
                 and action in {"meal_analysis", "meal_photo", "voice_transcribe", "draft_fix"})
-    return req.channel in APP_ACTIONS
+    # One operation holds one reservation, the meal's. The package check beside it is counted apart.
+    return req.channel in APP_ACTIONS and action != "image_route"
 
 
 def _increment(cur, uid, bucket, day, limit):

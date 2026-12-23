@@ -423,7 +423,7 @@ def portions(product, last=None):
         add(200, "labels.portion_glass")
     if 0 < pack <= 150:
         add(pack, "labels.portion_all")
-        add(round(pack / 2), "labels.portion_half")
+        add(int(pack / 2 + .5), "labels.portion_half")
     else:
         add(50, "labels.portion")
         add(100, "labels.portion")
