@@ -115,7 +115,11 @@ def main():
         a.check("second account sets age", a.call(base, auth2, {"action": "profile_set", "age": 26}))
         a.check("native sees own Telegram profile", a.call(base, session, {"action": "me"}),
                 pred=lambda b: not b["age_required"] and b["user"]["id"] == other)
-        a.check("first account still separate", me(), pred=lambda b: b["age_required"])
+        # The staging list replaces Vercel's FEATURES: Apple Health must be in it.
+        a.check("adult sees Apple Health", a.call(base, session, {"action": "me"}),
+                pred=lambda b: b["features"]["apple_health"] is True)
+        a.check("first account still separate", me(),
+                pred=lambda b: b["age_required"] and b["features"]["apple_health"] is False)
         a.check("basic setup needs weight", a.call(base, session, {
             "action": "profile_set", "sex": "f", "goal": "maintain", "finish_basic_setup": True}))
         a.check("not complete without weight", a.call(base, session, {"action": "me"}),

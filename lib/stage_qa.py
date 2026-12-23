@@ -9,7 +9,7 @@ BOT = "food_djini_bot"
 MEAL_URL = "https://" + HOST + "/api/cron_scheduler"
 FEATURES = ("diary_v2=on,wellbeing=on,memory=on,billing=on,privacy_cmds=on,"
             "growth=on,image_router=on,insights=on,routine=on,app_ui=on,"
-            "app_login=on,apple_login=on,ui_sync=on,age_check=on,teen_mode=on,quota_ledger=on")
+            "app_login=on,apple_login=on,apple_health=on,ui_sync=on,age_check=on,teen_mode=on,quota_ledger=on")
 
 
 def active():
