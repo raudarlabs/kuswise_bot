@@ -109,6 +109,52 @@ def main():
         call("apple_health_sync", **window, nights=[night(0)])
         print("ok sleep")
 
+        # ---- details: only after their own yes
+        hours = [0] * 8 + [500] * 12 + [0] * 4
+        beat = {"start": "18:10", "end": "18:54", "sec": 2520, "kcal": 398, "m": 5800, "hr": 142, "hr_max": 168,
+                "curve": [120, 125, 150, 160, None, 155]}
+        moved = {"kcal": 512, "m": 7600, "active": 51, "floors": 9, "hours": hours}
+        slept = {"stages": [[2, 3600], [0, 300], [3, 1800]], "hr": 56, "br": 14.5}
+        rich = dict(days=[{"date": ago(n), "steps": 6000, "detail": moved} for n in range(6)],
+                    workouts=[{**run, "detail": beat}, old_run], nights=[{**night(0), "detail": slept}])
+        kept = ("SELECT (SELECT count(*) FROM health_days WHERE detail IS NOT NULL) + (SELECT count(*) FROM health_workouts "
+                "WHERE detail IS NOT NULL) + (SELECT count(*) FROM health_nights WHERE detail IS NOT NULL)")
+        call("apple_health_sync", **window, **rich)
+        assert one(kept) == 0 and call("me")["apple_health_details"] is False, "not agreed to"
+        got = call("apple_health_day", date=today)
+        assert got["steps"] == 6000 and got["move"] is None and got["workouts"][0]["detail"] is None and got["night"]["detail"] is None
+        call("apple_health_set", on=True, details="yes", expected=400)
+        call("apple_health_set", on=True, sleep=True, details=False, expected=400)
+        assert call("apple_health_set", user=other, on=True, details=False)["on"] is False, "stopping details never connects"
+        assert call("apple_health_set", on=True, details=True)["details"] is True
+        assert one(version, uid, apple_health.CONSENT) == apple_health.CONSENT_VERSION_DETAILS
+        assert call("me")["apple_health_sleep"] is True, "sleep stays as it was"
+        call("apple_health_sync", **window, **rich)
+        got = call("apple_health_day", date=today)
+        assert got["move"] == moved and got["night"]["detail"] == slept
+        assert got["usual"] == {"days": 5, "steps": 6000, "kcal": 512, "hours": hours}
+        # 30 years: the top is 190, hard from 133.
+        assert got["workouts"] == [{"date": today, "kind": "running", "minutes": 42, "detail": beat,
+                                    "effort": {"easy": 0, "moderate": 17, "hard": 25, "from_moderate": 95, "from_hard": 133}}]
+        assert call("progress", period="week")["activity"]["workout_list"][0]["kcal"] == 398
+        assert "kcal" not in call("progress", period="week")["activity"]["workout_list"][1]
+        # An older app, or a short sync without details of older days: what was known stays, but not with another night.
+        call("apple_health_sync", **window, days=[{"date": today, "steps": 6500}], workouts=[run, old_run], nights=[night(0)])
+        got = call("apple_health_day", date=today)
+        assert got["steps"] == 6500 and got["move"] == moved and got["workouts"][0]["detail"] == beat and got["night"]["detail"] == slept
+        call("apple_health_sync", **window, nights=[night(0, 431)])
+        assert call("apple_health_day", date=today)["night"]["detail"] is None
+        for wrong, code in (({"date": "x"}, 400), ({}, 400), ({"date": ago(-5)}, 400)):
+            call("apple_health_day", **wrong, expected=code)
+        call("apple_health_day", user=teen, date=today, expected=403)
+        assert call("apple_health_day", user=other, date=today)["workouts"] == [], "nobody else's"
+        call("apple_health_sync", **window, **rich)
+        got = call("apple_health_set", on=True, details=False)
+        assert got["on"] is True and got["details"] is False and got["sleep"] and one(kept) == 0
+        assert one("SELECT count(*) FROM health_workouts") == 2 and one("SELECT count(*) FROM health_days") == 7
+        call("apple_health_sync", **window, days=days, workouts=[run, old_run], nights=[night(0)])
+        print("ok details")
+
         # ---- the user's own word wins; an empty answer deletes nothing
         call("training_set", today=False)
         call("apple_health_sync", **window, workouts=[run, old_run])
@@ -265,11 +311,11 @@ def main():
             with database.get_conn() as second:
                 privacy.revoke_health_consent(second, other)
 
-        def slow(cur, user_id, rows):
+        def slow(cur, user_id, rows, details):
             threads.append(Thread(target=revoke))
             threads[0].start()
             time.sleep(0.5)
-            save(cur, user_id, rows)
+            save(cur, user_id, rows, details)
 
         with patch.object(apple_health, "_save_days", slow):
             call("apple_health_sync", user=other, **window, workouts=[run], days=days, weights=two)
@@ -298,6 +344,15 @@ def main():
                 account_merge.merge(cur, other, uid)
                 cur.execute("SELECT count(*) FROM health_nights WHERE user_id = %s", (uid,))
                 assert cur.fetchone()[0] == kept, linked
+        call("apple_health_set", user=other, on=True, details=True)
+        call("apple_health_sync", user=other, **window, workouts=[{**run, "detail": beat}])
+        for agreed in (False, True):
+            with conn.transaction(force_rollback=True), conn.cursor() as cur:
+                cur.execute("INSERT INTO apple_health_links (user_id, since, details) VALUES (%s, %s, %s)", (uid, today, agreed))
+                privacy.set_consent(conn, uid, privacy.STATUS_GRANTED, commit=False)
+                account_merge.merge(cur, other, uid)
+                cur.execute("SELECT count(*), count(detail) FROM health_workouts WHERE user_id = %s", (uid,))
+                assert cur.fetchone() == (1, int(agreed)), agreed
         call("account_delete", user=other, confirm="DELETE")
         for table in ("health_days", "health_workouts", "health_nights", "apple_health_links", "training_marks", "weight_history"):
             assert one(f"SELECT count(*) FROM {table} WHERE user_id = %s", other) == 0, table

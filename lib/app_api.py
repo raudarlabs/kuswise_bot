@@ -316,8 +316,9 @@ def act_me(ctx: Ctx, body: dict) -> Result:
         | {"apple_health": health_ready},
         # The iPhone app reads Apple Health only while this is true.
         "apple_health_on": health_link is not None,
-        # Sleep is agreed to on its own. No key = the app says nothing about it.
-        **({"apple_health_sleep": bool(health_link and health_link["sleep"])} if health_ready else {}),
+        # Sleep and details are agreed to on their own. No key = the app says nothing about it.
+        **({"apple_health_sleep": bool(health_link and health_link["sleep"]),
+            "apple_health_details": bool(health_link and health_link["details"])} if health_ready else {}),
     }
 
 

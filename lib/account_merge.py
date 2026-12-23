@@ -190,5 +190,9 @@ def merge(cur, src: int, dst: int) -> None:
     # Nights stay only when the account that stays shares sleep.
     cur.execute("DELETE FROM health_nights WHERE user_id = %s AND NOT EXISTS "
                 "(SELECT 1 FROM apple_health_links WHERE user_id = %s AND sleep)", (dst, dst))
+    # The same for details: the records stay, what was not agreed to goes.
+    for table in ("health_days", "health_workouts", "health_nights"):
+        cur.execute(f"UPDATE {table} SET detail = NULL WHERE user_id = %s AND detail IS NOT NULL AND NOT EXISTS "
+                    "(SELECT 1 FROM apple_health_links WHERE user_id = %s AND details)", (dst, dst))
     _day_totals(cur, dst, days)
     _streak(cur, src, dst)

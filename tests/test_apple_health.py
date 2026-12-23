@@ -51,23 +51,81 @@ def test_odd_records_are_skipped_one_by_one():
                  {"date": "2026-12-21", "kg": 70, "at": "2026-12-21T06:00:00"},
                  {"date": "2026-12-21", "kg": 70, "at": "2026-12-17T06:00:00Z"},
                  {"date": "2026-12-21", "kg": 70, "at": None}])
-    assert got["days"] == {"2026-12-20": 8000}
-    assert got["workouts"] == {"A" * 36: ("2026-12-20", "running", 42),
-                               "B" * 36: ("2026-12-20", "other", 20),
-                               "C" * 36: ("2026-12-20", "other", 20)}
+    assert got["days"] == {"2026-12-20": (8000, None)}
+    assert got["workouts"] == {"A" * 36: ("2026-12-20", "running", 42, None),
+                               "B" * 36: ("2026-12-20", "other", 20, None),
+                               "C" * 36: ("2026-12-20", "other", 20, None)}
     # One weigh-in a day: the first.
     assert {d: kg for d, (_, kg) in got["weights"].items()} == {"2026-12-20": 71.2}
 
 
 def test_nights():
     night = {"date": "2026-12-20", "minutes": 431.6, "start": "23:40", "end": "07:05"}
-    assert parse(nights=[night])["nights"] == {"2026-12-20": (432, "23:40", "07:05")}
+    assert parse(nights=[night])["nights"] == {"2026-12-20": (432, "23:40", "07:05", None)}
     assert parse()["nights"] == {}, "an app from before sleep"
     for odd in ({"minutes": 10}, {"minutes": True}, {"minutes": 2000}, {"start": "24:00"}, {"end": "7:05"},
                 {"end": None}, {"start": "23:40\n"}, {"date": "2026-12-01"}):
         assert parse(nights=[{**night, **odd}])["nights"] == {}, odd
     assert ah.parse({**BASE, "nights": [night] * (ah.WINDOW_MAX + 3)}, TODAY) is None
     assert ah.parse({**BASE, "nights": None}, TODAY) is None
+
+
+def test_details_of_a_workout():
+    def detail(**kw):
+        got = parse(workouts=[{"id": "A" * 36, "date": "2026-12-20", "kind": "running", "minutes": 42, "detail": kw}])
+        return got["workouts"]["A" * 36][3]
+    full = {"start": "18:10", "end": "18:54", "sec": 2520, "kcal": 398, "m": 5800, "hr": 142, "hr_max": 168}
+    assert detail(**full, curve=[88, None, 141.4]) == {**full, "curve": [88, None, 141]}
+    assert detail(**{**full, "kcal": 0, "hr": True, "m": float("inf")}) == {
+        k: full[k] for k in ("start", "end", "sec", "hr_max")}, "zero is not known"
+    assert detail(start="18:10", kcal=5) == {"kcal": 5}, "a clock comes in pairs"
+    for curve in ([], [100], [None, None], [1, 2], [100] * (ah.CURVE_MAX + 1), "x", {"a": 1}):
+        assert detail(curve=curve) is None, curve
+    assert detail() is None
+    got = parse(workouts=[{"id": "A" * 36, "date": "2026-12-20", "kind": "running", "minutes": 42, "detail": [1]}])
+    assert got["workouts"]["A" * 36] == ("2026-12-20", "running", 42, None), "the workout itself stays"
+
+
+def test_details_of_a_day():
+    def detail(raw):
+        return parse(days=[{"date": "2026-12-20", "steps": 100, "detail": raw}])["days"]["2026-12-20"][1]
+    hours = [0] * 12 + [100] + [0] * 11
+    assert detail({"kcal": 512.3, "m": 7600, "active": 51, "floors": 9, "hours": hours}) == {
+        "kcal": 512, "m": 7600, "active": 51, "floors": 9, "hours": hours}
+    for odd in ([0] * 24, hours[1:], [*hours[1:], None], [*hours[1:], -1], "x"):
+        assert detail({"floors": 2, "hours": odd}) == {"floors": 2}, odd
+    assert detail({"active": 5000}) is None and detail(None) is None and detail("x") is None
+
+
+def test_details_of_a_night():
+    def detail(**raw):
+        night = {"date": "2026-12-20", "minutes": 400, "start": "23:40", "end": "07:05", "detail": raw}
+        return parse(nights=[night])["nights"]["2026-12-20"][3]
+    assert detail(stages=[[2, 1080], [3, 1440.4], [0, 60], [4, 30]], hr=56, br=14.53) == {
+        "stages": [[2, 1080], [3, 1440], [0, 60], [4, 30]], "hr": 56, "br": 14.5}
+    for odd in ([], [[5, 60]], [[True, 60]], [[1, 0]], [[1]], [1], [[1, 60]] * (ah.STAGES_MAX + 1), [[1, 80_000]] * 2):
+        assert detail(stages=odd, hr=56) == {"hr": 56}, odd
+    assert detail(br=200) is None
+
+
+def test_effort_follows_the_age():
+    # At 40 the top is 180: moderate from 90, hard from 126.
+    assert ah.effort([80, 95, 95, 130, 130, 130, 130, 130, 130, 130], 40, 40) == {
+        "easy": 4, "moderate": 8, "hard": 28, "from_moderate": 90, "from_hard": 126}
+    assert ah.effort([130] * 5 + [None] * 6, 40, 40) is None, "measured for less than half of it"
+    assert ah.effort([130] * 4, 40, 40) is None and ah.effort(None, 40, 40) is None
+    for beats in ([80] * 3 + [100] * 3 + [150] * 3, [80] * 5 + [150] * 5):
+        got = ah.effort(beats, 7, 40)
+        assert got["easy"] + got["moderate"] + got["hard"] == 7 and min(got.values()) >= 0
+
+
+def test_a_usual_day():
+    hours = [0] * 23 + [100]
+    rows = [(100, {"hours": hours, "kcal": 300})] * 4
+    assert ah.usual(rows) is None, "too few days"
+    assert ah.usual([*rows, (900, None), (900, {"kcal": 5})]) is None, "days without hours do not count"
+    got = ah.usual([*rows, (200, {"hours": [0] * 23 + [200]})])
+    assert got == {"days": 5, "steps": 120, "kcal": None, "hours": [0] * 23 + [120]}
 
 
 def test_a_weigh_in_from_the_future_is_skipped():
