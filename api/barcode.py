@@ -12,12 +12,12 @@ Flow:
     2. Apply the per-user ``barcode`` quota from ``lib/quotas.py`` (no OpenAI
        call, but a flood of scans still costs DB writes and OFF requests;
        while billing is off it shares the old meal_analysis bucket, 50/day).
-    3. Look up the EAN in Open Food Facts.
+    3. Look the EAN up as the app does: own and shared labels, the bundled
+       base, Open Food Facts (``barcode_flow.find_product``).
     4a. Hit:   stash a "pending barcode" analysis with per-100g nutriments,
               send a Telegram message with portion-picker buttons.
-    4b. Miss: send a friendly fallback message asking the user to type the
-              product description in chat (which the existing manual flow
-              picks up).
+    4b. Miss: ask for a photo of the nutrition table; the label is read and
+              kept for this code.
 
 The browser only needs ``{ok: true}`` / ``{ok: false, error: "..."}`` — it
 closes the WebApp once the bot responds in chat.
@@ -35,16 +35,13 @@ _ROOT = os.path.dirname(_THIS)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from lib.config import LOCAL_TZ
 from lib.database import (
     get_conn,
     init_db,
     get_profile,
-    save_pending_analysis,
 )
 from lib.initdata import verify_init_data
 from lib.log import setup_sentry, http_handler, error, info
-from lib.off import found_header_fields, lookup_product
 from lib import quotas
 from lib.telegram_helpers import send_message
 from lib.i18n import t as _i18n_t, locale_of as _i18n_locale_of
@@ -71,41 +68,6 @@ def _response_404(locale: str = "en") -> dict:
 
 def _response_daily_limit(locale: str = "en") -> dict:
     return {"ok": False, "code": "daily_limit", "error": _i18n_t("barcode.daily_limit", locale=locale)}
-
-
-def _meal_type_by_local_hour(profile: dict | None) -> str:
-    """Pick the most likely meal_type for the current local hour."""
-    from datetime import datetime
-    try:
-        from lib.datehelpers import now_user
-        hr = now_user(profile).hour
-    except Exception:
-        hr = datetime.now(LOCAL_TZ).hour
-    from lib.diary import meal_type_for_hour  # the one clock for meal types
-    return meal_type_for_hour(hr)
-
-
-def _portion_keyboard(serving_size_g: int | None, locale: str = "en") -> dict:
-    """Inline keyboard for picking the portion grams of a scanned product.
-
-    If the OFF product reports a serving size, surface it as an extra
-    button at the top so the most-common case is one tap.
-    """
-    rows = []
-    if serving_size_g and 5 <= serving_size_g <= 5000:
-        rows.append([{
-            "text": _i18n_t("barcode.portion_label", locale=locale, grams=int(serving_size_g)),
-            "callback_data": f"barcode:g:{int(serving_size_g)}",
-        }])
-    rows.append([
-        {"text": _i18n_t("barcode.portion_50g",  locale=locale), "callback_data": "barcode:g:50"},
-        {"text": _i18n_t("barcode.portion_100g", locale=locale), "callback_data": "barcode:g:100"},
-        {"text": _i18n_t("barcode.portion_150g", locale=locale), "callback_data": "barcode:g:150"},
-        {"text": _i18n_t("barcode.portion_200g", locale=locale), "callback_data": "barcode:g:200"},
-    ])
-    rows.append([{"text": _i18n_t("barcode.portion_custom", locale=locale), "callback_data": "barcode:g:custom"}])
-    rows.append([{"text": _i18n_t("inline_button.cancel",   locale=locale), "callback_data": "barcode:cancel"}])
-    return {"inline_keyboard": rows}
 
 
 class handler(BaseHTTPRequestHandler):
@@ -167,8 +129,9 @@ class handler(BaseHTTPRequestHandler):
                 self._respond(429, _response_daily_limit(locale))
                 return
 
+            from lib.handlers.barcode_flow import ask_for_label, can_read_label, find_product, offer_product
             try:
-                product = lookup_product(ean)
+                product = find_product(conn, user_id, ean)
             except Exception as ox:
                 error("off_lookup_failed", exc=ox, ean=ean)
                 send_message(chat_id, _i18n_t("barcode.lookup_failed", locale=locale))
@@ -176,43 +139,19 @@ class handler(BaseHTTPRequestHandler):
                 return
 
             if product is None:
-                info("barcode_not_found", ean=ean, user_id=user_id)
-                send_message(chat_id, _i18n_t("barcode.not_found", locale=locale, ean=ean))
+                info("barcode_not_found", user_id=user_id)
+                if can_read_label(user_id, ean):
+                    ask_for_label(conn, chat_id, user_id, profile, ean)
+                else:
+                    send_message(chat_id, _i18n_t("barcode.not_found", locale=locale, ean=ean))
                 self._respond(404, _response_404(locale))
                 return
 
-            # Stash the per-100g product so the portion picker callback can
-            # rebuild a full meal entry. We piggyback on pending_analyses
-            # so cleanup, expiry, and per-user single-row constraints come
-            # for free. The "analysis" we save here is intentionally NOT a
-            # logged meal — its calorie numbers are per-100g until the user
-            # picks a portion.
-            meal_type = _meal_type_by_local_hour(profile)
-            pseudo_analysis = {
-                "_pending_kind":  "barcode",
-                "ean":            product["ean"],
-                "name":           product["name"],
-                "brand":          product["brand"],
-                "per_100g":       product["per_100g"],
-                "serving_size_g": product["serving_size_g"],
-            }
-            try:
-                save_pending_analysis(
-                    conn, user_id, meal_type, pseudo_analysis,
-                    photo_file_id=None, text_description=None,
-                    raw_response=json.dumps(product, ensure_ascii=False),
-                )
-            except Exception as sx:
-                error("barcode_save_pending_failed", exc=sx, user_id=user_id)
+            # The product waits in pending_analyses until a portion button is
+            # tapped (barcode:g:* in lib/handlers/barcode_flow.py).
+            if not offer_product(conn, chat_id, user_id, profile, product):
                 self._respond(500, _RESPONSE_ERROR)
                 return
-
-            # Send the portion-picker message.
-            send_message(
-                chat_id,
-                _i18n_t("barcode.found_header", locale=locale, **found_header_fields(product)),
-                reply_markup=_portion_keyboard(product["serving_size_g"], locale=locale),
-            )
             self._respond(200, _RESPONSE_OK)
         finally:
             try:

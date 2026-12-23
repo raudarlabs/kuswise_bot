@@ -171,6 +171,9 @@ def merge(cur, src: int, dst: int) -> None:
         _health_profile(cur, src, dst)
     for table, key in records.items():
         _move_rows(cur, table, key, src, dst)
+    # "Don't share my products" said on either account holds for both.
+    cur.execute("UPDATE diary_prefs d SET share_products = false FROM diary_prefs s "
+                "WHERE s.user_id = %s AND s.share_products IS FALSE AND d.user_id = %s", (src, dst))
     for table in settings:
         _move_single(cur, table, src, dst)
     _day_totals(cur, dst, days)

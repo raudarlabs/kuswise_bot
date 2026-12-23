@@ -625,7 +625,8 @@ def barcode_env(monkeypatch, sent):
     monkeypatch.setattr(barcode_flow, "save_pending_analysis",
                         lambda conn, uid, mt, pseudo, **kw: env["pending"].append((mt, pseudo)))
     monkeypatch.setattr(barcode_flow.off_mod, "lookup_product",
-                        lambda ean: env["lookups"].append(ean) or env.get("product", PRODUCT))
+                        lambda ean, **kw: env["lookups"].append(ean) or env.get("product", PRODUCT))
+    monkeypatch.setattr("lib.product_labels.personal", lambda ctx, ean: None)
 
     def read(b):
         env["reads"] += 1

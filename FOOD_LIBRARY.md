@@ -50,14 +50,33 @@ are downloadable under /data/open-food.html. A 482 prefix is a search
 heuristic, not evidence of country of origin. Compare releases using a
 staging audit before replacing a snapshot. No government registry imported.
 
-Private overrides win for the owner. Only explicit opt-ins can count. One
-vote per account and barcode, two distinct photos within 90 days, matching
-name, brand, unit and values. Unedited nutrition fields need a server receipt
-valid for 30 minutes. Manual submissions and corrections to manufacturer
-cards require separate review and do not auto-publish. No photos stored.
-A new revision needs fresh votes. Published product facts are independent of
-user votes. Re-saving privately withdraws a pending vote. Account deletion
-removes that user's labels. Old diary entries are independent snapshots.
+One person's label is enough: the next person who scans the code gets the
+product. `agreed_products.state` says how sure it is:
+
+- `label`: one person's label photo, numbers untouched since the reading.
+- `manual`: typed or corrected by one person. Used only when no open base
+  knows the code.
+- `verified`: two accounts agree, the second one with its own photo.
+
+Lookup order (`product_labels.find`, app and chat): own card, `verified` and
+`label`, bundled Open Food Facts, live Open Food Facts, `manual`. A new label
+photo with other numbers replaces `label` (the package has changed), but
+`verified` changes only when two new photos agree. Tolerance: 2 kcal, 0.25 g.
+Untouched numbers are proved by a server receipt valid for 30 minutes. The
+shared name is the printed one; a typed name passes a short AI check first
+and stays private if the check fails. Manufacturer cards are never replaced,
+shop codes (02, 04, 2) are always private. No photos stored.
+
+Sharing is on by default (`diary_prefs.share_products`: NULL not told yet,
+TRUE told, FALSE off). Turning it off withdraws products only that person has
+added. Account deletion removes that user's labels; shared facts stay and
+carry no user id. Old diary entries are independent snapshots.
+
+A package in an ordinary photo (flag `package_photo`, needs `image_router`):
+the app's `meal_add` with `packages: true` classifies the photo beside the
+meal analysis and returns `package` instead of a meal; the chat's photo router
+does the same. Front side only: numbers usual for such a product, marked as an
+estimate, never saved as a product and never shared.
 The label reader has its own daily allowance and the shared QA budget guard.
 Only missing and incomplete valid codes are counted in product_gaps, without
 account references. Rolling 30-day cleanup runs when another gap is recorded.

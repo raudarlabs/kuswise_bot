@@ -264,6 +264,7 @@ from lib.handlers.barcode_flow import (  # noqa: E402,F401
     _portion_keyboard_for_product,
     handle_barcode_manual_input,
     handle_barcode_grams_input,
+    handle_label_name,
 )
 from lib.handlers.menu import (  # noqa: E402,F401
     handle_menu_photo,
@@ -930,6 +931,21 @@ def process_update(update: dict) -> None:
         ):
             handle_barcode_manual_input(conn, chat_id, user_id, text, profile)
             return
+
+        # A name for a label photo that shows only the nutrition table.
+        if (
+            user_id
+            and profile
+            and profile.get("awaiting_input_type") == "label_name"
+            and not text.startswith("/")
+        ):
+            handle_label_name(conn, chat_id, user_id, text, profile)
+            return
+
+        # The bot waited for a photo of a label, words came: an ordinary message.
+        if user_id and profile and str(profile.get("awaiting_input_type") or "").startswith("label_photo:"):
+            set_awaiting_input(conn, user_id, None)
+            profile["awaiting_input_type"] = None
 
         # F-10: pantry items capture for /plan.
         if (

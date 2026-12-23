@@ -51,6 +51,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "ask":              50,  # /ask chat
         "suggest":          20,  # /suggest_meal recipe generator
         "label_ocr":         10,
+        "label_check":       20,  # is a typed product fit for everyone: one short text call
         "menu_ocr":          5,  # /menu restaurant menu scan (vision)
         "plan_generate":     3,  # /plan 3-day meal plan
         "pantry_photo":     10,  # fridge / pantry photo (vision) — FIX_PLAN 2.1
@@ -68,6 +69,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "ask":               3,
         "suggest":           3,
         "label_ocr":         10,
+        "label_check":       20,  # is a typed product fit for everyone: one short text call
         "menu_ocr":          0,  # Premium only
         "plan_generate":     0,  # Premium only
         "pantry_photo":      3,
@@ -86,6 +88,7 @@ TIER_LIMITS: dict[str, dict[str, int]] = {
         "ask":              40,
         "suggest":          20,
         "label_ocr":         10,
+        "label_check":       20,  # is a typed product fit for everyone: one short text call
         "menu_ocr":          5,
         "plan_generate":     3,
         "pantry_photo":     10,

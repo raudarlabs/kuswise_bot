@@ -9,6 +9,9 @@ kind          where it goes
 ``food``      nowhere: returns False, E analyses the meal as before
 ``barcode``   ``lib.handlers.barcode_flow.handle_barcode_photo`` → Open Food
               Facts → the existing portion picker (``barcode:g:*``)
+``label``     ``lib.handlers.barcode_flow.handle_label_photo``: the nutrition
+``package``   table (or the front) of a package → the same portion picker;
+              nothing readable: the meal analysis, as for food
 ``delivery``  ``lib.handlers.recognition.handle_delivery_photo``: Glovo /
               Bolt Food / receipt screenshot → order items → "Log all"
 ``menu``      ``lib.handlers.menu.handle_menu_photo`` (the ``/menu`` OCR)
@@ -72,7 +75,7 @@ from lib.config import OPENAI_MODEL_VISION
 from lib.openai_client import chat_completion
 
 FLAG = "image_router"
-KINDS = ("food", "barcode", "delivery", "menu", "pantry", "other")
+KINDS = ("food", "barcode", "label", "package", "delivery", "menu", "pantry", "other")
 SKIP_KEY = "_k_routed"
 MIN_CONFIDENCE = 0.6
 ROUTE_QUOTA_ACTION = "image_route"
@@ -98,11 +101,13 @@ _CAPTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _CLASSIFY_SYSTEM = """You sort photos sent to a food-diary bot. Answer ONLY with JSON:
-{"kind": "food|barcode|delivery|menu|pantry|other", "confidence": 0.0-1.0,
+{"kind": "food|barcode|label|package|delivery|menu|pantry|other", "confidence": 0.0-1.0,
  "barcode": "digits printed under the barcode or empty", "service": "glovo|bolt|wolt|uber|receipt|other|empty"}
 
 kind:
-- food: a plate, dish, snack or drink about to be eaten (also packaged food in hand without a readable barcode in focus)
+- food: a plate, dish, snack or drink about to be eaten or served, also next to its package
+- label: one packaged product, its printed nutrition facts table is in the photo (even with a barcode beside it)
+- package: one closed packaged product seen from another side, no nutrition table, no food outside the package
 - barcode: a product barcode is the main subject (close-up of the stripes)
 - delivery: a screenshot or photo of a food order or receipt (Glovo, Bolt Food, Wolt, a cash receipt) listing items
 - menu: a restaurant or cafe menu listing dishes (with or without prices)
@@ -332,6 +337,30 @@ def classify_message(conn, message: dict, user_id: int) -> dict:
     return result
 
 
+def _package(ctx: dict, conn, message: dict, user_id: int, result: dict) -> bool:
+    """A label or a closed package, or the table the bot has just asked for."""
+    from lib import packages, product_labels
+    if not packages.enabled(user_id):
+        return False
+    kind, sure = result["kind"], result["confidence"] >= MIN_CONFIDENCE
+    profile = ctx.get("profile")
+    state = str((profile or {}).get("awaiting_input_type") or "")
+    asked = state.startswith(product_labels.PHOTO_STATE)
+    if asked and sure and kind in ("food", "menu", "delivery", "pantry"):
+        asked = False       # something else entirely: the question is dropped
+        from lib.database import set_awaiting_input
+        set_awaiting_input(conn, user_id, None)
+    if not asked and not (sure and kind in ("label", "package")):
+        return False
+    if profile is None:
+        from lib.database import get_profile
+        profile = get_profile(conn, user_id) or {}
+    from lib.handlers.barcode_flow import handle_label_photo
+    return handle_label_photo(conn, message, profile, asked=asked,
+                              ean=state[len(product_labels.PHOTO_STATE):] if asked else "",
+                              image_bytes=ctx.get("image_bytes"))
+
+
 def route_photo(ctx: dict) -> bool:
     """``photo.route`` provider. True = K handled the photo, E stops."""
     message = ctx.get("message") or {}
@@ -350,7 +379,9 @@ def route_photo(ctx: dict) -> bool:
         return False
     ctx["image_route"] = result
     ctx["image_kind"] = result["kind"]
-    if result["kind"] in ("food", "other") or result["confidence"] < MIN_CONFIDENCE:
+    if _package(ctx, conn, message, int(user_id), result):
+        return True
+    if result["kind"] in ("food", "other", "label", "package") or result["confidence"] < MIN_CONFIDENCE:
         return False
 
     profile = ctx.get("profile")

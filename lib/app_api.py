@@ -118,6 +118,8 @@ def _settings(ctx: Ctx) -> dict:
         # The wellbeing question after a meal: 15 / 60 / 120 min, 0 = off,
         # None = not available (no wellbeing flag).
         "wellbeing_delay": delay,
+        # Products read from labels are found by everyone (lib/product_labels.py).
+        "share_products": product_labels.sharing(ctx.conn, ctx.user_id) is not False,
     }
 
 
@@ -614,7 +616,7 @@ def act_settings_set(ctx: Ctx, body: dict) -> Result:
             or (goal is not None and goal not in GOALS)
             or (new_tone is not None and new_tone not in TONES)
             or ("no_numbers" in body and not isinstance(no_numbers, bool))
-            or ("quick_log" in body and not isinstance(body["quick_log"], bool))):
+            or any(k in body and not isinstance(body[k], bool) for k in ("quick_log", "share_products"))):
         return err(400, "bad_request")
     if "wellbeing_delay" in body:
         from lib import scheduler, wellbeing
@@ -643,6 +645,8 @@ def act_settings_set(ctx: Ctx, body: dict) -> Result:
     if "quick_log" in body:
         from lib import meal_drafts
         meal_drafts.set_quick_log(ctx.conn, ctx.user_id, body["quick_log"])
+    if "share_products" in body:
+        product_labels.set_sharing(ctx.conn, ctx.user_id, body["share_products"])
     if "wellbeing_delay" in body:
         wellbeing.set_delay(ctx.conn, ctx.user_id, int(minutes))
         if minutes == 0:
@@ -1076,8 +1080,18 @@ def act_meal_add(ctx: Ctx, body: dict) -> Result:
         note = text
     drafting = body.get("draft") is True and meal_drafts.active(ctx.conn, ctx.user_id)
     asks_on = drafting and not diary.get_prefs(ctx.conn, ctx.user_id).get("hidden_cal_off")
+    # ``packages: true``: this app can show a label instead of a meal (lib/packages.py).
+    look = None
+    if image is not None and body.get("packages") is True:
+        from lib import packages
+        look = packages.start(ctx, image, note)
     analysis, raw, key = dh.analyse_meal(ctx.conn, ctx.user_id, ctx.profile, image=image, note=note,
                                          asks=asks_on)
+    if look:
+        found = packages.answer(ctx, image, look.result())
+        if found:
+            quota_ledger.settle(ctx.conn, "success")
+            return 200, {"package": found}
     if key:
         return _failed(ctx, key)
     if drafting:
@@ -2373,7 +2387,7 @@ from lib import food_library as _food  # noqa: E402
 ACTIONS.update({"food_library": _food.library, "food_save": _food.save, "food_hide": _food.hide, "food_unfavourite": _food.unfavourite,
                 "food_history_hide": _food.hide_history})
 
-ACTIONS.update({"label_read": product_labels.read, "label_save": product_labels.save,
+ACTIONS.update({"label_read": product_labels.read, "label_save": product_labels.save, "label_log": product_labels.log,
                 "food_search": open_food.matching})
 
 ACTIONS["nutrition_targets_set"] = manual_nutrition.set_targets

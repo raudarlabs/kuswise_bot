@@ -81,9 +81,9 @@ def matching(ctx, body):
         return err(400, "bad_request")
     with ctx.conn.cursor() as cur:
         cur.execute("""SELECT p.ean,p.card,CASE WHEN NOT p.submitted THEN 'private'
-                        WHEN a.card=p.card THEN 'verified' ELSE 'pending' END
+                        WHEN a.state='verified' AND a.card=p.card THEN 'verified' ELSE 'pending' END
                     FROM product_labels p LEFT JOIN agreed_products a USING(ean) WHERE p.user_id=%s
-                    UNION ALL SELECT ean,card,'verified' FROM agreed_products a WHERE NOT EXISTS
+                    UNION ALL SELECT ean,card,state FROM agreed_products a WHERE NOT EXISTS
                     (SELECT 1 FROM product_labels p WHERE p.user_id=%s AND p.ean=a.ean)""",
                     (ctx.user_id, ctx.user_id))
         user_rows = cur.fetchall()
@@ -140,15 +140,6 @@ def resolve(ctx, token):
     row = table(source).get(code, {}) if source in SOURCES else c.get("details", {})
     extra = {k:c[k] for k in ("composition","details") if k in c}
     return dict(name=title(c, code, getattr(ctx, "lang", "en")), unit=c["unit"], label_data=extra), [c[k] for k in labels.FIELDS] + [row.get("fiber", 0), row.get("sugar", 0)]
-
-
-def local_lookup(ctx, ean):
-    own = labels.personal(ctx, ean)
-    if own:
-        return own
-    if ean not in off.VERIFIED_BARCODES and not labels.store_code(ean) and ean in records("off"):
-        return labels.as_product(ean, records("off")[ean], "off")
-    return None
 
 
 def gap(ctx, ean, reason):

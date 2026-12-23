@@ -304,7 +304,7 @@ _VALID_GOALS = {"lose", "maintain", "gain"}
 # own specific branches earlier in the dispatch order.
 _TEXT_INPUT_STATES = frozenset({
     "weight", "water_target", "target_weight", "weekly_delta",
-    "barcode_grams", "barcode_manual", "timezone",
+    "barcode_grams", "barcode_manual", "label_name", "timezone",
     "health_allergens", "health_conditions",
     "wellbeing_note",  # stream F: free-text note after "Other"
     "tone_age", "tone_height",  # asked when the direct tone is picked (lib/handlers/training.py)

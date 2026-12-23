@@ -2404,7 +2404,7 @@ def test_text_input_states_constant_covers_dispatcher_guards():
     wh = importlib.import_module("api.webhook")
     assert wh._TEXT_INPUT_STATES == frozenset({
         "weight", "water_target", "target_weight", "weekly_delta",
-        "barcode_grams", "barcode_manual", "timezone",
+        "barcode_grams", "barcode_manual", "label_name", "timezone",
         "health_allergens", "health_conditions",
         "wellbeing_note",  # stream F
         "tone_age", "tone_height",

@@ -27,7 +27,8 @@ def main():
         card = dict(name="KusTest", brand="Oak", kcal=65, protein=3, fat=3, carbs=6, unit="ml")
 
         def save(user, item, share=False, receipt=None, expected=200, code=ean):
-            return call("label_save", user, expected, confirmed=True, ean=code, card=item, share=share, receipt=receipt)
+            return call("label_save", user, expected, confirmed=True, ean=code, card=item, receipt=receipt,
+                        **({} if share is None else {"share": share}))
 
         def photo(user, obj, tag, expected=200):
             with patch.object(labels, "readable", return_value=obj):
@@ -48,18 +49,95 @@ def main():
         assert meal["kcal"] == 130
         photo(u, dict(card, ean="4823097802847"), b"x", 409)
         assert not photo(u, dict(card, fat=None), b"z")["receipt"]
-        first = photo(u, card, b"a")["receipt"]
-        assert first and save(u, card, True, first)["status"] == "pending"
+        def shared():
+            row = conn.execute("SELECT state,card,revision FROM agreed_products WHERE ean=%s", (ean,)).fetchone()
+            conn.commit()
+            return row
+
+        # One photo of a label: the next person finds the product.
+        seen = photo(u, card, b"a")
+        first = seen["receipt"]
+        assert seen["first"] is True and first
+        assert save(u, card, None, first)["status"] == "pending"
+        assert shared()[0] == "label" and shared()[1]["name"] == "KusTest"
+        assert photo(u, card, b"a")["first"] is False
+        assert call("barcode_lookup", w, ean=ean)["product"]["source"] == "label"
+        assert call("food_search", w, q="KusTest")["items"]
+        # The same person never confirms their own product.
+        assert save(u, card, True, photo(u, card, b"a2")["receipt"])["status"] == "pending"
+        assert save(u, card, True, photo(u, card, b"a")["receipt"])["status"] == "pending"
+        # Somebody else's receipt, or the same picture from a second account, proves nothing.
         assert save(v, card, True, first)["status"] == "pending"
         assert save(v, card, True, photo(v, card, b"a")["receipt"])["status"] == "pending"
-        assert not call("food_search", w, q="KusTest")["items"]
-        second = photo(v, card, b"b")["receipt"]
-        assert save(v, card, True, second)["status"] == "verified"
+        assert shared()[0] == "label"
+        # The second person's own photo, a digit rounded and another spelling: confirmed.
+        second = dict(card, kcal=66, name="KUS TEST 3%")
+        assert save(v, second, True, photo(v, second, b"b")["receipt"])["status"] == "verified"
+        assert shared()[0] == "verified" and shared()[1]["name"] == "KusTest" and shared()[1]["kcal"] == 65
         assert call("barcode_lookup", w, ean=ean)["product"]["source"] == "verified"
+        # Confirmed numbers change only when two new photos agree. A typed one changes nothing.
+        with patch.object(labels, "decent", return_value=True):
+            assert save(w, dict(card, kcal=90), True)["status"] == "pending"
         newer = dict(card, kcal=70)
         for user, tag, expected in ((u, b"c", "pending"), (v, b"d", "verified")):
             assert save(user, newer, True, photo(user, newer, tag)["receipt"])["status"] == expected
-            assert call("barcode_lookup", w, ean=ean)["product"]["kcal_100g"] == (65 if user == u else 70)
+            assert shared()[1]["kcal"] == (65 if user == u else 70)
+        save(w, newer)
+        # Typed by hand: an AI check first, open bases before it, a label photo replaces it.
+        typed = "5901234123457"
+        with patch.object(labels, "decent", return_value=False):
+            save(u, card, True, code=typed)
+            call("barcode_lookup", w, 404, ean=typed)
+        with patch.object(labels, "decent", return_value=True):
+            save(u, card, True, code=typed)
+            assert call("barcode_lookup", w, ean=typed)["product"]["source"] == "manual"
+            save(v, dict(card, kcal=80), True, code=typed)      # another typed one never replaces it
+            assert call("barcode_lookup", w, ean=typed)["product"]["kcal_100g"] == 65
+            save(u, dict(card, kcal=68), True, code=typed)      # its author can correct it
+            assert call("barcode_lookup", w, ean=typed)["product"]["kcal_100g"] == 68
+        # «Don't share»: what only this person has added leaves, confirmed products stay.
+        assert call("me", u)["settings"]["share_products"] is True
+        call("settings_set", u, 400, share_products="no")
+        call("settings_set", u, share_products=False)
+        assert call("me", u)["settings"]["share_products"] is False
+        call("barcode_lookup", w, 404, ean=typed)
+        assert call("barcode_lookup", u, ean=typed)["product"]["source"] == "private"
+        assert shared()[0] == "verified"
+        assert save(u, card, None, photo(u, card, b"e")["receipt"])["status"] == "private"
+        call("settings_set", u, share_products=True)
+        save(u, newer)
+
+        # One step from the label to the diary; a repeated request saves once.
+        def log(user, status=200, rid=None, **kw):
+            return call("label_log", user, status, **({"request_id": rid} if rid else {}), **kw)
+
+        code2 = "4820000000024"
+        body2 = code2[:-1]
+        code2 = body2 + str(-sum(int(n) * (3 if i % 2 else 1) for i, n in enumerate(body2)) % 10)
+        with patch.object(labels, "readable", return_value=dict(card, ean=code2, pack=870, pack_unit="ml", drink=True)):
+            got = call("label_read", v, photo=base64.b64encode(b"\xff\xd8\xffn").decode(), guess=True)
+        assert got["ean"] == code2 and got["card"]["pack"] == 870 and got["guess"] is False
+        meal2 = log(v, ean=code2, card=got["card"], receipt=got["receipt"], grams=200)
+        assert meal2["kcal"] == 130
+        found = call("barcode_lookup", w, ean=code2)["product"]
+        assert (found["source"], found["pack_g"], found["drink"], found["last_g"]) == ("label", 870, True, None)
+        assert call("barcode_lookup", v, ean=code2)["product"]["last_g"] == 200
+        # The answer to a lookup, with last_g in it, is accepted back.
+        call("barcode_log", v, ean=code2, grams=100, expected=call("barcode_lookup", v, ean=code2)["product"])
+        # An estimate and a label without a code go to the diary only.
+        code3 = "5449000000996"
+        log(v, ean=code3, card=card, grams=50, guess=True)
+        log(v, card=card, grams=50)
+        assert not conn.execute("SELECT 1 FROM product_labels WHERE ean=%s", (code3,)).fetchone()
+        conn.commit()
+        log(v, 400, card=card, grams=0)
+        log(v, 400, card=dict(card, name=""), grams=50)
+        front = dict(name="Oat bar", typical=dict(unit="g", kcal=400, protein=7, fat=12, carbs=64))
+        with patch.object(labels, "readable", return_value=front):
+            img = base64.b64encode(b"\xff\xd8\xffq").decode()
+            assert call("label_read", w, photo=img, guess=True)["guess"] is True
+            old = call("label_read", w, photo=img)      # an older build never sees a guess as a label
+            assert old["guess"] is False and old["card"]["kcal"] is None and old["receipt"] is None
         call("food_save", u, 400, type="lunch", items=item)
         call("barcode_log", w, 409, ean=ean, grams=100, expected={"kcal_100g": 65})
         assert call("meal_get", id=meal["id"])["meal"]["kcal"] == 130
@@ -83,7 +161,7 @@ def main():
         rich=dict(card,composition="milk",details=dict(calcium_mg=120,sat=2,sugar=4,added=0))
         save(u,dict(card,details=dict(sugar=25)),expected=400)
         receipt=photo(u,rich,b"new photo")["receipt"]
-        assert receipt and not labels.evidence(u,ean,dict(rich,details={"calcium_mg":140}),receipt,2)
+        assert receipt and not labels.evidence(u,ean,dict(rich,details={"calcium_mg":140}),receipt,shared()[2])
         assert save(u,rich)["status"]=="private"
         assert "label_data" not in call("barcode_lookup",w,ean=ean)["product"]
         logged=call("barcode_log",ean=ean,grams=200)
@@ -103,7 +181,7 @@ def main():
                     assert not gaps["priority"]
             assert len(gaps["priority"])==1 and gaps["priority"][0]["hits"]==5,gaps
             assert "added" in gaps["priority"][0]["missing"]
-        print("ok independent label votes, private profiles, revisions, diary snapshots and open catalogues")
+        print("ok one shared label, second-person checks, the sharing switch, revisions, diary snapshots and open catalogues")
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ def test_module_imports_app_api_lazily():
 
 def test_actions_reuse_the_chats_functions():
     src = inspect.getsource(app_api_more)
-    for core in ("off_mod.lookup_product(", "off_mod.product_to_analysis(", "_spend(ctx, \"barcode\")",
+    for core in ("= find(ctx, ean)", "product_labels.meal(", "_spend(ctx, \"barcode\")",
                  "BARCODE_GRAMS_MAX", "_spend(ctx, \"menu_ocr\")", "analyze_menu(",
                  "prompt_allergens(ctx.conn, ctx.user_id)", "validate_analysis(", "dh.save_analysed(",
                  "_meal_type_by_local_hour(", "reports.create_link(", "reports.list_links(",
@@ -190,7 +190,8 @@ def test_barcode_lookup_shape(on, monkeypatch):
     assert code == 200 and spent == ["barcode"]
     assert out == {"product": {"ean": "4820000000001", "name": "Greek yogurt 2%", "brand": "Halychyna",
                                "kcal_100g": 66, "protein_100g": 8.5, "carbs_100g": 3.9,
-                               "fat_100g": 2, "serving_g": 140, "unit": "g", "source": "off"}}
+                               "fat_100g": 2, "serving_g": 140, "unit": "g", "source": "off",
+                               "pack_g": None, "drink": False, "last_g": None}}
 
 
 def test_barcode_lookup_without_brand_or_serving(on, monkeypatch):
@@ -230,7 +231,7 @@ def test_barcode_log_saves_the_chats_analysis(on, monkeypatch, saved):
     code, out = _call("barcode_log", ean="4820000000001", grams=140)
     assert (code, out) == (200, {"id": 77, "full": True})          # a bare FullMeal, as the app reads it
     a = saved["analysis"]
-    assert a["_source"] == {"kind": "barcode", "ean": "4820000000001"}
+    assert a["_source"] == {"kind": "barcode", "ean": "4820000000001", "grams": 140}
     assert a["nutrition"]["calories"] == round(66 * 1.4, 1)
     assert a["dish_name"] == "Halychyna Greek yogurt 2%"
     assert saved["meal_type"] == "lunch" and saved["note"] == ""

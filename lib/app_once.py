@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-ACTIONS = {"water_add", "barcode_log", "food_save", "meal_relog", "day_note_add"}
+ACTIONS = {"water_add", "barcode_log", "label_log", "food_save", "meal_relog", "day_note_add"}
 KEEP_HOURS = 1  # then the nightly cron deletes the row
 
 

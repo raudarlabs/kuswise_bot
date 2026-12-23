@@ -129,8 +129,34 @@ def _product_json(product: dict) -> dict:
         "serving_g": _plain_num(serving) if serving else None,
         "unit": product.get("unit", "g"),
         "source": product.get("source", "off"),
+        "pack_g": _plain_num(product["pack_g"]) if product.get("pack_g") else None,
+        "drink": bool(product.get("drink")),
         **product.get("label_data", {}),
     }
+
+
+def _last_grams(ctx, ean: str) -> int | None:
+    """How much of this product the person logged last time. A portion corrected
+    afterwards counts as corrected: the meal's energy tells it."""
+    try:
+        with ctx.conn.cursor() as cur:
+            cur.execute("""SELECT ai_raw_response,calories FROM meals WHERE user_id=%s
+                        AND ai_raw_response LIKE %s ORDER BY id DESC LIMIT 1""",
+                        (ctx.user_id, f'%"ean": "{ean}"%'))
+            row = cur.fetchone()
+        if not row:
+            return None
+        analysis = json.loads(row[0])
+        grams = _number((analysis.get("_source") or {}).get("grams"))
+        was = _number((analysis.get("nutrition") or {}).get("calories"))
+    except Exception:
+        ctx.conn.rollback()
+        return None
+    if not grams:
+        return None
+    if was and row[1]:
+        grams *= float(row[1]) / was
+    return round(grams) if 1 <= round(grams) <= 2000 else None
 
 
 def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
@@ -144,8 +170,9 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
     if refused:
         return None, refused
     try:
-        from lib.open_food import local_lookup, gap
-        product = local_lookup(ctx, ean) or off_mod.lookup_product(ean, strict=True)
+        from lib.open_food import gap
+        from lib.product_labels import find
+        product = find(ctx, ean)
     except off_mod.LookupUnavailable:
         return None, _failed(ctx, "barcode.lookup_failed")
     except off_mod.IncompleteProduct:
@@ -174,17 +201,16 @@ def act_barcode_lookup(ctx, body: dict) -> Result:
     product, refused = _lookup(ctx, ean)
     if refused:
         return refused
-    return 200, {"product": _product_json(product)}
+    return 200, {"product": {**_product_json(product), "last_g": _last_grams(ctx, ean)}}
 
 
 def act_barcode_log(ctx, body: dict) -> Result:
     """``{ean, grams}`` -> the saved meal (FullMeal). The product is read
     again from Open Food Facts (the app keeps no server-side state between
     the two calls), so this also counts one ``barcode`` unit."""
-    from lib import off as off_mod
+    from lib import product_labels
     from lib.app_api import _say, err
     from lib.handlers.barcode_flow import BARCODE_GRAMS_MAX
-    from lib.security import validate_analysis
     ean = _ean(body)
     grams = _number(body.get("grams"))
     if ean is None or grams is None or not 1 <= grams <= BARCODE_GRAMS_MAX:
@@ -192,15 +218,14 @@ def act_barcode_log(ctx, body: dict) -> Result:
     product, refused = _lookup(ctx, ean)
     if refused:
         return refused
-    if "expected" in body and body["expected"] != _product_json(product):
+    expected = body.get("expected")
+    if isinstance(expected, dict):
+        expected = {k: v for k, v in expected.items() if k != "last_g"}
+    if "expected" in body and expected != _product_json(product):
         return 409, {"error": "bad_request", "reason": "product_changed", "product": _product_json(product)}
-    analysis = validate_analysis(off_mod.product_to_analysis(product, grams, locale=ctx.lang))
+    analysis = product_labels.meal(product, grams, ctx.lang)
     if analysis is None:
         return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
-    if product.get("unit") == "ml":
-        analysis["portion_unit"] = "ml"
-        analysis["estimated_portion"] = f"{round(grams)} ml"
-        analysis["description"] = analysis["dish_name"]
     return 200, _saved_meal(ctx, analysis)
 
 

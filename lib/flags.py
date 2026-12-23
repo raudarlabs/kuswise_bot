@@ -34,6 +34,7 @@ KNOWN_FLAGS: frozenset[str] = frozenset({
     "privacy_cmds",   # stream G: /privacy /terms /delete /export
     "growth",         # stream J: sharing, guest mode, emoji status
     "image_router",   # stream K: barcode/delivery/dish variants/budget
+    "package_photo",  # a package in any photo: its label is read (lib/packages.py, needs image_router)
     "insights",       # stream I: scores, weekly analysis, reports
     "notify_v2",      # stream B: mute button on reminders, rarer for inactive
     "routine",        # extended onboarding, eat / drink reminders (lib/routine.py)

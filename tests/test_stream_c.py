@@ -409,9 +409,10 @@ def test_off_found_header_escapes_html():
 
 def test_barcode_found_header_always_escaped_in_source():
     for rel in ("api/barcode.py", "lib/handlers/barcode_flow.py"):
-        src = _src(rel)
-        assert 'name=product["name"]' not in src, rel
-        assert "found_header_fields(product)" in src, rel
+        assert 'name=product["name"]' not in _src(rel), rel
+    # One message for the chat and the scanner page.
+    assert "offer_product(" in _src("api/barcode.py")
+    assert "found_header_fields(product)" in _src("lib/handlers/barcode_flow.py")
 
 
 # ---------- /api/barcode (FIX_PLAN 2.9) ----------
