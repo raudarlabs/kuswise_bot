@@ -7,6 +7,7 @@ import hmac
 import html as _html
 import json
 import os
+import re
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler
@@ -230,6 +231,11 @@ def _save_barcode_meal(
     from lib import product_labels
     locale = i18n_mod.locale_of(profile)
     card, guess = pseudo.get("card"), bool(pseudo.get("guess"))
+    if card and not card.get("name"):
+        # A portion button of an older card, while the name of this label is still unknown.
+        set_awaiting_input(conn, user_id, "label_name")
+        send_message(chat_id, _t("labels.ask_name", profile))
+        return
     product = {k: pseudo.get(k) for k in _PRODUCT_KEYS if pseudo.get(k) is not None}
     product = {"ean": "", "name": "", "brand": "", "per_100g": {}, **product}
     analysis = (product_labels.eaten(card, product["ean"], grams, locale, guess) if card
@@ -288,9 +294,9 @@ def _keep_label(conn, user_id: int, ean: str, card: dict, receipt) -> bool:
         return False
     try:
         first = product_labels.sharing(conn, user_id) is None
-        status = product_labels.keep(conn, user_id, ean, card, receipt)
+        product_labels.keep(conn, user_id, ean, card, receipt)
         conn.commit()
-        return first and status != "private"
+        return first and product_labels.sharing(conn, user_id) is True
     except Exception as exc:
         conn.rollback()
         error("label_keep_failed", exc=exc, user_id=user_id)
@@ -353,9 +359,10 @@ def handle_barcode_callback(conn, cb: dict, profile: dict) -> None:
         return
 
     if data == "barcode:g:custom":
-        answer_callback_query(cb_id, _t("toast.waiting_grams", profile))
+        ml = _in_ml(get_pending_analysis(conn, user_id))
+        answer_callback_query(cb_id, _t("labels.toast_ml" if ml else "toast.waiting_grams", profile))
         set_awaiting_input(conn, user_id, "barcode_grams")
-        send_message(chat_id, _t("barcode.grams_prompt", profile))
+        send_message(chat_id, _t("labels.ml_prompt" if ml else "barcode.grams_prompt", profile))
         return
 
     if data.startswith("barcode:g:"):
@@ -372,11 +379,15 @@ def handle_barcode_callback(conn, cb: dict, profile: dict) -> None:
             answer_callback_query(cb_id)
             send_message(chat_id, _t("barcode.pending_expired", profile))
             return
-        answer_callback_query(cb_id, _t("toast.grams_logging", profile, grams=grams))
+        answer_callback_query(cb_id, _t("labels.ml_logging" if _in_ml(pending) else "toast.grams_logging", profile, grams=grams))
         _save_barcode_meal(conn, chat_id, user_id, first_name, profile, pending, float(grams))
         return
 
     answer_callback_query(cb_id, _t("toast.unknown_action", profile))
+
+
+def _in_ml(pending: dict | None) -> bool:
+    return ((pending or {}).get("analysis") or {}).get("unit") == "ml"
 
 
 # What a pending product keeps until the portion is chosen.
@@ -452,6 +463,8 @@ def offer_product(conn, chat_id: int, user_id: int, profile: dict, product: dict
             photo_file_id=None, text_description=None,
             raw_response=json.dumps(product, ensure_ascii=False),
         )
+        # Whatever the bot was waiting for belonged to an earlier product.
+        set_awaiting_input(conn, user_id, None)
         from lib import quota_ledger
         quota_ledger.settle(conn, "success")
     except Exception as e:
@@ -480,12 +493,31 @@ def ask_for_label(conn, chat_id: int, user_id: int, profile: dict, ean: str, *, 
                  reply_markup=keyboard or cancel_only_keyboard(locale=i18n_mod.locale_of(profile)))
 
 
+def forget_label(conn, user_id: int, profile: dict | None) -> None:
+    """The bot waited for a photo of a label and something else came: the question is dropped."""
+    from lib import product_labels
+    if str((profile or {}).get("awaiting_input_type") or "").startswith(product_labels.PHOTO_STATE):
+        set_awaiting_input(conn, user_id, None)
+        profile["awaiting_input_type"] = None
+
+
+def offer_known(conn, message: dict, profile: dict, ean: str) -> bool:
+    """A package whose table was not read, but its barcode was, and somebody has added it already."""
+    from lib import quotas
+    chat_id, user_id = message["chat"]["id"], message["from"]["id"]
+    if not quotas.consume(conn, user_id, "barcode").allowed:
+        return False
+    known = find_product(conn, user_id, ean)
+    return bool(known) and offer_product(conn, chat_id, user_id, profile, known)
+
+
 def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", asked: bool = False,
                        image_bytes: bytes | None = None) -> bool:
     """A package in a chat photo: read the label, then the usual portion picker.
 
-    ``asked``: the bot has just asked for this table (``ask_for_label``), so a poor photo gets an
-    answer. Otherwise False sends the photo on to the meal analysis."""
+    ``ean``: the product the table was asked for. ``asked``: the bot has just asked and this surely
+    is a package, so a poor photo gets an answer. Otherwise False sends the photo on to the meal
+    analysis."""
     from lib import product_labels as labels, quotas
     from lib.handlers.recognition import remember_photo
     chat_id, user_id = message["chat"]["id"], message["from"]["id"]
@@ -500,36 +532,41 @@ def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", ask
             return True
     elif not quotas.consume(conn, user_id, "label_ocr").allowed:
         return False
+
+    def unreadable() -> bool:
+        if asked:
+            from lib.handlers.recognition import food_fallback_button
+            remember_photo(conn, message)
+            send_message(chat_id, _t("labels.unreadable", profile),
+                         reply_markup={"inline_keyboard": [[food_fallback_button(profile)]]})
+        return asked
     send_chat_action(chat_id, "typing")
     try:
         image = image_bytes or get_file_bytes(largest["file_id"])
         obj = labels.readable(image)
     except Exception as e:
         error("label_photo_read_failed", exc=e, user_id=user_id)
-        if asked:
-            send_message(chat_id, _t("labels.unreadable", profile))
-        return asked
+        return unreadable()
     out = labels.reading(conn, user_id, image, obj)
+    in_photo = out["ean"]
     # The code in the photo is the package in hand; the one asked for only fills in a hidden one.
-    if ean and not out["ean"]:
+    if ean and not in_photo:
         out = labels.reading(conn, user_id, image, obj, ean)
     card, guess = out["card"], out["guess"]
+    if in_photo and not out["receipt"] and offer_known(conn, message, profile, in_photo):
+        return True
     if not labels.valid_panel(card):
-        if asked:
-            send_message(chat_id, _t("labels.unreadable", profile))
-        return asked
-    if guess and out["ean"]:
-        known = find_product(conn, user_id, out["ean"])
-        if known:
-            set_awaiting_input(conn, user_id, None)
-            return offer_product(conn, chat_id, user_id, profile, known)
-    if not card["name"] and asked:
+        if asked and in_photo and in_photo != ean and can_read_label(user_id, in_photo):
+            remember_photo(conn, message)
+            ask_for_label(conn, chat_id, user_id, profile, in_photo, keyboard=_photo_fallback_keyboard(profile))
+            return True
+        return unreadable()
+    if not card["name"]:
         before = ((get_pending_analysis(conn, user_id) or {}).get("analysis") or {})
         if before.get("guess") and before.get("ean", "") in ("", out["ean"]):
             card.update(name=before["name"], brand=card["brand"] or before.get("brand") or "")
     if guess:
         remember_photo(conn, message)
-    set_awaiting_input(conn, user_id, None)
     product = labels.as_product(out["ean"], card, "read")
     if not card["name"]:
         save_pending_analysis(conn, user_id, _meal_type_by_local_hour(profile),
@@ -544,22 +581,23 @@ def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", ask
     return True
 
 
-def handle_label_name(conn, chat_id: int, user_id: int, text: str, profile: dict) -> None:
-    """The name for a label whose photo shows only the table."""
+def handle_label_name(conn, chat_id: int, user_id: int, text: str, profile: dict) -> bool:
+    """The name for a label whose photo shows only the table. False = nothing waits for a name
+    any more, the text is an ordinary message."""
     from lib import product_labels as labels
     pending = get_pending_analysis(conn, user_id) or {}
     pseudo = pending.get("analysis") or {}
     if pseudo.get("_pending_kind") != "barcode" or not pseudo.get("card"):
         set_awaiting_input(conn, user_id, None)
-        send_message(chat_id, _t("barcode.pending_expired", profile))
-        return
+        profile["awaiting_input_type"] = None
+        return False
     card = labels.checked({**pseudo["card"], "name": text})
     if not card:
         send_message(chat_id, _t("labels.ask_name", profile))
-        return
-    set_awaiting_input(conn, user_id, None)
+        return True
     offer_product(conn, chat_id, user_id, profile, labels.as_product(pseudo.get("ean") or "", card, "read"),
                   card=card, receipt=pseudo.get("receipt"))
+    return True
 
 
 def handle_barcode_manual_input(
@@ -617,7 +655,7 @@ def handle_barcode_grams_input(
     profile: dict,
 ) -> None:
     """F-8: custom-grams typed reply for a pending barcode lookup."""
-    cleaned = text.strip().replace(",", ".").replace("г", "").replace("g", "").strip()  # noqa: i18n
+    cleaned = re.sub(r"\s*(мл|ml|гр?|g)\.?$", "", text.strip(), flags=re.I).replace(",", ".")  # noqa: i18n
     if cleaned.lower() in ("/skip", "skip", "/cancel", "cancel"):
         set_awaiting_input(conn, user_id, None)
         pop_pending_analysis(conn, user_id)
@@ -625,11 +663,11 @@ def handle_barcode_grams_input(
         return
 
     grams = _parse_float(cleaned)
+    pending = get_pending_analysis(conn, user_id)
     if grams is None or not (1 <= grams <= BARCODE_GRAMS_MAX):
-        send_message(chat_id, _t("barcode.grams_invalid", profile))
+        send_message(chat_id, _t("labels.ml_invalid" if _in_ml(pending) else "barcode.grams_invalid", profile))
         return
 
-    pending = get_pending_analysis(conn, user_id)
     if not pending:
         set_awaiting_input(conn, user_id, None)
         send_message(chat_id, _t("barcode.pending_expired", profile), reply_markup=main_menu_keyboard(locale=i18n_mod.locale_of(profile)))

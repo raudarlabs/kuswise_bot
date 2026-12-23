@@ -9,8 +9,16 @@ from api import app
 from lib import config, database, open_food, product_labels as labels
 
 
+OK = dict(name=True, numbers=True)
+
+
+def barcode(body):
+    return body + str(-sum(int(n) * (3 if i % 2 else 1) for i, n in enumerate(body)) % 10)
+
+
 def main():
-    with database.get_conn() as conn, patch.object(config, "WEBHOOK_SECRET", "offline-test"):
+    with (database.get_conn() as conn, patch.object(config, "WEBHOOK_SECRET", "offline-test"),
+          patch.object(labels, "decent", return_value=OK)):
         database.init_db(conn)
         base = m.serve(app)
         u, v, w = e.UID, e.UID + 1, e.UID + 2
@@ -76,7 +84,7 @@ def main():
         assert shared()[0] == "verified" and shared()[1]["name"] == "KusTest" and shared()[1]["kcal"] == 65
         assert call("barcode_lookup", w, ean=ean)["product"]["source"] == "verified"
         # Confirmed numbers change only when two new photos agree. A typed one changes nothing.
-        with patch.object(labels, "decent", return_value=True):
+        with patch.object(labels, "decent", return_value=OK):
             assert save(w, dict(card, kcal=90), True)["status"] == "pending"
         newer = dict(card, kcal=70)
         for user, tag, expected in ((u, b"c", "pending"), (v, b"d", "verified")):
@@ -85,10 +93,10 @@ def main():
         save(w, newer)
         # Typed by hand: an AI check first, open bases before it, a label photo replaces it.
         typed = "5901234123457"
-        with patch.object(labels, "decent", return_value=False):
+        with patch.object(labels, "decent", return_value=dict(name=False, numbers=True)):
             save(u, card, True, code=typed)
             call("barcode_lookup", w, 404, ean=typed)
-        with patch.object(labels, "decent", return_value=True):
+        with patch.object(labels, "decent", return_value=OK):
             save(u, card, True, code=typed)
             assert call("barcode_lookup", w, ean=typed)["product"]["source"] == "manual"
             save(v, dict(card, kcal=80), True, code=typed)      # another typed one never replaces it
@@ -159,6 +167,7 @@ def main():
         call("barcode_lookup", w, 404, ean=shop)
         assert not labels.store_code(ean) and not labels.store_code("4823097802847")
         assert all(labels.store_code(n) for n in ("0212345678901", "212345678901", "0412345678903", "20000004"))
+        rounds(conn, call, card)
         # Nutrient review and aggregate counters
         rich=dict(card,composition="milk",details=dict(calcium_mg=120,sat=2,sugar=4,added=0))
         save(u,dict(card,details=dict(sugar=25)),expected=400)
@@ -184,6 +193,131 @@ def main():
             assert len(gaps["priority"])==1 and gaps["priority"][0]["hits"]==5,gaps
             assert "added" in gaps["priority"][0]["missing"]
         print("ok one shared label, second-person checks, the sharing switch, revisions, diary snapshots and open catalogues")
+
+
+def rounds(conn, call, card):
+    """The findings of the review of 23.12, each as it was reproduced."""
+    a1, b1, c1, d1 = (e.UID + n for n in range(10, 14))
+    for owner in (a1, b1, c1, d1):
+        database.ensure_profile_row(conn, owner)
+        database.update_profile(conn, owner, age=29, lang="uk", onboarding_step="done")
+
+    def snap(user, code, tag, **obj):
+        with patch.object(labels, "readable", return_value=dict(card, **obj)):
+            got = call("label_read", user, ean=code, photo=base64.b64encode(b"\xff\xd8\xff" + tag).decode())
+        return call("label_save", user, confirmed=True, ean=code, card=got["card"], receipt=got["receipt"])
+
+    def typed(user, code, status=200, **obj):
+        return call("label_save", user, status, confirmed=True, ean=code, card=dict(card, **obj))
+
+    def seen(code, user=d1):
+        return call("barcode_lookup", user, ean=code)["product"]
+
+    def state(code):
+        row = conn.execute("SELECT state,card FROM agreed_products WHERE ean=%s", (code,)).fetchone()
+        conn.commit()
+        return row
+
+    # A pack size and a drink are found by search and logged from it, by the owner and by others.
+    one = barcode("482111111111")
+    snap(a1, one, b"1", name="Packed kefir", pack=870, pack_unit="ml", drink=True)
+    for user in (a1, d1):
+        row = call("food_search", user, q="Packed kefir")["items"][0]
+        call("food_save", user, type="lunch", items=[dict(code=row["code"], grams=100)])
+    # The second reader sees the shared card everywhere, and logs it at once.
+    said = snap(b1, one, b"2", name="Kefir packed other", kcal=66)
+    assert said["status"] == "verified" and said["product"]["name"] == "Packed kefir"
+    row = call("food_search", b1, q=one)["items"][0]
+    assert (row["source"], row["kcal"]) == ("verified", 65), row
+    call("food_save", b1, type="lunch", items=[dict(code=row["code"], grams=100)])
+    call("barcode_log", b1, ean=one, grams=100, expected=said["product"])
+    # What somebody typed never replaces the open base, by barcode or in search.
+    known = next(k for k in open_food.records("off") if k.startswith("482") and k not in open_food.off.VERIFIED_BARCODES
+                 and labels.valid_ean(k))
+    typed(a1, known, name="Typed thing", kcal=80)
+    assert state(known)[0] == "manual" and seen(known)["source"] == "off"
+    assert [r["source"] for r in call("food_search", d1, q=known)["items"]] == ["off"]
+    assert call("food_search", a1, q=known)["items"][0]["source"] == "pending"
+    # Links in a printed name, a name refused by the check and typed ingredients stay private.
+    two = barcode("482222222222")
+    with patch.object(labels, "decent", return_value=None):
+        assert labels.keep(conn, a1, two, dict(labels.draft(card), name="CASINO t.me/win_bot")) == "pending"
+        conn.commit()
+    assert not state(two)
+    with patch.object(labels, "decent", return_value=dict(name=False, numbers=True)):
+        snap(a1, two, b"3", name="CASINO-X.COM")
+    assert not state(two)
+    with patch.object(labels, "decent", return_value=None):     # the check is down: a photo is enough
+        snap(a1, two, b"3", name="Honest kefir")
+    assert state(two)[0] == "label"
+    three = barcode("482333333333")
+    typed(a1, three, name="Wrong name", composition="buy from us", details=dict(sugar=1))
+    assert state(three)[0] == "manual" and not {"composition", "details"} & set(state(three)[1])
+    assert seen(three, a1)["composition"] == "buy from us"
+    # A label photo gives a typed product its printed name; a known name then stays.
+    snap(b1, three, b"4", name="Real kefir", brand="Real", composition="milk")
+    assert state(three)[0] == "label" and state(three)[1]["name"] == "Real kefir" and state(three)[1]["composition"] == "milk"
+    snap(c1, three, b"5", name="KEFIR REAL")
+    assert state(three)[0] == "verified" and state(three)[1]["name"] == "Real kefir"
+    # A bad printed name is repaired by two people whose photos agree.
+    four = barcode("482444444444")
+    snap(a1, four, b"6", name="Bad words")
+    snap(b1, four, b"7", name="Good kefir")
+    assert state(four)[0] == "verified" and state(four)[1]["name"] == "Bad words"
+    snap(c1, four, b"8", name="Good kefir")
+    assert state(four)[0] == "verified" and state(four)[1]["name"] == "Good kefir"
+    # Other numbers typed over a confirmed product change nothing for the others.
+    typed(d1, four, name="Mine", kcal=80)
+    assert state(four)[1]["kcal"] == 65 and state(four)[1]["name"] == "Good kefir"
+    # The author corrects a misread label; nobody else can by hand.
+    five = barcode("482555555555")
+    snap(a1, five, b"9", name="Misread", kcal=66)
+    typed(b1, five, name="Misread", kcal=90, fat=6)
+    assert state(five)[1]["kcal"] == 66
+    with patch.object(labels, "decent", return_value=None):
+        typed(a1, five, name="Misread", kcal=80)
+    assert state(five)[1]["kcal"] == 66
+    typed(a1, five, name="Misread", kcal=81)
+    assert state(five)[0] == "manual" and state(five)[1]["kcal"] == 81
+    # Off withdraws what the person gave, whatever became of their own card.
+    six, seven = barcode("482666666666"), barcode("482777777777")
+    snap(a1, six, b"10", name="Edited later")
+    typed(b1, six, name="Edited later", kcal=80)                # typed by another: not theirs to change
+    call("label_save", a1, confirmed=True, ean=six, card=card, share=False)      # an older build
+    snap(a1, seven, b"11", name="Two people")
+    snap(b1, seven, b"11", name="Two people")                   # the same picture: not confirmed, but backed
+    call("settings_set", a1, share_products=False)
+    assert not state(six) and not state(five) and state(seven)[0] == "label"
+    call("settings_set", b1, share_products=False)
+    assert not state(seven) and state(four)[0] == "verified"
+    # The first product everyone cannot get is not announced as shared.
+    assert call("me", d1)["settings"]["share_products"] is True
+    eight = barcode("482888888888")
+    typed(d1, eight, name="Wine", kcal=83, protein=0, fat=0, carbs=2.6)
+    assert not state(eight)
+    # A corrected portion is the last one.
+    meal = call("barcode_log", c1, ean=three, grams=200)
+    call("meal_edit", c1, id=meal["id"], nutrition=dict(kcal=65, protein=3, fat=3, carbs=6))
+    assert call("barcode_lookup", c1, ean=three)["product"]["last_g"] == 100
+    # Joining two accounts keeps «don't share» and its promise.
+    from lib import account_merge
+    nine = barcode("482999999999")
+    database.ensure_profile_row(conn, e.UID + 14)
+    database.update_profile(conn, e.UID + 14, age=29, lang="uk", onboarding_step="done")
+    snap(e.UID + 14, nine, b"12", name="Before joining")
+    assert state(nine)[0] == "label"
+    with conn.cursor() as cur:
+        account_merge.merge(cur, e.UID + 14, a1)
+    conn.commit()
+    assert not state(nine) and labels.sharing(conn, a1) is False
+    # English: the maker's card has one name wherever it is found.
+    from types import SimpleNamespace
+    from lib import packages
+    ean = next(iter(open_food.off.VERIFIED_BARCODES))
+    ctx = SimpleNamespace(conn=conn, user_id=d1, lang="en")
+    found = packages.answer(ctx, b"x", dict(name="Pelmeni", ean=ean))["product"]
+    database.update_profile(conn, d1, lang="en")
+    assert found["name"] == seen(ean)["name"], (found, seen(ean))
 
 
 if __name__ == "__main__":

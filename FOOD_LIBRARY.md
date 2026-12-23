@@ -54,8 +54,8 @@ One person's label is enough: the next person who scans the code gets the
 product. `agreed_products.state` says how sure it is:
 
 - `label`: one person's label photo, numbers untouched since the reading.
-- `manual`: typed or corrected by one person. Used only when no open base
-  knows the code.
+- `manual`: typed or corrected by one person. Used, by barcode and in search,
+  only when no open base knows the code.
 - `verified`: two accounts agree, the second one with its own photo.
 
 Lookup order (`product_labels.find`, app and chat): own card, `verified` and
@@ -63,8 +63,11 @@ Lookup order (`product_labels.find`, app and chat): own card, `verified` and
 photo with other numbers replaces `label` (the package has changed), but
 `verified` changes only when two new photos agree. Tolerance: 2 kcal, 0.25 g.
 Untouched numbers are proved by a server receipt valid for 30 minutes. The
-shared name is the printed one; a typed name passes a short AI check first
-and stays private if the check fails. Manufacturer cards are never replaced,
+first name passes a short AI check, printed or typed; typed numbers are checked
+too, typed ingredients are never shared. With the same numbers the known name
+stays, but a label photo renames a typed product, and two photos that agree
+rename any. By hand only the person who added a product corrects it
+(`product_labels.published` remembers what they gave). Manufacturer cards are never replaced,
 shop codes (02, 04, 2) are always private. No photos stored.
 
 Sharing is on by default (`diary_prefs.share_products`: NULL not told yet,

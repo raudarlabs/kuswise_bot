@@ -176,5 +176,8 @@ def merge(cur, src: int, dst: int) -> None:
                 "WHERE s.user_id = %s AND s.share_products IS FALSE AND d.user_id = %s", (src, dst))
     for table in settings:
         _move_single(cur, table, src, dst)
+    from lib import product_labels
+    if product_labels.sharing(cur.connection, dst) is False:
+        product_labels.set_sharing(cur.connection, dst, False, commit=False)
     _day_totals(cur, dst, days)
     _streak(cur, src, dst)

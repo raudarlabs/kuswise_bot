@@ -52,11 +52,29 @@ def test_receipt_holds_numbers_name_account_and_time(monkeypatch):
         assert labels.evidence(uid, EAN, card, receipt, rev) is None
 
 
-@pytest.mark.parametrize("answer, ok", [('{"ok": true}', True), ('{"ok": false}', False), ('{"ok": "yes"}', False),
-                                        ("[]", False), ("no", False)])
-def test_a_typed_name_is_shared_only_after_a_clear_yes(monkeypatch, answer, ok):
+YES, NO = '{"name": true, "numbers": true}', '{"name": false, "numbers": true}'
+
+
+@pytest.mark.parametrize("answer, typed, printed", [
+    (YES, True, True), (NO, False, False), ('{"name": true, "numbers": false}', False, True),
+    ('{"name": "yes", "numbers": true}', False, False), ("[]", False, True), ("no", False, True)])
+def test_a_name_is_checked_before_everyone_sees_it(monkeypatch, answer, typed, printed):
     monkeypatch.setattr("lib.openai_client.chat_completion", lambda **kw: answer)
-    assert labels.decent(CARD) is ok
+    monkeypatch.setattr("lib.quotas.consume", lambda *a: SimpleNamespace(allowed=True))
+    name = (CARD["name"], CARD["brand"])
+    assert labels._public_name(None, 1, CARD, None) == (name if typed else None)
+    # A photo proves the numbers, and a broken check does not stop it.
+    assert labels._public_name(None, 1, CARD, ("d", *name)) == (name if printed else None)
+
+
+def test_a_bad_typed_name_gives_way_to_the_printed_one(monkeypatch):
+    monkeypatch.setattr("lib.openai_client.chat_completion",
+                        lambda **kw: NO if "rude" in kw["messages"][1]["content"] else YES)
+    monkeypatch.setattr("lib.quotas.consume", lambda *a: SimpleNamespace(allowed=True))
+    typed = {**CARD, "name": "rude"}
+    assert labels._public_name(None, 1, typed, ("d", "Kefir", "Oak")) == ("Kefir", "Oak")
+    assert labels._public_name(None, 1, typed, ("d", "t.me/x", "")) is None
+    assert labels._public_name(None, 1, typed, ("d", "", "")) is None
 
 
 @pytest.mark.parametrize("name", ["<b>x</b>", "write to @someone", "www.site", "call 0501234567", "a\u202eb"])
@@ -75,9 +93,9 @@ def test_portions_fit_the_package(product, last, grams):
 def test_meal_from_a_label_and_from_a_guess():
     real = labels.eaten(CARD, EAN, 200, "uk")
     assert real["nutrition"]["calories"] == 102 and real["portion_unit"] == "ml"
-    assert real["_source"] == {"kind": "barcode", "ean": EAN, "grams": 200}
+    assert real["_source"] == {"kind": "barcode", "ean": EAN, "grams": 200, "kcal": 102}
     guess = labels.eaten(CARD, EAN, 200, "uk", guess=True)
-    assert guess["_source"] == {"kind": "package", "guess": True, "grams": 200}    # never the product's own meal
+    assert guess["_source"] == {"kind": "package", "guess": True, "grams": 200, "kcal": 102}    # never the product's own meal
     assert labels.eaten({**CARD, "kcal": 900, "fat": 100}, "", 2000, "uk") is None
 
 
@@ -233,6 +251,66 @@ def test_chat_known_product_beats_an_estimate(chat):
     chat["known"] = labels.as_product(EAN, CARD, "label")
     assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is True
     assert "≈" not in chat["sent"][-1][0] and "card" not in chat["pending"][-1]
+
+
+def test_chat_unreadable_table_keeps_the_way_to_the_meal(chat):
+    chat["obj"] = {"name": None}
+    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, asked=True) is True
+    assert "img:food" in _buttons(chat["sent"])
+
+
+def test_chat_other_barcode_in_the_photo_is_looked_up_or_asked_about(chat):
+    chat["obj"] = {"name": "Oat bar", "ean": EAN}
+    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is False
+    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, asked=True) is True
+    assert chat["state"][-1] == labels.PHOTO_STATE + EAN
+    chat["known"] = labels.as_product(EAN, CARD, "label")
+    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is True and "51" in chat["sent"][-1][0]
+
+
+def test_chat_name_question_never_swallows_other_words(chat):
+    chat["pending"].append({"_pending_kind": "barcode", "ean": EAN})
+    assert barcode_flow.handle_label_name(_Conn(), 1, 1, "борщ 300 г", dict(UK)) is False  # noqa: i18n
+    assert chat["state"][-1] is None and not chat["sent"]
+
+
+def test_an_old_portion_button_cannot_log_a_nameless_label(chat):
+    pending = {"meal_type": "snack", "analysis": {"_pending_kind": "barcode", "ean": EAN, "card": {**CARD, "name": ""}}}
+    barcode_flow._save_barcode_meal(_Conn(), 1, 1, None, UK, pending, 100)
+    assert chat["state"] == ["label_name"] and len(chat["sent"]) == 1
+
+
+@pytest.mark.parametrize("kind, sure, code, state, asked, reads", [
+    ("barcode", .95, EAN, "label_photo:", None, False),             # another product: to the lookup
+    ("barcode", .95, EAN, "label_photo:" + EAN, True, True), ("label", .95, None, "label_photo:", True, True),
+    ("food", .4, None, "label_photo:", False, True), ("other", .95, None, "label_photo:", False, True),
+    ("food", .95, None, "label_photo:", None, False), ("package", .95, None, "", False, True)])
+def test_the_router_while_a_table_is_wanted(monkeypatch, kind, sure, code, state, asked, reads):
+    monkeypatch.setenv("FEATURES", "image_router=on,package_photo=on")
+    calls, dropped = [], []
+    monkeypatch.setattr(barcode_flow, "handle_label_photo", lambda *a, **kw: calls.append(kw) or False)
+    monkeypatch.setattr(barcode_flow, "set_awaiting_input", lambda *a: dropped.append(1))
+    ctx = {"profile": {"lang": "uk", "awaiting_input_type": state}}
+    assert image_router._package(ctx, None, MESSAGE, 1, {"kind": kind, "confidence": sure, "barcode": code}) is False
+    assert bool(calls) is reads and (not reads or calls[0]["asked"] is asked)
+    assert bool(dropped) is (bool(state) and not reads)
+
+
+def test_a_table_beside_a_barcode_without_the_label_reader(monkeypatch):
+    monkeypatch.setenv("FEATURES", "image_router=on")
+    result = {"kind": "label", "confidence": .95, "barcode": EAN}
+    assert image_router._package({}, None, MESSAGE, 1, result) is False and result["kind"] == "barcode"
+
+
+@pytest.mark.parametrize("text, amount", [("250 мл", 250), ("250ml", 250), ("180 г", 180), ("1,5 g", 1.5), ("90 гр.", 90)])  # noqa: i18n
+def test_amounts_are_read_with_their_unit(chat, monkeypatch, text, amount):
+    saved = []
+    chat["pending"].append({"_pending_kind": "barcode", "unit": "ml"})
+    monkeypatch.setattr(barcode_flow, "_save_barcode_meal", lambda *a: saved.append(a[-1]))
+    barcode_flow.handle_barcode_grams_input(_Conn(), 1, 1, None, text, UK)
+    assert saved == [amount]
+    barcode_flow.handle_barcode_grams_input(_Conn(), 1, 1, None, "many", UK)
+    assert "мл" in chat["sent"][-1][0]  # noqa: i18n
 
 
 def test_strings_are_bilingual():

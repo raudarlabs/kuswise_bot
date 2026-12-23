@@ -23,7 +23,7 @@ CALLS = []
 def create(self, **kw):
     system = json.dumps(kw["messages"][0], ensure_ascii=False)
     for name, mark, reply in (("route", "Classify", KIND), ("label", "Transcribe the packaged food label", LABEL),
-                              ("check", "shared catalogue", {"ok": True})):
+                              ("check", "shared catalogue", {"name": True, "numbers": True})):
         if mark in system or (name == "route" and "food|barcode|label" in system):
             CALLS.append(name)
             return e._Completion(json.dumps(reply))
@@ -112,7 +112,7 @@ def main():
         database.set_awaiting_input(conn, u, "barcode_manual")
         e.text(other)
         assert state() == labels.PHOTO_STATE + other, state()
-        say("other", dict(card, name=None, ean=None))
+        say("label", dict(card, name=None, ean=None))
         e.photo()
         assert state() == "label_name"
         e.text("Кефір домашній")  # noqa: i18n
@@ -133,6 +133,33 @@ def main():
         e.press("barcode:g:40", 1)
         assert meals() == count + 1 and not state()
         assert not one("SELECT 1 FROM agreed_products WHERE card->>'name'='Oat bar'")
+        # While a table is wanted: another known barcode is looked up, a doubtful plate is a meal,
+        # a poor photo leaves «it's my meal», and that button forgets the question.
+        front = dict(name="Oat bar", typical=dict(unit="g", kcal=400, protein=7, fat=12, carbs=64))
+        for kind, sure, label, calls in (("barcode", .95, {}, []), ("food", .4, {}, ["label", "meal"]),
+                                         ("other", .95, {}, ["label", "meal"]), ("label", .95, {}, ["label"])):
+            conn.execute("DELETE FROM usage_quota WHERE user_id=%s", (u,))
+            conn.commit()
+            say("package", front)
+            e.photo()
+            assert state() == labels.PHOTO_STATE
+            say(kind, label, sure, **({"barcode": ean} if kind == "barcode" else {}))
+            e.photo()
+            assert CALLS == ["route", *calls], (kind, CALLS)
+            if kind == "barcode":
+                assert "Kefir" in last()["text"] and not state(), last()
+        assert "img:food" in keys() and state()
+        e.press("img:food", 1)
+        assert not state() and "meal" in CALLS
+        # A package side with a known code, no table: the product, as in the app.
+        say("package", dict(name="Kefir", ean=ean))
+        e.photo()
+        assert "Kefir" in last()["text"] and "barcode:g:200" in keys() and "meal" not in CALLS
+        # Millilitres are asked for and understood.
+        count = meals()
+        e.press("barcode:g:custom", 1)
+        e.text("250 мл")  # noqa: i18n
+        assert meals() == count + 1
         # Sharing off from the chat.
         e.press("barcode:share:off", 1)
         assert one("SELECT share_products FROM diary_prefs WHERE user_id=%s", u) is False

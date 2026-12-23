@@ -82,7 +82,7 @@ def answer(ctx, image: bytes, obj: dict | None) -> dict | None:
     if out["ean"]:
         from lib.app_api_more import _last_grams, _product_json
         try:
-            known = labels.find(ctx, out["ean"])
+            known = labels.localized(labels.find(ctx, out["ean"]), ctx.lang)
         except Exception:
             known = None
         if known:

@@ -328,6 +328,9 @@ def handle_voice(conn, message: dict) -> None:
         if routine_handlers.on_text(conn, chat_id, user_id, transcript, fresh_profile):
             return
 
+    from lib.handlers.barcode_flow import forget_label
+    forget_label(conn, user_id, fresh_profile)
+
     # diary_v2: "✏️ fix" input, a voice reply to a meal card, or a spoken
     # correction ("there were 2 eggs, not 3") of the last meal (N2).
     if diary_handlers.on_text(conn, message, transcript, fresh_profile):

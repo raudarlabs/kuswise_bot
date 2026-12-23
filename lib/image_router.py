@@ -340,25 +340,32 @@ def classify_message(conn, message: dict, user_id: int) -> dict:
 def _package(ctx: dict, conn, message: dict, user_id: int, result: dict) -> bool:
     """A label or a closed package, or the table the bot has just asked for."""
     from lib import packages, product_labels
-    if not packages.enabled(user_id):
-        return False
     kind, sure = result["kind"], result["confidence"] >= MIN_CONFIDENCE
+    code = clean_barcode(result.get("barcode"))
+    if not packages.enabled(user_id):
+        if sure and kind == "label" and code:
+            result["kind"] = "barcode"      # without the label reader the code beside the table is what counts
+        return False
     profile = ctx.get("profile")
     state = str((profile or {}).get("awaiting_input_type") or "")
-    asked = state.startswith(product_labels.PHOTO_STATE)
-    if asked and sure and kind in ("food", "menu", "delivery", "pantry"):
-        asked = False       # something else entirely: the question is dropped
-        from lib.database import set_awaiting_input
-        set_awaiting_input(conn, user_id, None)
-    if not asked and not (sure and kind in ("label", "package")):
+    waits = state.startswith(product_labels.PHOTO_STATE)
+    asked_for = state[len(product_labels.PHOTO_STATE):] if waits else ""
+    from lib.handlers.barcode_flow import forget_label, handle_label_photo, offer_known
+    if waits and sure and (kind in ("food", "menu", "delivery", "pantry")
+                           or kind == "barcode" and code and code != asked_for):
+        waits = False       # something else entirely, or another product
+        forget_label(conn, user_id, profile)
+    package = sure and kind in ("label", "package")
+    if not waits and not package:
         return False
     if profile is None:
         from lib.database import get_profile
         profile = get_profile(conn, user_id) or {}
-    from lib.handlers.barcode_flow import handle_label_photo
-    return handle_label_photo(conn, message, profile, asked=asked,
-                              ean=state[len(product_labels.PHOTO_STATE):] if asked else "",
-                              image_bytes=ctx.get("image_bytes"))
+    # An unsure photo may be the table all the same; when it is not, it is a meal.
+    if handle_label_photo(conn, message, profile, asked=waits and (package or sure and kind == "barcode"),
+                          ean=asked_for, image_bytes=ctx.get("image_bytes")):
+        return True
+    return bool(package and code) and offer_known(conn, message, profile, code)
 
 
 def route_photo(ctx: dict) -> bool:

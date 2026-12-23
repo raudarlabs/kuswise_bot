@@ -80,13 +80,16 @@ def matching(ctx, body):
     if len(q.split()) > 12:
         return err(400, "bad_request")
     with ctx.conn.cursor() as cur:
-        cur.execute("""SELECT p.ean,p.card,CASE WHEN NOT p.submitted THEN 'private'
-                        WHEN a.state='verified' AND a.card=p.card THEN 'verified' ELSE 'pending' END
+        cur.execute("""SELECT p.ean,p.card,p.submitted,a.card,a.state,p.updated_at
                     FROM product_labels p LEFT JOIN agreed_products a USING(ean) WHERE p.user_id=%s
-                    UNION ALL SELECT ean,card,state FROM agreed_products a WHERE NOT EXISTS
-                    (SELECT 1 FROM product_labels p WHERE p.user_id=%s AND p.ean=a.ean)""",
-                    (ctx.user_id, ctx.user_id))
-        user_rows = cur.fetchall()
+                    UNION ALL SELECT ean,NULL,NULL,card,state,updated_at FROM agreed_products a WHERE NOT EXISTS
+                    (SELECT 1 FROM product_labels p WHERE p.user_id=%s AND p.ean=a.ean)
+                    ORDER BY 6 DESC""", (ctx.user_id, ctx.user_id))
+        # The same choice as by barcode (``product_labels.find``): what somebody else typed
+        # never replaces a product of the open base.
+        user_rows = [(ean, *labels.chosen((own, sent) if own else None, (card, state) if card else None))
+                     for ean, own, sent, card, state, _ in cur.fetchall()
+                     if own or state != "manual" or labels.store_code(ean) or ean not in records("off")]
     seen = {r[0] for r in user_rows}
     personal = [(norm(title(c)+" "+code), source, code, c) for code, c, source in user_rows]
     hits = []
@@ -131,7 +134,8 @@ def resolve(ctx, token):
             return None
         n = p["per_100g"]
         c = dict(name=p["name"], brand=p["brand"], unit=p["unit"], kcal=n["calories"],
-                 protein=n["protein_g"], fat=n["fat_g"], carbs=n["carbs_g"], **p.get("label_data", {}))
+                 protein=n["protein_g"], fat=n["fat_g"], carbs=n["carbs_g"], **p.get("label_data", {}),
+                 **({"pack": p["pack_g"]} if p["pack_g"] else {}), **({"drink": True} if p["drink"] else {}))
     else:
         return None
     if not c or key(source, code, c) != token:

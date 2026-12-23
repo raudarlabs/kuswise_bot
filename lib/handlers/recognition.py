@@ -373,6 +373,8 @@ def handle_img_callback(conn, cb: dict, profile: dict) -> None:
         photo_msg.setdefault("from", {"id": user_id, "first_name": first_name})
         photo_msg.setdefault("chat", {"id": chat_id})
         if data == "img:food":
+            from lib.handlers.barcode_flow import forget_label
+            forget_label(conn, user_id, profile)
             _send_to_meal_flow(conn, photo_msg)
         elif data == "img:pan:cook":
             from lib.handlers.plan import handle_fridge_photo

@@ -31,7 +31,7 @@ def test_off_code_and_barcode():
     card = open_food.records("off")[code]
     product = product_labels.as_product(code, card, "off")
     analysis = off.product_to_analysis(product, 150)
-    assert analysis["_source"] == {"kind": "barcode", "ean": code, "grams": 150}
+    assert analysis["_source"] == {"kind": "barcode", "ean": code, "grams": 150, "kcal": analysis["nutrition"]["calories"]}
     values = portion(analysis, analysis["nutrition"])["values"]
     assert abs(values["fiber"] - table("off")[code]["fiber"] * 1.5) < .0001
     assert "plant" not in values

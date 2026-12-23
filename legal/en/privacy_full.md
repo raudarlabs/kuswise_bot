@@ -54,7 +54,7 @@ Only those the bot cannot work without:
 
 Some of these companies are outside Ukraine and the EU. We transfer data under their standard data-protection agreements.
 
-**Shared product base.** When you photograph a label or type in a product with a barcode, its name, brand, nutrition and package weight go to a shared base so that others can find it. Photos, your name, ID and diary never go there, and nobody sees who added a product. You can turn this off in settings ("Share products"): products only you have added then leave the shared base. A product another person has confirmed stays. After account deletion, product facts remain in the base with no link to you.
+**Shared product base.** When you photograph a label or type in a product with a barcode, its name, brand, ingredients, nutrition and package weight go to a shared base so that others can find it. Photos, your name, ID and diary never go there, and nobody sees who added a product. You can turn this off in settings ("Share products"): products only you have added then leave the shared base. A product another person has confirmed stays. After account deletion, product facts remain in the base with no link to you.
 
 Other people see your data only if you share a report or card yourself. The service administrator accesses data only for support and bug fixing. The admin channel for new sign-ups receives only the user ID and goal.
 

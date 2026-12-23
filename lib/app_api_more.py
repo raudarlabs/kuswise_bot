@@ -146,9 +146,8 @@ def _last_grams(ctx, ean: str) -> int | None:
             row = cur.fetchone()
         if not row:
             return None
-        analysis = json.loads(row[0])
-        grams = _number((analysis.get("_source") or {}).get("grams"))
-        was = _number((analysis.get("nutrition") or {}).get("calories"))
+        source = json.loads(row[0]).get("_source") or {}
+        grams, was = _number(source.get("grams")), _number(source.get("kcal"))
     except Exception:
         ctx.conn.rollback()
         return None
@@ -171,7 +170,7 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
         return None, refused
     try:
         from lib.open_food import gap
-        from lib.product_labels import find
+        from lib.product_labels import find, localized
         product = find(ctx, ean)
     except off_mod.LookupUnavailable:
         return None, _failed(ctx, "barcode.lookup_failed")
@@ -186,10 +185,7 @@ def _lookup(ctx, ean: str) -> tuple[dict | None, Result | None]:
     if product is None:
         gap(ctx, ean, "absent")
         return None, err(404, "not_found", _say(ctx, "barcode.not_found_404"))
-    if ctx.lang == "en" and product.get("source") == "official":
-        from lib.food_library import catalog
-        product["name"], product["brand"] = catalog()[off_mod.VERIFIED_BARCODES[ean]][1].rsplit(" · ", 1)
-    return product, None
+    return localized(product, ctx.lang), None
 
 
 def act_barcode_lookup(ctx, body: dict) -> Result:

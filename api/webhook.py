@@ -264,6 +264,7 @@ from lib.handlers.barcode_flow import (  # noqa: E402,F401
     _portion_keyboard_for_product,
     handle_barcode_manual_input,
     handle_barcode_grams_input,
+    forget_label,
     handle_label_name,
 )
 from lib.handlers.menu import (  # noqa: E402,F401
@@ -835,6 +836,10 @@ def process_update(update: dict) -> None:
         if user_id and routine_handlers.on_text(conn, chat_id, user_id, text, profile):
             return
 
+        # The bot waited for a photo of a label, words came: an ordinary message.
+        if user_id:
+            forget_label(conn, user_id, profile)
+
         # stream E: diary_v2 — purpose questions, "✏️ fix", a reply to a
         # meal card, "there were 2 eggs" (N1, N2). No-op when the flag is off.
         if user_id and diary_handlers.on_text(conn, message, text, profile):
@@ -939,13 +944,8 @@ def process_update(update: dict) -> None:
             and profile.get("awaiting_input_type") == "label_name"
             and not text.startswith("/")
         ):
-            handle_label_name(conn, chat_id, user_id, text, profile)
-            return
-
-        # The bot waited for a photo of a label, words came: an ordinary message.
-        if user_id and profile and str(profile.get("awaiting_input_type") or "").startswith("label_photo:"):
-            set_awaiting_input(conn, user_id, None)
-            profile["awaiting_input_type"] = None
+            if handle_label_name(conn, chat_id, user_id, text, profile):
+                return
 
         # F-10: pantry items capture for /plan.
         if (
