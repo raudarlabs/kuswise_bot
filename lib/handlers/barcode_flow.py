@@ -451,7 +451,9 @@ def offer_product(conn, chat_id: int, user_id: int, profile: dict, product: dict
     """Keep the product as pending and ask for the portion (``barcode:g:*``)."""
     from types import SimpleNamespace
     from lib.app_api_more import _last_grams
+    from lib.product_labels import localized
     locale = i18n_mod.locale_of(profile)
+    product = localized(product, locale)
     ean = product.get("ean") or ""
     pseudo = {"_pending_kind": "barcode", **{k: product.get(k) for k in _PRODUCT_KEYS}}
     if card:
@@ -505,6 +507,9 @@ def offer_known(conn, message: dict, profile: dict, ean: str) -> bool:
     """A package whose table was not read, but its barcode was, and somebody has added it already."""
     from lib import quotas
     chat_id, user_id = message["chat"]["id"], message["from"]["id"]
+    if message.get("_looked_up") == ean:
+        return False        # this very photo, a moment ago
+    message["_looked_up"] = ean
     if not quotas.consume(conn, user_id, "barcode").allowed:
         return False
     known = find_product(conn, user_id, ean)
@@ -522,7 +527,7 @@ def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", ask
     from lib.handlers.recognition import remember_photo
     chat_id, user_id = message["chat"]["id"], message["from"]["id"]
     largest = (message.get("photo") or [{}])[-1]
-    if not largest.get("file_id"):
+    if not largest.get("file_id") or message.get("_label_read"):
         return False
     if quotas.photo_too_large(largest, require_size=True):
         return False
@@ -541,6 +546,7 @@ def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", ask
                          reply_markup={"inline_keyboard": [[food_fallback_button(profile)]]})
         return asked
     send_chat_action(chat_id, "typing")
+    message["_label_read"] = True
     try:
         image = image_bytes or get_file_bytes(largest["file_id"])
         obj = labels.readable(image)
@@ -561,7 +567,8 @@ def handle_label_photo(conn, message: dict, profile: dict, *, ean: str = "", ask
             ask_for_label(conn, chat_id, user_id, profile, in_photo, keyboard=_photo_fallback_keyboard(profile))
             return True
         return unreadable()
-    if not card["name"]:
+    # Only while the table of that front side is wanted: a pending estimate may be of another product.
+    if not card["name"] and str(profile.get("awaiting_input_type") or "").startswith(labels.PHOTO_STATE):
         before = ((get_pending_analysis(conn, user_id) or {}).get("analysis") or {})
         if before.get("guess") and before.get("ean", "") in ("", out["ean"]):
             card.update(name=before["name"], brand=card["brand"] or before.get("brand") or "")
@@ -735,6 +742,7 @@ def handle_barcode_photo(
                      reply_markup=_photo_fallback_keyboard(profile))
         return
 
+    message["_looked_up"] = ean
     try:
         product = find_product(conn, user_id, ean)
     except Exception as e:

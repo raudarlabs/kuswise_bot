@@ -170,6 +170,9 @@ class _Transcriptions:
 
 
 class _Client:
+    def with_options(self, **kw):
+        return self
+
     chat = types.SimpleNamespace(completions=_Completions())
     audio = types.SimpleNamespace(transcriptions=_Transcriptions())
 

@@ -375,6 +375,10 @@ def handle_img_callback(conn, cb: dict, profile: dict) -> None:
         if data == "img:food":
             from lib.handlers.barcode_flow import forget_label
             forget_label(conn, user_id, profile)
+            if (profile or {}).get("awaiting_input_type") in ("barcode_grams", "barcode_manual", "label_name"):
+                from lib.database import set_awaiting_input
+                set_awaiting_input(conn, user_id, None)
+                profile["awaiting_input_type"] = None
             _send_to_meal_flow(conn, photo_msg)
         elif data == "img:pan:cook":
             from lib.handlers.plan import handle_fridge_photo

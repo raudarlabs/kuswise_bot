@@ -170,6 +170,8 @@ def merge(cur, src: int, dst: int) -> None:
         records.update(HEALTH_RECORDS)
         settings += HEALTH_SETTINGS
         _health_profile(cur, src, dst)
+    from lib import product_labels
+    product_labels.join(cur, src, dst)
     for table, key in records.items():
         _move_rows(cur, table, key, src, dst)
     # "Don't share my products" said on either account holds for both.
@@ -177,9 +179,6 @@ def merge(cur, src: int, dst: int) -> None:
                 "WHERE s.user_id = %s AND s.share_products IS FALSE AND d.user_id = %s", (src, dst))
     for table in settings:
         _move_single(cur, table, src, dst)
-    from lib import product_labels
-    if product_labels.sharing(cur.connection, dst) is False:
-        product_labels.set_sharing(cur.connection, dst, False, commit=False)
     # Nights stay only when the account that stays shares sleep.
     cur.execute("DELETE FROM health_nights WHERE user_id = %s AND NOT EXISTS "
                 "(SELECT 1 FROM apple_health_links WHERE user_id = %s AND sleep)", (dst, dst))

@@ -136,25 +136,33 @@ def _product_json(product: dict) -> dict:
 
 
 def _last_grams(ctx, ean: str) -> int | None:
-    """How much of this product the person logged last time. A portion corrected
-    afterwards counts as corrected: the meal's energy tells it."""
+    """How much of this product the person logged last time. A portion corrected afterwards
+    counts as corrected: energy and macros changed alike. Sugar added on top or other
+    numbers typed over it are not a portion."""
     try:
         with ctx.conn.cursor() as cur:
-            cur.execute("""SELECT ai_raw_response,calories FROM meals WHERE user_id=%s
+            cur.execute("""SELECT ai_raw_response,calories,protein_g,fat_g,carbs_g FROM meals WHERE user_id=%s
                         AND ai_raw_response LIKE %s ORDER BY id DESC LIMIT 1""",
                         (ctx.user_id, f'%"ean": "{ean}"%'))
             row = cur.fetchone()
         if not row:
             return None
-        source = json.loads(row[0]).get("_source") or {}
-        grams, was = _number(source.get("grams")), _number(source.get("kcal"))
+        meal = json.loads(row[0])
+        source = meal.get("_source") or {}
+        grams, was, now = _number(source.get("grams")), source.get("eaten"), [float(x or 0) for x in row[1:]]
+        for part in meal.get("ingredients") or []:
+            top = part.get("added") if isinstance(part, dict) else None
+            for n, key in enumerate(("calories", "protein_g", "fat_g", "carbs_g") if isinstance(top, dict) else ()):
+                now[n] -= float(top.get(key) or 0)
     except Exception:
         ctx.conn.rollback()
         return None
     if not grams:
         return None
-    if was and row[1]:
-        grams *= float(row[1]) / was
+    if was and was[0] and now[0] > 0:
+        ratio = now[0] / was[0]
+        if all(abs(n - w * ratio) <= .6 + .03 * n for n, w in zip(now[1:], was[1:])):
+            grams *= ratio
     return round(grams) if 1 <= round(grams) <= 2000 else None
 
 

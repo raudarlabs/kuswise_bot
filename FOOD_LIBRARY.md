@@ -66,7 +66,8 @@ Untouched numbers are proved by a server receipt valid for 30 minutes. The
 first name passes a short AI check, printed or typed; typed numbers are checked
 too, typed ingredients are never shared. With the same numbers the known name
 stays, but a label photo renames a typed product, and two photos that agree
-rename any. By hand only the person who added a product corrects it
+rename any. By hand only the person who added a product corrects it, name and
+pack included, until somebody else has added it too
 (`product_labels.published` remembers what they gave). Manufacturer cards are never replaced,
 shop codes (02, 04, 2) are always private. No photos stored.
 

@@ -196,6 +196,7 @@ def main():
 
 
 def rounds(conn, call, card):
+    from types import SimpleNamespace
     """The findings of the review of 23.12, each as it was reproduced."""
     a1, b1, c1, d1 = (e.UID + n for n in range(10, 14))
     for owner in (a1, b1, c1, d1):
@@ -299,6 +300,48 @@ def rounds(conn, call, card):
     meal = call("barcode_log", c1, ean=three, grams=200)
     call("meal_edit", c1, id=meal["id"], nutrition=dict(kcal=65, protein=3, fat=3, carbs=6))
     assert call("barcode_lookup", c1, ean=three)["product"]["last_g"] == 100
+    # Sugar added on top and calories typed over it are not a portion.
+    meal = call("barcode_log", c1, ean=three, grams=200)
+    call("meal_edit", c1, id=meal["id"], nutrition=dict(kcal=160, protein=6, fat=6, carbs=12))
+    assert call("barcode_lookup", c1, ean=three)["product"]["last_g"] == 200
+    # The only person who added a product corrects its name and pack; nobody else does.
+    ten = barcode("482101010101")
+    snap(b1, ten, b"13", name="Kefri")
+    call("settings_set", b1, share_products=True)
+    snap(b1, ten, b"13", name="Kefri")
+    typed(c1, ten, name="Not mine")
+    assert state(ten)[1]["name"] == "Kefri"
+    call("settings_set", c1, share_products=False)
+    call("settings_set", c1, share_products=True)
+    typed(b1, ten, name="Kefir", pack=500, pack_unit="ml")
+    assert (state(ten)[0], state(ten)[1]["name"], state(ten)[1]["pack"]) == ("label", "Kefir", 500)
+    # A check is paid for only when it can change something; without one left nothing new gets out.
+    with patch.object(labels, "decent", return_value=OK) as asked:
+        typed(c1, ten, name="Other", kcal=90)
+        assert not asked.called
+    eleven = barcode("482121212121")
+    with patch("lib.quotas.consume", side_effect=lambda conn, uid, action: SimpleNamespace(
+            allowed=action != "label_check", reason="ok")):
+        assert labels.keep(conn, b1, eleven, labels.draft(dict(card, name="Unchecked"))) == "pending"
+        conn.commit()
+    assert not state(eleven)
+    # «Don't share» tapped while the name is being checked.
+    def off(_):
+        with database.get_conn() as other:
+            labels.set_sharing(other, b1, False)
+        return OK
+    conn.commit()
+    with patch.object(labels, "decent", side_effect=off):
+        assert labels.keep(conn, b1, eleven, labels.draft(dict(card, name="Too late"))) == "private"
+        conn.commit()
+    assert not state(eleven) and not state(ten) and labels.sharing(conn, b1) is False
+    # The meal is saved whatever happens to the product.
+    count = lambda: conn.execute("SELECT count(*) FROM meals WHERE user_id=%s", (c1,)).fetchone()[0]
+    was = count()
+    with patch.object(labels, "keep", side_effect=RuntimeError("down")):
+        call("label_log", c1, ean=eleven, card=dict(card, name="Safe"), grams=100)
+    assert count() == was + 1 and any(x.get("event") == "label_keep_failed" for x in e.ERRORS)
+    e.ERRORS.clear()
     # Joining two accounts keeps «don't share» and its promise.
     from lib import account_merge
     nine = barcode("482999999999")
@@ -310,8 +353,24 @@ def rounds(conn, call, card):
         account_merge.merge(cur, e.UID + 14, a1)
     conn.commit()
     assert not state(nine) and labels.sharing(conn, a1) is False
+    # Both have a card for one code: what the joined account gave can still be taken back.
+    for n, stays in ((15, False), (16, True)):
+        src, dst, code = e.UID + n, e.UID + n + 10, barcode(f"4825{n}{n}{n}{n}")
+        for owner in (src, dst):
+            database.ensure_profile_row(conn, owner)
+            database.update_profile(conn, owner, age=29, lang="uk", onboarding_step="done")
+        typed(dst, code, name="Mine", kcal=80)
+        call("settings_set", dst, share_products=False)
+        call("settings_set", dst, share_products=stays)
+        snap(src, code, b"s%d" % n, name="Joined")
+        assert state(code)[1]["kcal"] == 65
+        with conn.cursor() as cur:
+            account_merge.merge(cur, src, dst)
+        conn.commit()
+        assert bool(state(code)) is stays
+        call("settings_set", dst, share_products=False)
+        assert not state(code)
     # English: the maker's card has one name wherever it is found.
-    from types import SimpleNamespace
     from lib import packages
     ean = next(iter(open_food.off.VERIFIED_BARCODES))
     ctx = SimpleNamespace(conn=conn, user_id=d1, lang="en")

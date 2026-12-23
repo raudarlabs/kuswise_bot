@@ -59,6 +59,11 @@ def main():
         card = dict(name="Kefir", brand="Oak", unit="ml", kcal=51, protein=3, fat=2.5, carbs=4, pack=870,
                     pack_unit="ml", drink=True)
 
+        def fresh():
+            """The limits of a new day: this script sends more than a person does in a minute."""
+            conn.execute("DELETE FROM usage_quota WHERE user_id=%s", (u,))
+            conn.execute("DELETE FROM quota_operations WHERE user_id=%s", (u,))
+
         def say(kind, label=None, sure=.95, **route):
             KIND.clear(), KIND.update(kind=kind, confidence=sure, **route)
             LABEL.clear(), LABEL.update(label or {})
@@ -138,7 +143,7 @@ def main():
         front = dict(name="Oat bar", typical=dict(unit="g", kcal=400, protein=7, fat=12, carbs=64))
         for kind, sure, label, calls in (("barcode", .95, {}, []), ("food", .4, {}, ["label", "meal"]),
                                          ("other", .95, {}, ["label", "meal"]), ("label", .95, {}, ["label"])):
-            conn.execute("DELETE FROM usage_quota WHERE user_id=%s", (u,))
+            fresh()
             conn.commit()
             say("package", front)
             e.photo()
@@ -151,6 +156,49 @@ def main():
         assert "img:food" in keys() and state()
         e.press("img:food", 1)
         assert not state() and "meal" in CALLS
+        # An estimate left behind never names another product.
+        for leave in ("button", "text", "plate"):
+            fresh()
+            conn.commit()
+            say("package", front)
+            e.photo()
+            if leave == "button":
+                e.press("barcode:g:custom", 1)
+                assert state() == "barcode_grams"
+            say("food")
+            count = meals()
+            e.press("img:food", 1) if leave == "button" else e.text("borscht with bread") if leave == "text" else e.photo()
+            assert not state(), (leave, state())
+            if leave == "button":
+                count = meals()
+                e.text("borscht with bread")
+                assert meals() == count + 1, last()
+            say("label", dict(card, name=None, brand=None, ean="4820000000024"))
+            e.photo()
+            assert state() == "label_name", (leave, state(), last())
+        # The name said aloud.
+        with patch("lib.handlers.meal_flow.transcribe_voice", return_value="Kefir home."):
+            CALLS.clear()
+            e.voice()
+        assert "meal" not in CALLS and "barcode:g:200" in keys() and "51" in last()["text"], last()
+        # A barcode nobody has: one lookup, one unit.
+        from lib import off
+        for kind in ("barcode", "package"):
+            fresh()
+            conn.commit()
+            database.set_awaiting_input(conn, u, None)
+            say(kind, dict(ean="96385081"), barcode="96385081")
+            with patch.object(off, "lookup_product", return_value=None) as asked:
+                e.photo()
+            assert asked.call_count == 1, (kind, asked.call_count)
+            assert one("SELECT count FROM usage_quota WHERE user_id=%s AND action='barcode'", u) == 1
+        # While a table is wanted, a barcode the thumbnail could not read goes to the barcode reader.
+        database.set_awaiting_input(conn, u, labels.PHOTO_STATE + "96385081")
+        say("barcode", {})
+        from lib import image_router
+        with patch.object(image_router, "read_barcode", return_value=ean):
+            e.photo()
+        assert "Kefir" in last()["text"] and not state(), last()
         # A package side with a known code, no table: the product, as in the app.
         say("package", dict(name="Kefir", ean=ean))
         e.photo()

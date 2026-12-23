@@ -231,7 +231,8 @@ def test_barcode_log_saves_the_chats_analysis(on, monkeypatch, saved):
     code, out = _call("barcode_log", ean="4820000000001", grams=140)
     assert (code, out) == (200, {"id": 77, "full": True})          # a bare FullMeal, as the app reads it
     a = saved["analysis"]
-    assert a["_source"] == {"kind": "barcode", "ean": "4820000000001", "grams": 140, "kcal": a["nutrition"]["calories"]}
+    assert a["_source"] == {"kind": "barcode", "ean": "4820000000001", "grams": 140,
+                            "eaten": [a["nutrition"][k] for k in ("calories", "protein_g", "fat_g", "carbs_g")]}
     assert a["nutrition"]["calories"] == round(66 * 1.4, 1)
     assert a["dish_name"] == "Halychyna Greek yogurt 2%"
     assert saved["meal_type"] == "lunch" and saved["note"] == ""

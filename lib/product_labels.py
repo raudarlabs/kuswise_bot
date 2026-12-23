@@ -141,7 +141,7 @@ def decent(card):
     facts = {k: card[k] for k in ("name", "brand", "unit", *FIELDS)}
     try:
         out = json.loads(chat_completion(
-            model=config.OPENAI_MODEL_VISION, max_output_tokens=40, response_format={"type": "json_object"},
+            model=config.OPENAI_MODEL_VISION, max_output_tokens=40, response_format={"type": "json_object"}, timeout=8,
             messages=[{"role": "system", "content": DECENT},
                       {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}]))
         return {k: out[k] is True for k in ("name", "numbers")}
@@ -160,7 +160,8 @@ ml is possible for such a product."""
 
 def _public_name(conn, uid, card, seen):
     """(name, brand) fit for everyone, or None. The person's own wording first, then the printed one.
-    A photo needs a decent name only, and passes when the check is down: one reading is enough.
+    A photo needs a decent name only, and passes when the check itself fails: one reading is enough.
+    A used-up daily allowance is not a failure: such a product stays its owner's.
     Typed numbers need a clear yes to both."""
     from lib import quotas
     options = [(card["name"], card["brand"])]
@@ -289,6 +290,43 @@ def _backed(cur, uid, ean, shared):
     return any(same_facts(row[0], shared) for row in cur.fetchall())
 
 
+def _own(cur, uid, ean, current, given):
+    """Is the shared product this person's alone? Then they may correct it by hand."""
+    return bool(given and current[2] != "verified" and same_facts(given, current[1])
+                and not _backed(cur, uid, ean, current[1]))
+
+
+def _withdraw(cur, uid):
+    """Take back what only this person has added; confirmed products stay."""
+    cur.execute(f"""SELECT p.ean,{_GIVEN.replace("card", "p.card")},a.card FROM product_labels p
+                JOIN agreed_products a USING(ean) WHERE p.user_id=%s AND a.state<>'verified'
+                AND (p.submitted OR p.published IS NOT NULL) ORDER BY p.ean""", (uid,))
+    for ean, given, shared in cur.fetchall():
+        if same_facts(given, shared) and not _backed(cur, uid, ean, shared):
+            cur.execute("DELETE FROM agreed_products WHERE ean=%s AND state<>'verified' AND card=%s::jsonb",
+                        (ean, json.dumps(shared)))
+    cur.execute("""UPDATE product_labels SET submitted=false,evidence=NULL,published=NULL
+                WHERE user_id=%s AND (submitted OR published IS NOT NULL)""", (uid,))
+
+
+def join(cur, src, dst):
+    """Two accounts of one person become one, before ``src``'s rows move (lib/account_merge.py).
+    «Don't share» on either takes back what both gave. Otherwise ``dst``'s card stays for a code both
+    have, and what ``src`` gave for it can still be taken back."""
+    if False in (sharing(cur.connection, src), sharing(cur.connection, dst)):
+        _withdraw(cur, src)
+        _withdraw(cur, dst)
+        return
+    cur.execute("""SELECT d.ean,coalesce(s.published,s.card),a.card,
+                coalesce(d.published,CASE WHEN d.submitted THEN d.card END)
+                FROM product_labels s JOIN product_labels d USING(ean) JOIN agreed_products a USING(ean)
+                WHERE s.user_id=%s AND d.user_id=%s AND (s.submitted OR s.published IS NOT NULL)""", (src, dst))
+    for ean, given, shared, own in cur.fetchall():
+        if same_facts(given, shared) and not (own and same_facts(own, shared)):
+            cur.execute("UPDATE product_labels SET published=%s WHERE user_id=%s AND ean=%s",
+                        (json.dumps(given), dst, ean))
+
+
 def set_sharing(conn, uid, on, *, commit=True):
     """Off also takes back what only this person has added; confirmed products stay."""
     with conn.cursor() as cur:
@@ -296,15 +334,7 @@ def set_sharing(conn, uid, on, *, commit=True):
                     VALUES(%s,%s,now()::text,now()::text) ON CONFLICT(user_id) DO UPDATE SET
                     share_products=excluded.share_products,updated_at=excluded.updated_at""", (uid, bool(on)))
         if not on:
-            cur.execute(f"""SELECT p.ean,{_GIVEN.replace("card", "p.card")},a.card FROM product_labels p
-                        JOIN agreed_products a USING(ean) WHERE p.user_id=%s AND a.state<>'verified'
-                        AND (p.submitted OR p.published IS NOT NULL) ORDER BY p.ean""", (uid,))
-            for ean, given, shared in cur.fetchall():
-                if same_facts(given, shared) and not _backed(cur, uid, ean, shared):
-                    cur.execute("DELETE FROM agreed_products WHERE ean=%s AND state<>'verified' AND card=%s::jsonb",
-                                (ean, json.dumps(shared)))
-            cur.execute("""UPDATE product_labels SET submitted=false,evidence=NULL,published=NULL
-                        WHERE user_id=%s AND (submitted OR published IS NOT NULL)""", (uid,))
+            _withdraw(cur, uid)
     if commit:
         conn.commit()
 
@@ -327,28 +357,35 @@ def keep(conn, uid, ean, card, receipt=None, share=None):
     """Save a confirmed card for its owner and, when they share, for everyone.
     ``share`` None = the person's setting. Returns private | pending | verified."""
     from lib.off import VERIFIED_BARCODES
-    if share is None:
+    setting = share is None
+    if setting:
         share = sharing(conn, uid) is not False
     share = share and not store_code(ean)
     fit = share and bool(card["name"]) and ean not in VERIFIED_BARCODES and automatic(ean, card)
     name = None
     if fit:
         with conn.cursor() as cur:
-            cur.execute("SELECT revision,card,state FROM agreed_products WHERE ean=%s", (ean,))
-            current = cur.fetchone()
+            current, given = _known(cur, uid, ean)
             seen = evidence(uid, ean, card, receipt, current[0] if current else 0)
-            wanted = _new_name(cur, uid, ean, card, seen, current)
+            wanted = _new_name(cur, uid, ean, card, seen, current, given)
+            if current and not same_facts(card, current[1]) and not _verdict(
+                    cur, uid, ean, card, seen and seen[0], current, given):
+                wanted = fit = False        # nothing would change for the others: no check to pay for
         # The check runs before the lock below, it waits for the model.
         if wanted:
             name = _public_name(conn, uid, card, seen)
             fit = name is not None
     with conn.cursor() as cur:
+        if setting and share:
+            # «Don't share» may have been tapped while the model was asked; from here on it waits for us.
+            cur.execute("""INSERT INTO diary_prefs(user_id,created_at,updated_at) VALUES(%s,now()::text,now()::text)
+                        ON CONFLICT(user_id) DO NOTHING""", (uid,))
+            cur.execute("SELECT share_products FROM diary_prefs WHERE user_id=%s FOR UPDATE", (uid,))
+            share = cur.fetchone()[0] is not False
+            fit = fit and share
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (int(ean),))
-        cur.execute("SELECT revision,card,state FROM agreed_products WHERE ean=%s", (ean,))
-        current = cur.fetchone()
+        current, given = _known(cur, uid, ean)
         revision = current[0] if current else 0
-        cur.execute(f"SELECT {_GIVEN} FROM product_labels WHERE user_id=%s AND ean=%s", (uid, ean))
-        given = (cur.fetchone() or (None,))[0]
         found = evidence(uid, ean, card, receipt, revision) if share else None
         digest = found[0] if found else None
         cur.execute("""INSERT INTO product_labels (user_id,ean,card,submitted,evidence,revision)
@@ -357,15 +394,19 @@ def keep(conn, uid, ean, card, receipt=None, share=None):
                     revision=excluded.revision,updated_at=now()""",
                     (uid, ean, json.dumps(card), share, digest, revision))
         # Another request may have changed the product meanwhile: a name nobody checked stays private.
-        rename = _new_name(cur, uid, ean, card, found, current)
+        rename = _new_name(cur, uid, ean, card, found, current, given)
         if fit and (name or not rename):
             same = bool(current) and same_facts(card, current[1])
-            state = _verdict(cur, uid, ean, card, digest, current, given) or (current[2] if same and rename else None)
+            own = same and _own(cur, uid, ean, current, given)
+            state = (_verdict(cur, uid, ean, card, digest, current, given)
+                     or (current[2] if same and (rename or own) else None))
             if state:
                 public = dict(card)
                 if not found:       # free text nobody has checked
                     public.pop("composition", None), public.pop("details", None)
-                if same:
+                if own:             # a pack size, a decimal: their own product, corrected
+                    public = {**current[1], **public, "name": current[1]["name"], "brand": current[1]["brand"]}
+                elif same:
                     public = {**public, **current[1]}
                 if rename:
                     public.update(name=name[0], brand=name[1])
@@ -387,11 +428,22 @@ def keep(conn, uid, ean, card, receipt=None, share=None):
     return "verified" if shared and now[1] == "verified" else "pending"
 
 
-def _new_name(cur, uid, ean, card, seen, current):
+def _known(cur, uid, ean):
+    """((revision, card, state) everyone has, what this person gave) for a code."""
+    cur.execute("SELECT revision,card,state FROM agreed_products WHERE ean=%s", (ean,))
+    current = cur.fetchone()
+    cur.execute(f"SELECT {_GIVEN} FROM product_labels WHERE user_id=%s AND ean=%s", (uid, ean))
+    return current, (cur.fetchone() or (None,))[0]
+
+
+def _new_name(cur, uid, ean, card, seen, current, given):
     """Would this card give everyone a new name? A product nobody has yet or with other numbers does.
-    With the same numbers the known name stays, unless a label photo replaces a typed product
-    or two people's photos agree on another printed name."""
+    With the same numbers the known name stays, unless the only person who added the product corrects it,
+    a label photo replaces a typed product, or two people's photos agree on another printed name."""
     if not current or not same_facts(card, current[1]):
+        return True
+    if (card["name"], card["brand"]) != (current[1]["name"], current[1]["brand"]) and _own(
+            cur, uid, ean, current, given):
         return True
     if not seen or not seen[1] or seen[1].casefold() == current[1]["name"].casefold():
         return False
@@ -422,7 +474,7 @@ def _verdict(cur, uid, ean, card, digest, current, given):
     if digest:
         return "label"      # the newest package in somebody's hands
     # By hand, only the person who added the product corrects it, and only while nobody else has.
-    return "manual" if given and same_facts(given, shared) and not _backed(cur, uid, ean, shared) else None
+    return "manual" if _own(cur, uid, ean, current, given) else None
 
 
 def save(ctx, body):
@@ -441,11 +493,12 @@ def save(ctx, body):
 
 
 def log(ctx, body):
-    """``{card, grams, ean?, receipt?, guess?}``: keep the product, then the meal (FullMeal).
+    """``{card, grams, ean?, receipt?, guess?}``: the meal (FullMeal), then the product: whatever
+    happens to it, the meal is in the diary.
     Without a barcode, and for an estimate from the front side, only the meal is saved."""
     from lib.app_api import _say, _spend, err
     from lib.app_api_more import _number, _saved_meal
-    from lib.handlers.barcode_flow import BARCODE_GRAMS_MAX
+    from lib.handlers.barcode_flow import BARCODE_GRAMS_MAX, _keep_label
     ean, card, grams = body.get("ean") or "", checked(body.get("card")), _number(body.get("grams"))
     if (ean and not valid_ean(ean)) or not card or grams is None or not 1 <= grams <= BARCODE_GRAMS_MAX:
         return err(400, "bad_request")
@@ -456,9 +509,10 @@ def log(ctx, body):
     analysis = eaten(card, ean, grams, ctx.lang, guess)
     if analysis is None:
         return err(400, "bad_request", _say(ctx, "meal_edit.too_much"))
+    saved = _saved_meal(ctx, analysis)
     if ean and not guess:
-        keep(ctx.conn, ctx.user_id, ean, card, body.get("receipt"))
-    return 200, _saved_meal(ctx, analysis)
+        _keep_label(ctx.conn, ctx.user_id, ean, card, body.get("receipt"))
+    return 200, saved
 
 
 def portions(product, last=None):
@@ -492,7 +546,7 @@ def eaten(card, ean, grams, lang, guess=False):
     product = as_product("" if guess else ean, card, "private")
     analysis = meal(product, grams, lang)
     if analysis and not product["ean"]:
-        analysis["_source"] = {"kind": "package", "guess": guess, "grams": grams, "kcal": analysis["nutrition"]["calories"]}
+        analysis["_source"] = {"kind": "package", "guess": guess}
         from lib.i18n import t
         analysis["portion_reasoning"] = t("labels.guess_source" if guess else "labels.source", locale=lang)
     return analysis

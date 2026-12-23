@@ -361,8 +361,9 @@ def _package(ctx: dict, conn, message: dict, user_id: int, result: dict) -> bool
     if profile is None:
         from lib.database import get_profile
         profile = get_profile(conn, user_id) or {}
-    # An unsure photo may be the table all the same; when it is not, it is a meal.
-    if handle_label_photo(conn, message, profile, asked=waits and (package or sure and kind == "barcode"),
+    # An unsure photo may be the table all the same; when it is not, it is a meal. A barcode whose
+    # digits the thumbnail did not show goes on to the barcode reader.
+    if handle_label_photo(conn, message, profile, asked=waits and (package or sure and kind == "barcode" and bool(code)),
                           ean=asked_for, image_bytes=ctx.get("image_bytes")):
         return True
     return bool(package and code) and offer_known(conn, message, profile, code)

@@ -93,9 +93,9 @@ def test_portions_fit_the_package(product, last, grams):
 def test_meal_from_a_label_and_from_a_guess():
     real = labels.eaten(CARD, EAN, 200, "uk")
     assert real["nutrition"]["calories"] == 102 and real["portion_unit"] == "ml"
-    assert real["_source"] == {"kind": "barcode", "ean": EAN, "grams": 200, "kcal": 102}
+    assert real["_source"] == {"kind": "barcode", "ean": EAN, "grams": 200, "eaten": [102, 6, 5, 8]}
     guess = labels.eaten(CARD, EAN, 200, "uk", guess=True)
-    assert guess["_source"] == {"kind": "package", "guess": True, "grams": 200, "kcal": 102}    # never the product's own meal
+    assert guess["_source"] == {"kind": "package", "guess": True}    # never the product's own meal
     assert labels.eaten({**CARD, "kcal": 900, "fat": 100}, "", 2000, "uk") is None
 
 
@@ -211,7 +211,7 @@ def _buttons(sent):
 
 def test_chat_label_opens_the_portion_picker(chat):
     chat["obj"] = {**CARD, "ean": EAN, "pack": 870, "pack_unit": "ml", "drink": True}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is True
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is True
     text, _ = chat["sent"][-1]
     assert "51" in text and "100 мл" in text and "≈" not in text
     assert _buttons(chat["sent"])[:3] == ["barcode:g:200", "barcode:g:50", "barcode:g:100"]
@@ -221,18 +221,23 @@ def test_chat_label_opens_the_portion_picker(chat):
 
 def test_chat_front_side_is_an_estimate_and_waits_for_the_table(chat):
     chat["obj"] = {"name": "Oat bar", "ean": None, "typical": {"unit": "g", "kcal": 400, "protein": 7, "fat": 12, "carbs": 64}}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is True
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is True
     assert "≈" in chat["sent"][-1][0] and "img:food" in _buttons(chat["sent"])
     assert chat["pending"][-1]["guess"] is True and chat["state"][-1] == labels.PHOTO_STATE
     # The table alone: the name comes from the front side.
     chat["obj"] = {**CARD, "name": None, "brand": None}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, asked=True) is True
+    waits = {**UK, "awaiting_input_type": labels.PHOTO_STATE}
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), waits, asked=True) is True
     assert chat["pending"][-1]["card"]["name"] == "Oat bar" and chat["pending"][-1]["guess"] is False
+    # Nobody waits for that table any more: this one is of another product.
+    chat["pending"].append({**chat["pending"][0]})
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is True
+    assert chat["state"][-1] == "label_name" and not chat["pending"][-1]["card"]["name"]
 
 
 def test_chat_table_without_a_name_asks_for_it(chat):
     chat["obj"] = {**CARD, "name": None}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, ean=EAN, asked=True) is True
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK, ean=EAN, asked=True) is True
     assert chat["state"][-1] == "label_name"
     barcode_flow.handle_label_name(_Conn(), 1, 1, "Кефір", UK)
     assert chat["pending"][-1]["card"]["name"] == "Кефір" and chat["pending"][-1]["ean"] == EAN
@@ -240,32 +245,32 @@ def test_chat_table_without_a_name_asks_for_it(chat):
 
 def test_chat_unreadable_label_falls_through_unless_asked(chat):
     chat["obj"] = {"name": None}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is False and not chat["sent"]
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, asked=True) is True and chat["sent"]
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is False and not chat["sent"]
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK, asked=True) is True and chat["sent"]
     chat["allowed"] = False
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is False
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is False
 
 
 def test_chat_known_product_beats_an_estimate(chat):
     chat["obj"] = {"name": "Oat bar", "ean": EAN, "typical": {"unit": "g", "kcal": 400, "protein": 7, "fat": 12, "carbs": 64}}
     chat["known"] = labels.as_product(EAN, CARD, "label")
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is True
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is True
     assert "≈" not in chat["sent"][-1][0] and "card" not in chat["pending"][-1]
 
 
 def test_chat_unreadable_table_keeps_the_way_to_the_meal(chat):
     chat["obj"] = {"name": None}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, asked=True) is True
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK, asked=True) is True
     assert "img:food" in _buttons(chat["sent"])
 
 
 def test_chat_other_barcode_in_the_photo_is_looked_up_or_asked_about(chat):
     chat["obj"] = {"name": "Oat bar", "ean": EAN}
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is False
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK, asked=True) is True
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is False
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK, asked=True) is True
     assert chat["state"][-1] == labels.PHOTO_STATE + EAN
     chat["known"] = labels.as_product(EAN, CARD, "label")
-    assert barcode_flow.handle_label_photo(_Conn(), MESSAGE, UK) is True and "51" in chat["sent"][-1][0]
+    assert barcode_flow.handle_label_photo(_Conn(), dict(MESSAGE), UK) is True and "51" in chat["sent"][-1][0]
 
 
 def test_chat_name_question_never_swallows_other_words(chat):

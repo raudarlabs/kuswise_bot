@@ -78,8 +78,11 @@ def chat_completion(
     messages: list[dict],
     max_output_tokens: int,
     response_format: dict | None = None,
+    timeout: float | None = None,
 ) -> str:
     """Run one Chat Completions call and return the reply text ('' if none).
+
+    ``timeout``: seconds for a call somebody is waiting for and that may fail: one try only.
 
     ``max_output_tokens`` is the budget for the *visible* reply — the same
     number call sites used to pass as ``max_tokens``.
@@ -94,7 +97,10 @@ def chat_completion(
     if response_format is not None:
         kwargs["response_format"] = response_format
     guard(model, "chat")
-    resp = staging_ai.invoke(model, 'chat', lambda: get_client().chat.completions.create(**kwargs),
+    client = get_client()
+    if timeout:
+        client = client.with_options(timeout=timeout, max_retries=0)
+    resp = staging_ai.invoke(model, 'chat', lambda: client.chat.completions.create(**kwargs),
                              lambda: staging_ai.chat_bound(kwargs))
     return resp.choices[0].message.content or ""
 
