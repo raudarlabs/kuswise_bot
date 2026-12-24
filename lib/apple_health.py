@@ -345,17 +345,27 @@ def _json(detail: dict | None, allowed: bool) -> str | None:
 
 # The app reads details of the last days only, an older app reads none, and
 # another iPhone may not have access to all of them: what a record comes
-# without stays as it was.
+# without stays as it was. iOS answers the same way about a deleted value, so
+# that one stays too, until the person removes details. Numbers that only make
+# sense together never mix: hours with the day's steps, distance with its time.
 
 def _save_days(cur, user_id: int, days: dict, details: bool) -> None:
     for d, (steps, detail) in days.items():
         cur.execute(
             """INSERT INTO health_days (user_id, date, steps, detail) VALUES (%s, %s, %s, %s::jsonb)
                ON CONFLICT (user_id, date) DO UPDATE SET steps = EXCLUDED.steps,
-               detail = COALESCE(CASE WHEN health_days.steps = EXCLUDED.steps THEN health_days.detail
-                                 ELSE health_days.detail - 'hours' END || EXCLUDED.detail,
-                                 EXCLUDED.detail, health_days.detail), updated_at = now()""",
+               detail = NULLIF(CASE WHEN health_days.steps = EXCLUDED.steps THEN COALESCE(health_days.detail, '{}')
+                               ELSE COALESCE(health_days.detail, '{}') - 'hours' END
+                               || COALESCE(EXCLUDED.detail, '{}'), '{}'), updated_at = now()""",
             (user_id, d, steps, _json(detail, details)))
+
+
+def _join_workout(had: dict | None, new: dict | None) -> dict:
+    had, new = had or {}, new or {}
+    joined = {**had, **new}
+    if "m" in had and "m" not in new and "sec" in had:
+        joined["sec"] = had["sec"]
+    return joined
 
 
 def _save_workouts(cur, user_id: int, data: dict, details: bool) -> None:
@@ -370,7 +380,7 @@ def _save_workouts(cur, user_id: int, data: dict, details: bool) -> None:
     for wid, (d, kind, minutes, detail) in data["workouts"].items():
         cur.execute("INSERT INTO health_workouts (user_id, workout_id, date, kind, minutes, detail) "
                     "VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
-                    (user_id, wid, d, kind, minutes, _json({**(had.get(wid) or {}), **(detail or {})}, details)))
+                    (user_id, wid, d, kind, minutes, _json(_join_workout(had.get(wid), detail), details)))
 
 
 def _save_nights(cur, user_id: int, data: dict, details: bool) -> None:

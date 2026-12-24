@@ -141,17 +141,20 @@ def main():
         # An older app, or a short sync without details of older days: what was known stays, but not with another night.
         call("apple_health_sync", **window, days=[{"date": today, "steps": 6500}], workouts=[run, old_run], nights=[night(0)])
         got = call("apple_health_day", date=today)
-        assert got["steps"] == 6500 and got["move"] == moved and got["workouts"][0]["detail"] == beat and got["night"]["detail"] == slept
-        # A second iPhone without access to heart rate or calories takes nothing away.
+        rest = {k: v for k, v in moved.items() if k != "hours"}
+        assert got["steps"] == 6500 and got["move"] == rest, "hours of 6000 steps say nothing about 6500"
+        assert got["workouts"][0]["detail"] == beat and got["night"]["detail"] == slept
+        # A second iPhone without access to heart rate or calories takes nothing away,
+        # and its own time does not change the pace.
         call("apple_health_sync", **window, **rich)
         call("apple_health_sync", **window, days=[{"date": today, "steps": 6000, "detail": {"hours": hours}}],
-             workouts=[{**run, "detail": {"start": "18:10", "end": "18:54", "sec": 2520}}, old_run],
+             workouts=[{**run, "detail": {"start": "18:10", "end": "18:54", "sec": 2700}}, old_run],
              nights=[{**night(0), "detail": {"stages": slept["stages"]}}])
         got = call("apple_health_day", date=today)
         assert got["move"] == moved and got["workouts"][0]["detail"] == beat and got["night"]["detail"] == slept
         # More steps, no hours: the hours of fewer steps go, the rest stays.
         call("apple_health_sync", **window, days=[{"date": today, "steps": 6900, "detail": {"kcal": 530}}])
-        assert call("apple_health_day", date=today)["move"] == {**{k: v for k, v in moved.items() if k != "hours"}, "kcal": 530}
+        assert call("apple_health_day", date=today)["move"] == {**rest, "kcal": 530}
         call("apple_health_sync", **window, nights=[night(0, 431)])
         assert call("apple_health_day", date=today)["night"]["detail"] is None
         for wrong, code in (({"date": "x"}, 400), ({}, 400), ({"date": ago(-5)}, 400)):
