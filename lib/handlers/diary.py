@@ -1061,10 +1061,9 @@ def on_text(conn, message: dict, text: str, profile: dict | None) -> bool:
         if meal_id:
             return fix_meal(conn, chat_id, user_id, meal_id, text, profile)
 
-    if diary.looks_like_correction(text) or meal_drafts.looks_like_addition(text):
-        d = meal_drafts.newest_open(conn, user_id)
-        if d:
-            return fix_draft(conn, chat_id, user_id, int(d["id"]), text, profile)
+    d = meal_drafts.newest_open(conn, user_id)
+    if d and (diary.looks_like_correction(text) or meal_drafts.about_draft(text, d)):
+        return fix_draft(conn, chat_id, user_id, int(d["id"]), text, profile)
     if diary.looks_like_correction(text):
         last = diary.last_meal(conn, user_id)
         created = diary.parse_iso(last["created_at"]) if last else None
@@ -1288,7 +1287,7 @@ def log_draft(conn, message: dict, profile: dict, *, file_id: str | None, note: 
     locale = i18n_mod.locale_of(profile)
     if typed and not file_id:
         open_draft = meal_drafts.newest_open(conn, user_id)
-        if open_draft and (meal_drafts.looks_like_addition(note) or diary.looks_like_correction(note)):
+        if open_draft and (meal_drafts.about_draft(note, open_draft) or diary.looks_like_correction(note)):
             fix_draft(conn, chat_id, user_id, int(open_draft["id"]), note, profile)
             return -int(open_draft["id"])
     if not _enforce_quota(conn, chat_id, user_id, "meal_photo" if file_id else "meal_analysis"):

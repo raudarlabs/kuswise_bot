@@ -207,6 +207,17 @@ def main():
        and len(meal_drafts.open_drafts(conn, uid)) == 1 and meals() == 3)
     e.press(f"md:ok:{int(d5['id'])}", int(meal_drafts.get(conn, uid, int(d5["id"]))["card_message_id"] or 0))
 
+    # ---- words about the open draft never save it (the owner's report, 24.12)
+    for words in ("це не індичка, це курка", "менше хліба", "я зʼїв половину"):  # noqa: i18n
+        e.text("борщ з хлібом")  # noqa: i18n
+        d6 = meal_drafts.newest_open(conn, uid)
+        before = meals()
+        e.text(words)
+        ok(f"«{words}» corrects the draft and saves nothing",
+           meal_drafts.get(conn, uid, int(d6["id"]))["status"] == "open"
+           and len(meal_drafts.open_drafts(conn, uid)) == 1 and meals() == before, (before, meals()))
+        e.press(f"md:del:{int(d6['id'])}", int(meal_drafts.get(conn, uid, int(d6["id"]))["card_message_id"] or 0))
+
     # ---- quick logging
     n = len(e.SENT)
     e.text("/profile")

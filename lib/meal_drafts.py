@@ -51,6 +51,26 @@ _ADDITION_RE = re.compile(
 )
 
 
+# Words about the open draft itself: "it's chicken, not turkey", "less
+# bread", "I ate half". Without a draft these may describe a new meal, so
+# they are read this way only while one is waiting for "Save".
+_ABOUT_DRAFT_RE = re.compile(
+    r"^\s*(?:(?:ні|нет|no)[\s,.!]+)?(?:"  # noqa: i18n
+    r"(?:це|это|помилка|ошибка)\b"  # noqa: i18n
+    r"|не\s+(?!їв|їла|їм|ел|хоч|буд|зна)\w"  # noqa: i18n
+    r"|(?:менше|більше|меньше|больше)\b"  # noqa: i18n
+    r"|(?:[\w'’ʼ-]+\s+){1,2}(?:менше|більше|меньше|больше)\s*[.!]?$"  # noqa: i18n
+    r"|(?:я\s+)?(?:з['’ʼ]?ї(?:в|ла)\s+|съел[аи]?\s+)?(?:(?:тільки|лише|десь|только)\s+)?"  # noqa: i18n
+    r"(?:половин|третин|чверть)\w*(?:\s+порці\w+|\s+порци\w+)?\s*[.!]?$"  # noqa: i18n
+    r"|it['’]?s\b|it\s+is\b|wrong\b|not\s+\w|less\b|more\b"
+    r"|(?:i\s+ate\s+)?(?:only\s+)?half(?:\s+of\s+it)?\s*[.!]?$"
+    r")", re.IGNORECASE)
+# One food and its weight: "buckwheat 200 g", "200 g of buckwheat".
+_FOOD_GRAMS_RE = re.compile(
+    r"^\s*(?:\d{1,4}\s*(?:г|гр|грам\w*|мл|g|gr|grams?|ml)\.?\s+(?:of\s+)?)?(?P<food>[^\W\d_][\w'’ʼ-]{2,}(?:\s+[^\W\d_][\w'’ʼ-]*)?)"  # noqa: i18n
+    r"(?:\s+\d{1,4}\s*(?:г|гр|грам\w*|мл|g|gr|grams?|ml)\.?)?\s*$", re.IGNORECASE)  # noqa: i18n
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -87,6 +107,24 @@ def active(conn, user_id: int) -> bool:
 def looks_like_addition(text: str) -> bool:
     s = (text or "").strip()
     return bool(s) and len(s) <= 200 and not s.startswith("/") and bool(_ADDITION_RE.search(s))
+
+
+def about_draft(text: str, draft: dict | None) -> bool:
+    """The words correct ``draft`` (the open one) rather than name a new
+    meal. Taken for a new meal, they would save the wrong draft unasked and
+    log the food twice. A question is never a correction."""
+    s = (text or "").strip()
+    if not draft or not s or s.startswith("/") or len(s) > 200 or s.endswith("?"):
+        return False
+    if looks_like_addition(s) or _ABOUT_DRAFT_RE.search(s):
+        return True
+    m = _FOOD_GRAMS_RE.match(s) if re.search(r"\d", s) else None
+    if not m:
+        return False
+    stem = m["food"].split()[0].lower()[:4]
+    names = [str(i.get("name") or "") for i in (draft.get("analysis") or {}).get("ingredients") or []
+             if isinstance(i, dict)]
+    return any(w.lower().startswith(stem) for n in names for w in re.findall(r"[\w'’ʼ-]+", n))
 
 
 # ------------------------------------------------------------------ asks --

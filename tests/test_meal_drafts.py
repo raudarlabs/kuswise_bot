@@ -4,6 +4,8 @@ from __future__ import annotations
 import inspect
 import json
 
+import pytest
+
 from lib import config, meal_drafts, privacy
 
 
@@ -228,3 +230,22 @@ def test_kind_answer_keeps_typed_grams():
     out = meal_drafts.apply_option(typed, "kind", "cottage")
     assert out["ingredients"][0]["estimated_grams"] == 200 and out["nutrition"]["calories"] == 240
     assert out["nutrition"]["protein_g"] == 34 and out["estimated_portion"] == "~200 г"  # noqa: i18n
+
+
+DRAFT = {"analysis": {"ingredients": [{"name": "гречка варена"}, {"name": "індичка"}]}}  # noqa: i18n
+
+
+@pytest.mark.parametrize("text", [
+    "це не індичка, це курка", "ні, це курка", "не індичка, а курка", "менше хліба", "гречки більше",  # noqa: i18n
+    "половина порції", "я зʼїв половину", "гречки 200 г", "200 г гречки", "без хліба",  # noqa: i18n
+    "it's chicken, not turkey", "less bread", "half of it"])
+def test_words_about_the_open_draft(text):
+    assert meal_drafts.about_draft(text, DRAFT)
+    assert not meal_drafts.about_draft(text, None)
+
+
+@pytest.mark.parametrize("text", [
+    "борщ 300 г", "гречка з котлетою", "половина піци", "200 мл кефіру", "це багато?", "не їла сьогодні",  # noqa: i18n
+    "кава", "2 яйця", "/today"])  # noqa: i18n
+def test_a_new_meal_is_not_a_correction(text):
+    assert not meal_drafts.about_draft(text, DRAFT)
