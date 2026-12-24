@@ -343,15 +343,18 @@ def _json(detail: dict | None, allowed: bool) -> str | None:
     return json.dumps(detail) if allowed and detail else None
 
 
-# The app reads details of the last days only, and an older app reads none:
-# a record that comes without them keeps those it had.
+# The app reads details of the last days only, an older app reads none, and
+# another iPhone may not have access to all of them: what a record comes
+# without stays as it was.
 
 def _save_days(cur, user_id: int, days: dict, details: bool) -> None:
     for d, (steps, detail) in days.items():
         cur.execute(
             """INSERT INTO health_days (user_id, date, steps, detail) VALUES (%s, %s, %s, %s::jsonb)
                ON CONFLICT (user_id, date) DO UPDATE SET steps = EXCLUDED.steps,
-               detail = COALESCE(EXCLUDED.detail, health_days.detail), updated_at = now()""",
+               detail = COALESCE(CASE WHEN health_days.steps = EXCLUDED.steps THEN health_days.detail
+                                 ELSE health_days.detail - 'hours' END || EXCLUDED.detail,
+                                 EXCLUDED.detail, health_days.detail), updated_at = now()""",
             (user_id, d, steps, _json(detail, details)))
 
 
@@ -367,7 +370,7 @@ def _save_workouts(cur, user_id: int, data: dict, details: bool) -> None:
     for wid, (d, kind, minutes, detail) in data["workouts"].items():
         cur.execute("INSERT INTO health_workouts (user_id, workout_id, date, kind, minutes, detail) "
                     "VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
-                    (user_id, wid, d, kind, minutes, _json(detail or had.get(wid), details)))
+                    (user_id, wid, d, kind, minutes, _json({**(had.get(wid) or {}), **(detail or {})}, details)))
 
 
 def _save_nights(cur, user_id: int, data: dict, details: bool) -> None:
@@ -385,8 +388,8 @@ def _save_nights(cur, user_id: int, data: dict, details: bool) -> None:
                VALUES (%s, %s, %s, %s, %s, %s::jsonb)
                ON CONFLICT (user_id, date) DO UPDATE SET minutes = EXCLUDED.minutes,
                start_at = EXCLUDED.start_at, end_at = EXCLUDED.end_at, updated_at = now(),
-               detail = COALESCE(EXCLUDED.detail, CASE WHEN (n.minutes, n.start_at, n.end_at)
-                   = (EXCLUDED.minutes, EXCLUDED.start_at, EXCLUDED.end_at) THEN n.detail END)""",
+               detail = CASE WHEN (n.minutes, n.start_at, n.end_at) = (EXCLUDED.minutes, EXCLUDED.start_at, EXCLUDED.end_at)
+                   THEN COALESCE(n.detail || EXCLUDED.detail, EXCLUDED.detail, n.detail) ELSE EXCLUDED.detail END""",
             (user_id, d, minutes, start, end, _json(detail, details)))
 
 
